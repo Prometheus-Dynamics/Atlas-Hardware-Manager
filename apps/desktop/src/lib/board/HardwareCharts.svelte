@@ -328,39 +328,68 @@
     };
   });
 
-  // Structured Storage card (supports `lemnos.storage-root` with `available_kib`/`total_kib`/`used_permille` or `used_pct`)
-  const storageInfo = $derived.by(() => {
-    const dev = hardware.find(
-      (d) =>
-        d.name.toLowerCase().includes("storage") ||
-        (d.contracts ?? []).some((c) => c.startsWith("storage/")) ||
-        d.readings.some((r) => r.name === "used_permille" || r.name === "available_kib"),
-    );
-    if (!dev) return null;
-    const val = (name: string) => dev.readings.find((r) => r.name === name)?.number ?? null;
-    const totalKib = val("total_kib");
-    const availKib = val("available_kib");
-    const usedPermille = val("used_permille");
-    const usedPct = val("used_pct");
-    let pctUsed: number | null = null;
-    if (usedPermille !== null) {
-      pctUsed = Math.max(0, Math.min(100, Math.round(usedPermille / 10)));
-    } else if (totalKib && totalKib > 0 && availKib !== null) {
-      pctUsed = Math.max(0, Math.min(100, Math.round(((totalKib - availKib) / totalKib) * 100)));
-    } else if (usedPct !== null) {
-      pctUsed = Math.max(0, Math.min(100, Math.round(usedPct)));
-    }
-    if (pctUsed === null) return null;
+  const isStorageDevice = (d: BoardDevice) =>
+    d.name.toLowerCase().includes("storage") ||
+    d.name.toLowerCase().includes("disk") ||
+    d.name.toLowerCase().includes("mmc") ||
+    d.name.toLowerCase().includes("nvme") ||
+    (d.contracts ?? []).some((c) => c.startsWith("storage/")) ||
+    d.readings.some((r) => r.name === "used_permille" || r.name === "available_kib");
+
+  type StorageCard = {
+    id: string;
+    label: string;
+    mount: string;
+    pctUsed: number;
+    usedStr: string;
+    availStr: string;
+    totalStr: string;
+    readRate: string | null;
+    writeRate: string | null;
+  };
+
+  // Collect ALL storage devices / partitions under one unified Storage group.
+  const storageCards = $derived.by((): StorageCard[] => {
+    const out: StorageCard[] = [];
     const fmtGiB = (kib: number) =>
       kib >= 1024 * 1024 ? `${(kib / (1024 * 1024)).toFixed(1)} GiB` : `${Math.round(kib / 1024)} MiB`;
-    const usedKib = totalKib !== null && availKib !== null ? Math.max(0, totalKib - availKib) : null;
-    return {
-      label: dev.shown.replace(/^lemnos\./, "") || "Root Storage",
-      pctUsed,
-      usedStr: usedKib !== null ? fmtGiB(usedKib) : `${pctUsed}%`,
-      availStr: availKib !== null ? fmtGiB(availKib) : "—",
-      totalStr: totalKib !== null ? fmtGiB(totalKib) : "—",
-    };
+    for (const dev of hardware.filter(isStorageDevice).sort((a, b) => a.name.localeCompare(b.name))) {
+      const val = (name: string) => dev.readings.find((r) => r.name === name)?.number ?? null;
+      const txt = (name: string) => dev.readings.find((r) => r.name === name)?.text ?? null;
+      const totalKib = val("total_kib");
+      const availKib = val("available_kib");
+      const usedPermille = val("used_permille");
+      const usedPct = val("used_pct");
+      let pctUsed: number | null = null;
+      if (usedPermille !== null) {
+        pctUsed = Math.max(0, Math.min(100, Math.round(usedPermille / 10)));
+      } else if (totalKib && totalKib > 0 && availKib !== null) {
+        pctUsed = Math.max(0, Math.min(100, Math.round(((totalKib - availKib) / totalKib) * 100)));
+      } else if (usedPct !== null) {
+        pctUsed = Math.max(0, Math.min(100, Math.round(usedPct)));
+      }
+      if (pctUsed === null) continue;
+      const usedKib = totalKib !== null && availKib !== null ? Math.max(0, totalKib - availKib) : null;
+      const rawLabel = dev.shown.replace(/^lemnos\./, "") || "Root Storage";
+      const mount =
+        txt("mount") ??
+        txt("path") ??
+        (rawLabel.includes("data") ? "/data" : rawLabel.includes("boot") ? "/boot" : "/");
+      const rKib = val("read_kib_s") ?? val("read_kbps");
+      const wKib = val("write_kib_s") ?? val("write_kbps");
+      out.push({
+        id: dev.name,
+        label: rawLabel,
+        mount,
+        pctUsed,
+        usedStr: usedKib !== null ? fmtGiB(usedKib) : `${pctUsed}%`,
+        availStr: availKib !== null ? fmtGiB(availKib) : "—",
+        totalStr: totalKib !== null ? fmtGiB(totalKib) : "—",
+        readRate: rKib !== null ? `${rKib.toFixed(1)} KiB/s` : null,
+        writeRate: wKib !== null ? `${wKib.toFixed(1)} KiB/s` : null,
+      });
+    }
+    return out;
   });
 
   // Compact System Uptime readout (instead of an ugly rising uptime_s chart)
@@ -420,22 +449,57 @@
       const iface =
         findR(["interface"])?.text ??
         dev.name.replace(/^lemnos\./i, "").replaceAll("-", "_");
+      const carrierNum = findR(["carrier"])?.number;
+      const operNum = findR(["operstate"])?.number;
       const rawState =
         findR(["can_state", "bus_state", "state"])?.text ??
-        (findR(["carrier"])?.number === 1 ? "up" : dev.state ?? "unknown");
+        (carrierNum === 1 ? "up" : dev.state ?? "idle");
       const stateLo = rawState.toLowerCase();
       const rxErr = findR(["can_rx_errors", "rx_errors"])?.number ?? 0;
       const txErr = findR(["can_tx_errors", "tx_errors"])?.number ?? 0;
       const busOff = findR(["can_bus_off", "bus_off"])?.number ?? 0;
+      const busLoad = findR(["bus_load"])?.number ?? 0;
+      const rxFrames = findR(["rx_frames", "rx_packets"])?.number ?? 0;
+      const txFrames = findR(["tx_frames", "tx_packets"])?.number ?? 0;
       const errors = Math.round(rxErr + txErr + busOff);
+      const isUnconnected =
+        carrierNum === 0 ||
+        operNum === 2 ||
+        operNum === 6 ||
+        stateLo === "down" ||
+        stateLo === "stopped" ||
+        stateLo.includes("not present") ||
+        (stateLo === "degraded" && busOff === 0 && busLoad === 0);
+      const isIdle =
+        !isUnconnected &&
+        busOff === 0 &&
+        busLoad <= 0.01 &&
+        rxFrames === 0 &&
+        txFrames === 0 &&
+        (stateLo.includes("passive") || stateLo.includes("active") || stateLo === "up" || stateLo === "running" || stateLo === "unknown");
+
+      const displayState =
+        stateLo.includes("bus-off") || busOff > 0
+          ? "Bus-off"
+          : isUnconnected
+            ? "Unconnected"
+            : isIdle
+              ? "Idle / No traffic"
+              : stateLo.includes("warn") || stateLo.includes("passive")
+                ? rawState
+                : stateLo.includes("active") || stateLo === "up" || stateLo === "running"
+                  ? "Active"
+                  : rawState;
       const tone: "ok" | "warn" | "err" | "neu" =
         stateLo.includes("bus-off") || busOff > 0
           ? "err"
-          : stateLo.includes("warn") || stateLo.includes("passive") || errors > 0
-            ? "warn"
-            : stateLo.includes("active") || stateLo === "up" || stateLo === "running"
-              ? "ok"
-              : "neu";
+          : isUnconnected || isIdle
+            ? "neu"
+            : stateLo.includes("warn") || stateLo.includes("passive") || errors > 0
+              ? "warn"
+              : stateLo.includes("active") || stateLo === "up" || stateLo === "running"
+                ? "ok"
+                : "neu";
       const br = findR(["can_bitrate", "bitrate"])?.number;
       const bitrate =
         br && br >= 1_000_000
@@ -443,7 +507,14 @@
           : br && br >= 1_000
             ? `${Math.round(br / 1_000)} kbps`
             : "—";
-      badges.push({ id: dev.name, label: iface, state: rawState, tone, bitrate, errors });
+      badges.push({
+        id: dev.name,
+        label: iface,
+        state: displayState,
+        tone,
+        bitrate,
+        errors: isUnconnected || isIdle ? 0 : errors,
+      });
 
       const loadR = findR(["bus_load"]);
       if (loadR && (loadR.number !== null || loadR.history.length > 0)) {
@@ -504,12 +575,15 @@
   // Linux `operstate` codes (Lemnos contracts/system-netdev `OPERSTATE_*`).
   const OPERSTATE = ["unknown", "up", "down", "lower layer down", "dormant", "testing", "not present"];
 
-  /** Bytes per second per counter (`<device>:<reading>`), from the last two values seen and the time between them. */
+  /** Bytes per second per counter (`<device>:<reading>`), plus KiB/s history for bandwidth charts. */
   let rates = $state<Record<string, number>>({});
+  let rateHistory = $state<Record<string, number[]>>({});
   const lastSeen = new Map<string, { t: number; v: number }>();
   $effect(() => {
     const now = performance.now();
     const next: Record<string, number> = {};
+    const prevHist = untrack(() => rateHistory);
+    let nextHist: Record<string, number[]> | null = null;
     let moved = false;
     for (const dev of hardware) {
       if (!isNetdev(dev)) continue;
@@ -518,17 +592,62 @@
         if (v === null) continue;
         const key = `${dev.name}:${name}`;
         const seen = lastSeen.get(key);
-        if (seen && v !== seen.v && now - seen.t > 200) {
-          // A counter that went back (the interface was reset) gives no rate until it moves again.
-          if (v > seen.v) next[key] = ((v - seen.v) * 1000) / (now - seen.t);
+        if (seen && now - seen.t > 200) {
+          if (v >= seen.v) {
+            const bps = v > seen.v ? ((v - seen.v) * 1000) / (now - seen.t) : 0;
+            next[key] = bps;
+            if (!nextHist) nextHist = { ...prevHist };
+            const arr = prevHist[key] ? [...prevHist[key]] : [];
+            arr.push(Number((bps / 1024).toFixed(2)));
+            if (arr.length > 120) arr.shift();
+            nextHist[key] = arr;
+            moved = true;
+          }
           lastSeen.set(key, { t: now, v });
-          moved = true;
         } else if (!seen) {
           lastSeen.set(key, { t: now, v });
         }
       }
     }
-    if (moved) rates = { ...untrack(() => rates), ...next };
+    if (moved) {
+      rates = { ...untrack(() => rates), ...next };
+      if (nextHist) rateHistory = nextHist;
+    }
+  });
+
+  const netBandwidthChart = $derived.by((): ChartGroup | null => {
+    const NET_RX_COLORS = ["#10b981", "#38bdf8", "#a855f7"];
+    const NET_TX_COLORS = ["#f59e0b", "#fb7185", "#c084fc"];
+    const series: ChartSeries[] = [];
+    netCards.forEach((n, idx) => {
+      const rxHist = rateHistory[`${n.id}:rx_bytes`] ?? [];
+      const txHist = rateHistory[`${n.id}:tx_bytes`] ?? [];
+      if (rxHist.length > 0 || n.rx.rate !== undefined) {
+        series.push({
+          label: `${n.name} RX`,
+          scalarKey: `__net_rx_${n.name}`,
+          color: NET_RX_COLORS[idx % NET_RX_COLORS.length]!,
+          seed: rxHist.length > 0 ? rxHist : [Number(((n.rx.rate ?? 0) / 1024).toFixed(2))],
+        });
+      }
+      if (txHist.length > 0 || n.tx.rate !== undefined) {
+        series.push({
+          label: `${n.name} TX`,
+          scalarKey: `__net_tx_${n.name}`,
+          color: NET_TX_COLORS[idx % NET_TX_COLORS.length]!,
+          seed: txHist.length > 0 ? txHist : [Number(((n.tx.rate ?? 0) / 1024).toFixed(2))],
+        });
+      }
+    });
+    if (series.length === 0) return null;
+    return {
+      id: "network-bandwidth",
+      title: "Network Bandwidth (RX / TX)",
+      unit: "KiB/s",
+      series,
+      minFloor: 0,
+      minSpan: 10,
+    };
   });
 
   const fmtBytes = (n: number) =>
@@ -670,6 +789,7 @@
 
     const computeCharts: ChartGroup[] = [];
     const thermalCharts: ChartGroup[] = [];
+    const storageCharts: ChartGroup[] = [];
 
     // Combine System Load (1m / 5m / 15m) into ONE unified multi-series chart.
     const loadSeries: ChartSeries[] = [];
@@ -709,6 +829,7 @@
     for (const dev of hardware) {
       const devLabel = dev.shown.replace(/^lemnos\./, "");
       const devIsThermal = isThermalDevice(dev);
+      const devIsStorage = isStorageDevice(dev);
       for (const r of dev.readings) {
         if (r.number === null && r.history.length === 0) continue;
         const key = `${dev.name}:${r.name}`;
@@ -735,7 +856,9 @@
             },
           ],
         };
-        if (devIsThermal || r.name.toLowerCase().includes("temp") || (r.unit ?? "").includes("°C")) {
+        if (devIsStorage || r.name.toLowerCase().includes("storage") || r.name.toLowerCase().includes("disk_")) {
+          storageCharts.push(chart);
+        } else if (devIsThermal || r.name.toLowerCase().includes("temp") || (r.unit ?? "").includes("°C")) {
           thermalCharts.push(chart);
         } else {
           computeCharts.push(chart);
@@ -744,10 +867,26 @@
     }
 
     const systemCharts = [...computeCharts, ...thermalCharts];
-    return { imuCharts, computeCharts, thermalCharts, systemCharts };
+    return { imuCharts, computeCharts, thermalCharts, storageCharts, systemCharts };
   });
 
+  const devHealthLabel = (dev: BoardDevice) => {
+    if (isCanDevice(dev)) {
+      const busOff = dev.readings.find((r) => r.name.toLowerCase().includes("bus_off"))?.number ?? 0;
+      const h = (dev.health ?? "").toLowerCase();
+      if (busOff === 0 && (h === "degraded" || h === "" || dev.state === "off")) {
+        return "idle / unconnected";
+      }
+    }
+    return dev.health ?? dev.state ?? "reported";
+  };
+
   const devTone = (dev: BoardDevice) => {
+    if (isCanDevice(dev)) {
+      const busOff = dev.readings.find((r) => r.name.toLowerCase().includes("bus_off"))?.number ?? 0;
+      const h = (dev.health ?? "").toLowerCase();
+      if (busOff === 0 && (h === "degraded" || h === "" || dev.state === "off")) return "neu";
+    }
     const h = (dev.health ?? "").toLowerCase();
     if (h === "ok" || h === "healthy") return "ok";
     if (h === "degraded" || h === "warn" || dev.state === "retrying") return "warn";
@@ -818,20 +957,23 @@
     />
   {/if}
 
-  <!-- Accordion 1: System & Compute (Memory, Storage, Board Controls, CPU/Load Charts) -->
-  {#if memoryInfo || storageInfo || showBoardControls || ((!showImu || grouped.imuCharts.length > 0) && grouped.computeCharts.length > 0)}
+  <!-- Accordion 1: CPU, Power & Thermal (Memory, Controls, Power IC, CPU & Thermal Charts unified) -->
+  {#if memoryInfo || powerIc || showBoardControls || ((!showImu || grouped.imuCharts.length > 0) && (grouped.computeCharts.length > 0 || grouped.thermalCharts.length > 0))}
     <details class="hw-section hw-fold" open data-hw-group="system">
       <summary class="hw-subhead hw-acc-sum">
-        <Icon name="chip" /><b>System &amp; Compute</b>
+        <Icon name="chip" /><b>CPU, Power &amp; Thermal</b>
         {#if uptimeDisplay}<span class="chip neu mono">Up {uptimeDisplay}</span>{/if}
-        {#if grouped.computeCharts.length > 0}
-          <span class="chip neu">{grouped.computeCharts.length} {grouped.computeCharts.length === 1 ? "chart" : "charts"}</span>
+        {#if powerIc?.power !== null && powerIc?.power !== undefined}
+          <span class="chip neu mono">{powerIc.power.toFixed(2)} W</span>
+        {/if}
+        {#if grouped.computeCharts.length + grouped.thermalCharts.length > 0}
+          <span class="chip neu">{grouped.computeCharts.length + grouped.thermalCharts.length} {grouped.computeCharts.length + grouped.thermalCharts.length === 1 ? "chart" : "charts"}</span>
         {/if}
         <span class="sp"></span>
         <span class="faint hw-chevron">▾</span>
       </summary>
       <div class="hw-acc-body" data-hw-charts={!showImu ? "" : undefined}>
-        {#if memoryInfo || storageInfo || showBoardControls}
+        {#if memoryInfo || showBoardControls}
           <div class="hw-cards-grid" data-hw-controls>
             <!-- Structured Memory Card -->
             {#if memoryInfo}
@@ -851,28 +993,6 @@
                     <div><span class="faint">Cached</span><span>{memoryInfo.cachedStr}</span></div>
                     <div><span class="faint">Available</span><span>{memoryInfo.availStr}</span></div>
                     <div><span class="faint">Total</span><span>{memoryInfo.totalStr}</span></div>
-                  </div>
-                </div>
-              </div>
-            {/if}
-
-            <!-- Structured Storage Card -->
-            {#if storageInfo}
-              <div class="ctrl-card" data-storage-card>
-                <div class="hw-subhead">
-                  <Icon name="drive" /><b>{storageInfo.label}</b>
-                  <span class="sp"></span>
-                  <span class="chip {storageInfo.pctUsed >= 88 ? 'warn' : 'ok'} mono">{storageInfo.pctUsed}% used</span>
-                </div>
-                <div class="ctrl-body">
-                  <div class="mem-bar" aria-label="Storage utilization bar">
-                    <span class="mem-used" style="width:{storageInfo.pctUsed}%"></span>
-                  </div>
-                  <div class="mem-grid mono">
-                    <div><span class="faint">Used</span><b>{storageInfo.usedStr}</b></div>
-                    <div><span class="faint">Available</span><span>{storageInfo.availStr}</span></div>
-                    <div><span class="faint">Total</span><span>{storageInfo.totalStr}</span></div>
-                    <div><span class="faint">Mount</span><span>/</span></div>
                   </div>
                 </div>
               </div>
@@ -946,40 +1066,6 @@
           </div>
         {/if}
 
-        {#if (!showImu || grouped.imuCharts.length > 0) && grouped.computeCharts.length > 0}
-          <div class="sys-grid">
-            {#each grouped.computeCharts as spec (spec.id)}
-              <UnifiedChart
-                {boardId}
-                title={spec.title}
-                unit={spec.unit}
-                series={spec.series}
-                warnHigh={spec.warnHigh}
-                minFloor={spec.minFloor ?? null}
-                minSpan={spec.minSpan ?? null}
-              />
-            {/each}
-          </div>
-        {/if}
-      </div>
-    </details>
-  {/if}
-
-  <!-- Accordion 2: Power & Thermal (Power IC, USB Port Power, Thermal Charts) -->
-  {#if powerIc || ((!showImu || grouped.imuCharts.length > 0) && grouped.thermalCharts.length > 0)}
-    <details class="hw-section hw-fold" open data-hw-group="power-thermal">
-      <summary class="hw-subhead hw-acc-sum">
-        <Icon name="bolt" /><b>Power &amp; Thermal</b>
-        {#if powerIc?.power !== null && powerIc?.power !== undefined}
-          <span class="chip neu mono">{powerIc.power.toFixed(2)} W</span>
-        {/if}
-        {#if grouped.thermalCharts.length > 0}
-          <span class="chip neu">{grouped.thermalCharts.length} thermal</span>
-        {/if}
-        <span class="sp"></span>
-        <span class="faint hw-chevron">▾</span>
-      </summary>
-      <div class="hw-acc-body">
         {#if powerIc}
           <div class="ctrl-card" data-power-ic>
             <div class="hw-subhead">
@@ -1002,9 +1088,9 @@
           </div>
         {/if}
 
-        <div class="sys-grid">
-          {#if !showImu || grouped.imuCharts.length > 0}
-            {#each grouped.thermalCharts as spec (spec.id)}
+        {#if (!showImu || grouped.imuCharts.length > 0) && (grouped.computeCharts.length > 0 || grouped.thermalCharts.length > 0)}
+          <div class="sys-grid">
+            {#each [...grouped.computeCharts, ...grouped.thermalCharts] as spec (spec.id)}
               <UnifiedChart
                 {boardId}
                 title={spec.title}
@@ -1015,8 +1101,66 @@
                 minSpan={spec.minSpan ?? null}
               />
             {/each}
-          {/if}
-        </div>
+          </div>
+        {/if}
+      </div>
+    </details>
+  {/if}
+
+  <!-- Accordion 2: Storage (All partitions, mounts & disk I/O grouped cleanly together) -->
+  {#if storageCards.length > 0 || grouped.storageCharts.length > 0}
+    <details class="hw-section hw-fold" open data-hw-group="storage">
+      <summary class="hw-subhead hw-acc-sum">
+        <Icon name="drive" /><b>Storage</b>
+        <span class="chip neu mono">{storageCards.length || grouped.storageCharts.length} {storageCards.length === 1 ? "volume" : "volumes"}</span>
+        <span class="sp"></span>
+        <span class="faint hw-chevron">▾</span>
+      </summary>
+      <div class="hw-acc-body">
+        {#if storageCards.length > 0}
+          <div class="hw-cards-grid">
+            {#each storageCards as st (st.id)}
+              <div class="ctrl-card" data-storage-card={st.id}>
+                <div class="hw-subhead">
+                  <Icon name="drive" /><b>{st.label}</b>
+                  <span class="chip neu mono">{st.mount}</span>
+                  <span class="sp"></span>
+                  <span class="chip {st.pctUsed >= 88 ? 'warn' : 'ok'} mono">{st.pctUsed}% used</span>
+                </div>
+                <div class="ctrl-body">
+                  <div class="mem-bar" aria-label="Storage utilization bar">
+                    <span class="mem-used" style="width:{st.pctUsed}%"></span>
+                  </div>
+                  <div class="mem-grid mono">
+                    <div><span class="faint">Used</span><b>{st.usedStr}</b></div>
+                    <div><span class="faint">Available</span><span>{st.availStr}</span></div>
+                    <div><span class="faint">Total</span><span>{st.totalStr}</span></div>
+                    <div><span class="faint">Mount</span><span>{st.mount}</span></div>
+                    {#if st.readRate || st.writeRate}
+                      <div><span class="faint">Read</span><span>{st.readRate ?? "—"}</span></div>
+                      <div><span class="faint">Write</span><span>{st.writeRate ?? "—"}</span></div>
+                    {/if}
+                  </div>
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+        {#if grouped.storageCharts.length > 0}
+          <div class="sys-grid">
+            {#each grouped.storageCharts as spec (spec.id)}
+              <UnifiedChart
+                {boardId}
+                title={spec.title}
+                unit={spec.unit}
+                series={spec.series}
+                warnHigh={spec.warnHigh}
+                minFloor={spec.minFloor ?? null}
+                minSpan={spec.minSpan ?? null}
+              />
+            {/each}
+          </div>
+        {/if}
       </div>
     </details>
   {/if}
@@ -1154,6 +1298,17 @@
             </div>
           {/if}
         </div>
+        {#if netBandwidthChart}
+          <UnifiedChart
+            {boardId}
+            title={netBandwidthChart.title}
+            unit={netBandwidthChart.unit}
+            series={netBandwidthChart.series}
+            minFloor={netBandwidthChart.minFloor ?? null}
+            minSpan={netBandwidthChart.minSpan ?? null}
+            height={128}
+          />
+        {/if}
         {#if netCards.length}
           <div class="faint port-note">Network interfaces have no controls here: Lemnos's network driver only reads them.</div>
         {/if}
@@ -1161,7 +1316,7 @@
     </details>
   {/if}
 
-  {#if !showImu && grouped.systemCharts.length === 0 && !memoryInfo && !storageInfo && canBusSummary.badges.length === 0 && !powerIc}
+  {#if !showImu && grouped.systemCharts.length === 0 && !memoryInfo && storageCards.length === 0 && grouped.storageCharts.length === 0 && canBusSummary.badges.length === 0 && !powerIc}
     <div class="empty-box" style="margin:0">
       <div>{emptyText}</div>
     </div>
@@ -1181,7 +1336,7 @@
           <span class="dot {devTone(dev) === 'neu' ? 'off' : devTone(dev)}"></span>
           <b class="ell">{dev.shown}</b>
           <span class="faint mono ell">{dev.bus ?? dev.kind ?? "—"}</span>
-          <span class="chip {devTone(dev)}">{dev.health ?? dev.state ?? "reported"}</span>
+          <span class="chip {devTone(dev)}">{devHealthLabel(dev)}</span>
           <span class="faint ell">{dev.health_reason ?? dev.reason ?? (dev.contracts.join(", ") || "nominal")}</span>
         </div>
       {/each}

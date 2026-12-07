@@ -1793,7 +1793,7 @@
             <div class="sc-imu" data-panel="controller-imu">
               <!-- Fed only by the board's fast topic (each IMU sample over Orion), never by the 1.2 s hardware read,
                    which is for the readings table: a view on that read moves twice a second (the coordinator, C5). -->
-              <ImuViewer boardId={orionBoardId} isRaze={false} hardware={[]} {hasImu} />
+              <ImuViewer boardId={orionBoardId} isRaze={false} model="systemcore" hardware={[]} {hasImu} />
             </div>
             <section class="panel" data-panel="controller-products">
               <div class="ph">

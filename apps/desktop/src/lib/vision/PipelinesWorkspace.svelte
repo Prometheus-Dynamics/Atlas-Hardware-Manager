@@ -111,7 +111,7 @@
   };
 
   type NewPipeSource = "template" | "blank" | "clone-local" | "clone-device";
-  type TemplateKey = "apriltag" | "hsv" | "multicam" | "contour";
+  type TemplateKey = "apriltag" | "hsv" | "multicam" | "mono_depth" | "contour";
 
   const NODE_W = 204;
   const HEADER_H = 34;
@@ -155,6 +155,15 @@
       color: "#a855f7",
       nodesCount: 5,
       badge: "Multi-Cam · NT4",
+    },
+    {
+      id: "mono_depth",
+      name: "Mono Keyframe Depth & 3D Map",
+      desc: "Single-camera monocular keyframe depth & sparse 3D mapping (`mono-depth-live` / `mapping-3d-live`) with live IMU fusion.",
+      icon: "locate",
+      color: "#0ea5e9",
+      nodesCount: 5,
+      badge: "Mono Depth · 3D Map",
     },
     {
       id: "contour",
@@ -212,7 +221,7 @@
           makeNode(`${prefix}6`, "styx.preview_sink", 782, 252, 680),
         ],
         edges: [
-          { id: `${prefix}e1`, fromNode: `${prefix}1`, fromPort: 1, toNode: `${prefix}2`, toPort: 0, type: "Gray" },
+          { id: `${prefix}e1`, fromNode: `${prefix}1`, fromPort: 0, toNode: `${prefix}2`, toPort: 0, type: "Frame" },
           { id: `${prefix}e2`, fromNode: `${prefix}2`, fromPort: 0, toNode: `${prefix}3`, toPort: 0, type: "Detections" },
           { id: `${prefix}e3`, fromNode: `${prefix}1`, fromPort: 0, toNode: `${prefix}4`, toPort: 0, type: "Frame" },
           { id: `${prefix}e4`, fromNode: `${prefix}2`, fromPort: 0, toNode: `${prefix}4`, toPort: 1, type: "Detections" },
@@ -254,6 +263,24 @@
           { id: `${prefix}e1`, fromNode: `${prefix}2`, fromPort: 0, toNode: `${prefix}4`, toPort: 0, type: "Pose" },
           { id: `${prefix}e2`, fromNode: `${prefix}3`, fromPort: 0, toNode: `${prefix}4`, toPort: 1, type: "Pose" },
           { id: `${prefix}e3`, fromNode: `${prefix}4`, fromPort: 0, toNode: `${prefix}5`, toPort: 0, type: "Pose" },
+        ],
+      };
+    }
+    if (kind === "mono_depth") {
+      return {
+        cameraIds: ["cam0"],
+        nodes: [
+          makeNode(`${prefix}1`, "styx.camera_source", 24, 72, 920),
+          makeNode(`${prefix}2`, "lemnos.orientation", 24, 224, 35),
+          makeNode(`${prefix}3`, "eidos:depth.mono_keyframe", 292, 118, 3400),
+          makeNode(`${prefix}4`, "eidos:export.depth_json", 564, 64, 180),
+          makeNode(`${prefix}5`, "eidos:export.map_json", 564, 212, 140),
+        ],
+        edges: [
+          { id: `${prefix}e1`, fromNode: `${prefix}1`, fromPort: 0, toNode: `${prefix}3`, toPort: 0, type: "Frame" },
+          { id: `${prefix}e2`, fromNode: `${prefix}2`, fromPort: 0, toNode: `${prefix}3`, toPort: 1, type: "Pose" },
+          { id: `${prefix}e3`, fromNode: `${prefix}3`, fromPort: 0, toNode: `${prefix}4`, toPort: 0, type: "Frame" },
+          { id: `${prefix}e4`, fromNode: `${prefix}3`, fromPort: 1, toNode: `${prefix}5`, toPort: 0, type: "Pose" },
         ],
       };
     }
@@ -1553,6 +1580,98 @@
   const availableCamIds = $derived(
     cameras.length > 0 ? cameras.map((c) => c.id) : ["cam0", "cam1"],
   );
+
+  // Live camera choices for camera source nodes (preferring Styx camera ID when present).
+  const liveCameraOptions = $derived.by(() => {
+    if (cameras.length === 0) {
+      return [
+        { id: "cam0", label: "cam0" },
+        { id: "cam1", label: "cam1" },
+      ];
+    }
+    return cameras.map((c) => {
+      const cid = c.kind === "topic" && c.styx?.camera ? c.styx.camera : c.id;
+      const lbl = c.name && c.name !== cid ? `${c.name} (${cid})` : cid;
+      return { id: cid, label: lbl };
+    });
+  });
+
+  // Live Lemnos board sensor/device choices for generic dynamic `lemnos.read` / `lemnos.write` nodes.
+  const liveSensorOptions = $derived.by(() => {
+    const out: { id: string; label: string }[] = [];
+    for (const dev of hardware) {
+      const clean = dev.shown.replace(/^lemnos\./, "");
+      out.push({ id: dev.name, label: clean !== dev.name ? `${clean} (${dev.name})` : dev.name });
+    }
+    if (out.length === 0) {
+      out.push(
+        { id: "lemnos.imu", label: "imu (lemnos.imu)" },
+        { id: "lemnos.orientation", label: "orientation (lemnos.orientation)" },
+        { id: "lemnos.power", label: "power (lemnos.power)" },
+        { id: "lemnos.thermal", label: "thermal (lemnos.thermal)" },
+        { id: "lemnos.ring", label: "ring (lemnos.ring)" },
+      );
+    }
+    return out;
+  });
+
+  function isSingleCamNode(opId: string): boolean {
+    const lo = opId.toLowerCase();
+    return (
+      lo === "styx.source" ||
+      lo === "styx.camera_source" ||
+      lo.endsWith(":styx.source") ||
+      lo.endsWith(".camera_source")
+    );
+  }
+
+  function isStereoCamNode(opId: string): boolean {
+    const lo = opId.toLowerCase();
+    return lo === "styx.stereo_source" || lo.endsWith(".stereo_source") || lo.includes("stereo_source");
+  }
+
+  function isDynamicLemnosNode(opId: string): boolean {
+    const lo = opId.toLowerCase();
+    return lo === "lemnos.read" || lo === "lemnos.write" || lo.endsWith(":lemnos.read") || lo.endsWith(":lemnos.write");
+  }
+
+  function nodeStringParam(node: GraphNode, key: string, fallback: string): string {
+    const p = node.params.find((x) => x.key === key);
+    return p?.choice ?? fallback;
+  }
+
+  function setNodeBindingParam(node: GraphNode, key: string, label: string, val: string, options: string[]) {
+    let target = node.params.find((x) => x.key === key);
+    if (!target) {
+      target = {
+        key,
+        label,
+        value: Math.max(0, options.indexOf(val)),
+        min: 0,
+        max: Math.max(0, options.length - 1),
+        step: 1,
+        options,
+        choice: val,
+      };
+      node.params = [target, ...node.params];
+    } else {
+      target.choice = val;
+      target.options = options;
+      target.value = Math.max(0, options.indexOf(val));
+    }
+    if (key === "camera" || key === "left_camera" || key === "right_camera") {
+      mutatePipe((p) => {
+        const nextIds = key === "camera"
+          ? [val]
+          : [
+              key === "left_camera" ? val : nodeStringParam(node, "left_camera", liveCameraOptions[0]?.id ?? "cam0"),
+              key === "right_camera" ? val : nodeStringParam(node, "right_camera", liveCameraOptions[1]?.id ?? liveCameraOptions[0]?.id ?? "cam1"),
+            ];
+        return { ...p, cameraIds: Array.from(new Set(nextIds)) };
+      });
+    }
+    schedulePipelinePatch(node, target, val, true);
+  }
 
   const activeCamera = $derived.by(() => {
     if (cameras.length === 0) return null;
@@ -3123,6 +3242,93 @@
                       {/each}
                     </div>
                   </div>
+
+                  {#if isSingleCamNode(node.catalogId)}
+                    <div class="g-node-bind" role="presentation" onpointerdown={(e) => e.stopPropagation()}>
+                      <span class="faint mono">cam</span>
+                      <select
+                        class="sel node-bind-sel mono"
+                        aria-label="Camera source"
+                        value={nodeStringParam(node, "camera", liveCameraOptions[0]?.id ?? "cam0")}
+                        onchange={(e) =>
+                          setNodeBindingParam(
+                            node,
+                            "camera",
+                            "Camera",
+                            (e.currentTarget as HTMLSelectElement).value,
+                            liveCameraOptions.map((c) => c.id),
+                          )}
+                      >
+                        {#each liveCameraOptions as cam (cam.id)}
+                          <option value={cam.id}>{cam.label}</option>
+                        {/each}
+                      </select>
+                    </div>
+                  {:else if isStereoCamNode(node.catalogId)}
+                    <div class="g-node-bind stereo" role="presentation" onpointerdown={(e) => e.stopPropagation()}>
+                      <label class="bind-pair">
+                        <span class="faint mono">L</span>
+                        <select
+                          class="sel node-bind-sel mono"
+                          aria-label="Left stereo camera"
+                          value={nodeStringParam(node, "left_camera", liveCameraOptions[0]?.id ?? "cam0")}
+                          onchange={(e) =>
+                            setNodeBindingParam(
+                              node,
+                              "left_camera",
+                              "Left Camera",
+                              (e.currentTarget as HTMLSelectElement).value,
+                              liveCameraOptions.map((c) => c.id),
+                            )}
+                        >
+                          {#each liveCameraOptions as cam (cam.id)}
+                            <option value={cam.id}>{cam.label}</option>
+                          {/each}
+                        </select>
+                      </label>
+                      <label class="bind-pair">
+                        <span class="faint mono">R</span>
+                        <select
+                          class="sel node-bind-sel mono"
+                          aria-label="Right stereo camera"
+                          value={nodeStringParam(node, "right_camera", liveCameraOptions[1]?.id ?? liveCameraOptions[0]?.id ?? "cam1")}
+                          onchange={(e) =>
+                            setNodeBindingParam(
+                              node,
+                              "right_camera",
+                              "Right Camera",
+                              (e.currentTarget as HTMLSelectElement).value,
+                              liveCameraOptions.map((c) => c.id),
+                            )}
+                        >
+                          {#each liveCameraOptions as cam (cam.id)}
+                            <option value={cam.id}>{cam.label}</option>
+                          {/each}
+                        </select>
+                      </label>
+                    </div>
+                  {:else if isDynamicLemnosNode(node.catalogId)}
+                    <div class="g-node-bind" role="presentation" onpointerdown={(e) => e.stopPropagation()}>
+                      <span class="faint mono">dev</span>
+                      <select
+                        class="sel node-bind-sel mono"
+                        aria-label="Board Lemnos sensor"
+                        value={nodeStringParam(node, "resource", liveSensorOptions[0]?.id ?? "lemnos.imu")}
+                        onchange={(e) =>
+                          setNodeBindingParam(
+                            node,
+                            "resource",
+                            "Board Resource",
+                            (e.currentTarget as HTMLSelectElement).value,
+                            liveSensorOptions.map((s) => s.id),
+                          )}
+                      >
+                        {#each liveSensorOptions as s (s.id)}
+                          <option value={s.id}>{s.label}</option>
+                        {/each}
+                      </select>
+                    </div>
+                  {/if}
                 </div>
               {/each}
             </div>
@@ -3444,11 +3650,96 @@
                   </div>
                 </div>
 
-                {#if selectedNode.params.length > 0}
-                  {#each selectedNode.params as param (param.key)}
+                {#if isSingleCamNode(selectedNode.catalogId)}
+                  <label class="param-sel-row">
+                    <span class="param-sel-lbl">Camera Source</span>
+                    <select
+                      class="sel param-sel mono"
+                      aria-label="Inspector camera source"
+                      value={nodeStringParam(selectedNode, "camera", liveCameraOptions[0]?.id ?? "cam0")}
+                      onchange={(e) =>
+                        setNodeBindingParam(
+                          selectedNode,
+                          "camera",
+                          "Camera",
+                          (e.currentTarget as HTMLSelectElement).value,
+                          liveCameraOptions.map((c) => c.id),
+                        )}
+                    >
+                      {#each liveCameraOptions as cam (cam.id)}
+                        <option value={cam.id}>{cam.label}</option>
+                      {/each}
+                    </select>
+                  </label>
+                {:else if isStereoCamNode(selectedNode.catalogId)}
+                  <label class="param-sel-row">
+                    <span class="param-sel-lbl">Left Camera</span>
+                    <select
+                      class="sel param-sel mono"
+                      aria-label="Inspector left camera"
+                      value={nodeStringParam(selectedNode, "left_camera", liveCameraOptions[0]?.id ?? "cam0")}
+                      onchange={(e) =>
+                        setNodeBindingParam(
+                          selectedNode,
+                          "left_camera",
+                          "Left Camera",
+                          (e.currentTarget as HTMLSelectElement).value,
+                          liveCameraOptions.map((c) => c.id),
+                        )}
+                    >
+                      {#each liveCameraOptions as cam (cam.id)}
+                        <option value={cam.id}>{cam.label}</option>
+                      {/each}
+                    </select>
+                  </label>
+                  <label class="param-sel-row">
+                    <span class="param-sel-lbl">Right Camera</span>
+                    <select
+                      class="sel param-sel mono"
+                      aria-label="Inspector right camera"
+                      value={nodeStringParam(selectedNode, "right_camera", liveCameraOptions[1]?.id ?? liveCameraOptions[0]?.id ?? "cam1")}
+                      onchange={(e) =>
+                        setNodeBindingParam(
+                          selectedNode,
+                          "right_camera",
+                          "Right Camera",
+                          (e.currentTarget as HTMLSelectElement).value,
+                          liveCameraOptions.map((c) => c.id),
+                        )}
+                    >
+                      {#each liveCameraOptions as cam (cam.id)}
+                        <option value={cam.id}>{cam.label}</option>
+                      {/each}
+                    </select>
+                  </label>
+                {:else if isDynamicLemnosNode(selectedNode.catalogId)}
+                  <label class="param-sel-row">
+                    <span class="param-sel-lbl">Board Sensor / Resource</span>
+                    <select
+                      class="sel param-sel mono"
+                      aria-label="Inspector Lemnos resource"
+                      value={nodeStringParam(selectedNode, "resource", liveSensorOptions[0]?.id ?? "lemnos.imu")}
+                      onchange={(e) =>
+                        setNodeBindingParam(
+                          selectedNode,
+                          "resource",
+                          "Board Resource",
+                          (e.currentTarget as HTMLSelectElement).value,
+                          liveSensorOptions.map((s) => s.id),
+                        )}
+                    >
+                      {#each liveSensorOptions as s (s.id)}
+                        <option value={s.id}>{s.label}</option>
+                      {/each}
+                    </select>
+                  </label>
+                {/if}
+
+                {#if selectedNode.params.filter((p) => !["camera", "left_camera", "right_camera", "resource"].includes(p.key)).length > 0}
+                  {#each selectedNode.params.filter((p) => !["camera", "left_camera", "right_camera", "resource"].includes(p.key)) as param (param.key)}
                     {@render paramEditor(selectedNode, param)}
                   {/each}
-                {:else}
+                {:else if !isSingleCamNode(selectedNode.catalogId) && !isStereoCamNode(selectedNode.catalogId) && !isDynamicLemnosNode(selectedNode.catalogId)}
                   <div class="faint" style="font-size:11px;padding:6px 0">
                     This node runs with automatic defaults and no manual parameters.
                   </div>
@@ -4724,6 +5015,32 @@
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: 4px;
     padding: 8px 0 10px;
+  }
+  .g-node-bind {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px 6px;
+    border-top: 1px solid var(--border);
+    font-size: 10px;
+  }
+  .g-node-bind.stereo {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 3px;
+  }
+  .bind-pair {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 10px;
+  }
+  .node-bind-sel {
+    flex: 1;
+    min-width: 0;
+    height: 22px;
+    font-size: 10px;
+    padding: 0 4px;
   }
   .g-col-in,
   .g-col-out {
