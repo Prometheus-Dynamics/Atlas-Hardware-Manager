@@ -1,11 +1,4 @@
-<script lang="ts">
-  // Reusable Live AI / ML Overlay (`MlOverlay.svelte`):
-  // - Renders crisp color-coded 2D bounding boxes (`label 92%` pills) from `detections.ml.detections`
-  // - Renders a sleek Top-K Classification HUD card (live probability bars + accelerator badge + FPS)
-  //   from `detections.ml.classes`
-  // - Accepts either a direct `ml` payload OR a `boardId` to subscribe to `detections` automatically.
-  import { followBoardTopic } from "../api/live";
-
+<script lang="ts" module>
   export type MlDetection = {
     class_id?: number;
     label?: string;
@@ -19,6 +12,21 @@
     confidence?: number;
   };
 
+  export type MlTimingUs = {
+    prep?: number;
+    prep_us?: number;
+    h2d?: number;
+    h2d_us?: number;
+    infer?: number;
+    infer_us?: number;
+    d2h?: number;
+    d2h_us?: number;
+    post?: number;
+    post_us?: number;
+    total?: number;
+    total_us?: number;
+  };
+
   export type MlPayload = {
     accelerator?: string;
     fps?: number;
@@ -26,15 +34,35 @@
     height?: number;
     detections?: MlDetection[];
     classes?: MlClassScore[];
+    timing_us?: MlTimingUs | null;
   };
+
+  export function hasLiveMlContent(raw: MlPayload | null | undefined): raw is MlPayload {
+    if (!raw || typeof raw !== "object") return false;
+    const dets = Array.isArray(raw.detections) ? raw.detections : [];
+    const cls = Array.isArray(raw.classes) ? raw.classes : [];
+    return dets.length > 0 || cls.length > 0;
+  }
+</script>
+
+<script lang="ts">
+  // Reusable Live AI / ML Overlay (`MlOverlay.svelte`):
+  // - Renders ONLY when `detections.ml` is non-null AND carries live `detections` or `classes`
+  // - Immediately clears any cached ML state when `detections.ml` is null, empty, or `enabled` is false
+  // - Renders color-coded 2D bounding boxes (`label 92%` pills), Top-K Classification HUD,
+  //   accelerator badge (`CORAL TPU` / `NEON` / `CPU`), and ML Stage Instrumentation strip
+  //   (`Prep / H2D / Infer / D2H / Post` ms) when `timing_us` is present.
+  import { followBoardTopic } from "../api/live";
 
   let {
     boardId = "",
-    ml = null,
+    ml = undefined,
+    enabled = true,
     compact = false,
   }: {
     boardId?: string;
     ml?: MlPayload | null;
+    enabled?: boolean;
     compact?: boolean;
   } = $props();
 
@@ -54,24 +82,54 @@
     return CLASS_PALETTE[key % CLASS_PALETTE.length]!;
   }
 
+  function formatAccelBadge(raw?: string): { text: string; kind: "tpu" | "neon" | "cpu" } {
+    const lo = (raw ?? "").trim().toLowerCase();
+    if (!lo) return { text: "", kind: "cpu" };
+    if (lo.includes("coral") || lo.includes("edgetpu") || lo.includes("tpu") || lo === "npu") {
+      return { text: "CORAL TPU", kind: "tpu" };
+    }
+    if (lo.includes("neon") || lo.includes("simd") || lo.includes("xnnpack")) {
+      return { text: "NEON", kind: "neon" };
+    }
+    if (lo.includes("cpu")) return { text: "CPU", kind: "cpu" };
+    return { text: lo.toUpperCase(), kind: "cpu" };
+  }
+
   let liveMl = $state<MlPayload | null>(null);
   let liveFps = $state<number>(0);
 
   $effect(() => {
-    if (ml !== null || !boardId) {
+    // When caller explicitly manages `ml` (even when `ml === null`) OR `enabled` is false,
+    // never keep a separate topic subscription or stale state.
+    if (!enabled || ml !== undefined || !boardId) {
       liveMl = null;
+      liveFps = 0;
       return;
     }
     let lastAt = 0;
     const stamps: number[] = [];
     const off = followBoardTopic<unknown>(boardId, "detections", (sample) => {
-      if (!sample || typeof sample !== "object") return;
+      if (!sample || typeof sample !== "object") {
+        liveMl = null;
+        liveFps = 0;
+        lastAt = 0;
+        return;
+      }
       const s = sample as Record<string, unknown>;
+      if (s.active === false) {
+        liveMl = null;
+        liveFps = 0;
+        lastAt = 0;
+        return;
+      }
       const raw = (s.ml ?? s.ml_detections ?? null) as MlPayload | null;
-      if (!raw || typeof raw !== "object") return;
-      const dets = Array.isArray(raw.detections) ? raw.detections : [];
-      const cls = Array.isArray(raw.classes) ? raw.classes : [];
-      if (dets.length === 0 && cls.length === 0 && !raw.accelerator) return;
+      if (!hasLiveMlContent(raw)) {
+        // Immediately clear stale ML overlay when switching to a non-ML pipeline!
+        liveMl = null;
+        liveFps = 0;
+        lastAt = 0;
+        return;
+      }
       const now = performance.now();
       lastAt = now;
       stamps.push(now);
@@ -83,21 +141,27 @@
       liveMl = raw;
     });
     const staleTimer = setInterval(() => {
-      if (lastAt > 0 && performance.now() - lastAt > 2500) {
+      if (lastAt > 0 && performance.now() - lastAt > 2000) {
         liveMl = null;
         liveFps = 0;
         lastAt = 0;
       }
-    }, 600);
+    }, 500);
     return () => {
       clearInterval(staleTimer);
       off();
     };
   });
 
-  const activeMl = $derived(ml ?? liveMl);
+  const activeMl = $derived.by((): MlPayload | null => {
+    if (!enabled) return null;
+    const candidate = ml !== undefined ? ml : liveMl;
+    return hasLiveMlContent(candidate) ? candidate : null;
+  });
+
   const frameW = $derived(activeMl?.width && activeMl.width > 0 ? activeMl.width : 1280);
   const frameH = $derived(activeMl?.height && activeMl.height > 0 ? activeMl.height : 800);
+
   const boxes = $derived.by(() => {
     const raw = activeMl?.detections;
     if (!Array.isArray(raw) || raw.length === 0) return [];
@@ -110,7 +174,6 @@
         let x2 = Number(bb[2]);
         let y2 = Number(bb[3]);
         if (![x1, y1, x2, y2].every(Number.isFinite)) return null;
-        // Support both normalized [0..1] and pixel coordinates cleanly
         if (Math.max(Math.abs(x1), Math.abs(y1), Math.abs(x2), Math.abs(y2)) <= 1.05) {
           x1 *= frameW;
           x2 *= frameW;
@@ -147,7 +210,36 @@
     }));
   });
 
-  const accelLabel = $derived((activeMl?.accelerator || "").toUpperCase());
+  type TimingStage = { key: string; label: string; ms: number; bottleneck: boolean };
+  const timingStages = $derived.by((): TimingStage[] => {
+    const t = activeMl?.timing_us;
+    if (!t || typeof t !== "object") return [];
+    const pick = (a?: number, b?: number) =>
+      typeof a === "number" && Number.isFinite(a)
+        ? a
+        : typeof b === "number" && Number.isFinite(b)
+          ? b
+          : null;
+    const raw: { key: string; label: string; us: number | null }[] = [
+      { key: "prep", label: "Prep", us: pick(t.prep, t.prep_us) },
+      { key: "h2d", label: "H2D", us: pick(t.h2d, t.h2d_us) },
+      { key: "infer", label: "Infer", us: pick(t.infer, t.infer_us) },
+      { key: "d2h", label: "D2H", us: pick(t.d2h, t.d2h_us) },
+      { key: "post", label: "Post", us: pick(t.post, t.post_us) },
+    ];
+    const valid = raw.filter((s): s is { key: string; label: string; us: number } => s.us !== null && s.us >= 0);
+    if (valid.length === 0) return [];
+    let maxUs = 0;
+    for (const s of valid) if (s.us > maxUs) maxUs = s.us;
+    return valid.map((s) => ({
+      key: s.key,
+      label: s.label,
+      ms: s.us / 1000,
+      bottleneck: maxUs > 0 && s.us === maxUs,
+    }));
+  });
+
+  const accel = $derived(formatAccelBadge(activeMl?.accelerator));
   const displayFps = $derived(
     typeof activeMl?.fps === "number" && activeMl.fps > 0 ? activeMl.fps : liveFps,
   );
@@ -197,8 +289,8 @@
         <div class="ml-cls-hdr mono">
           <span>AI CLASSIFY</span>
           <span class="sp"></span>
-          {#if accelLabel}
-            <span class="ml-accel">{accelLabel}</span>
+          {#if accel.text}
+            <span class="ml-accel kind-{accel.kind}" data-ml-accel>{accel.text}</span>
           {/if}
           {#if displayFps > 0}
             <span class="ml-fps">{displayFps.toFixed(0)} fps</span>
@@ -213,12 +305,32 @@
             <span class="ml-cls-pct mono">{c.pct}%</span>
           </div>
         {/each}
+        {#if timingStages.length > 0}
+          <div class="ml-timing mono" data-ml-timing>
+            {#each timingStages as st (st.key)}
+              <span class="ml-st" class:hot={st.bottleneck}>
+                <em>{st.label}</em> {st.ms < 10 ? st.ms.toFixed(1) : Math.round(st.ms)}ms
+              </span>
+            {/each}
+          </div>
+        {/if}
       </div>
-    {:else if accelLabel || displayFps > 0}
-      <div class="ml-det-badge mono" data-ml-badge>
-        <span>AI · {boxes.length}</span>
-        {#if accelLabel}<span class="ml-accel">{accelLabel}</span>{/if}
-        {#if displayFps > 0}<span>{displayFps.toFixed(0)} fps</span>{/if}
+    {:else if accel.text || displayFps > 0 || timingStages.length > 0}
+      <div class="ml-det-stack">
+        <div class="ml-det-badge mono" data-ml-badge>
+          <span>AI · {boxes.length}</span>
+          {#if accel.text}<span class="ml-accel kind-{accel.kind}" data-ml-accel>{accel.text}</span>{/if}
+          {#if displayFps > 0}<span class="ml-fps">{displayFps.toFixed(0)} fps</span>{/if}
+        </div>
+        {#if timingStages.length > 0}
+          <div class="ml-timing floating mono" data-ml-timing>
+            {#each timingStages as st (st.key)}
+              <span class="ml-st" class:hot={st.bottleneck}>
+                <em>{st.label}</em> {st.ms < 10 ? st.ms.toFixed(1) : Math.round(st.ms)}ms
+              </span>
+            {/each}
+          </div>
+        {/if}
       </div>
     {/if}
   </div>
@@ -242,12 +354,12 @@
     position: absolute;
     right: 8px;
     top: 8px;
-    width: 210px;
+    width: 228px;
     max-width: calc(100% - 16px);
     padding: 7px 9px;
     border-radius: var(--r);
     border: 1px solid var(--glass-border-strong);
-    background: rgba(12, 15, 22, 0.84);
+    background: rgba(12, 15, 22, 0.86);
     backdrop-filter: blur(8px);
     color: #f8fafc;
     display: flex;
@@ -255,7 +367,7 @@
     gap: 5px;
   }
   .ml-ov.compact .ml-cls-hud {
-    width: 168px;
+    width: 184px;
     padding: 5px 7px;
   }
   .ml-cls-hdr {
@@ -270,10 +382,23 @@
   .ml-accel {
     padding: 1px 5px;
     border-radius: 4px;
-    background: rgba(139, 92, 246, 0.3);
+    font-size: 9.5px;
+    font-weight: 700;
+  }
+  .ml-accel.kind-tpu {
+    background: rgba(16, 185, 129, 0.25);
+    border: 1px solid rgba(52, 211, 153, 0.65);
+    color: #a7f3d0;
+  }
+  .ml-accel.kind-neon {
+    background: rgba(139, 92, 246, 0.28);
     border: 1px solid rgba(167, 139, 250, 0.65);
     color: #ddd6fe;
-    font-size: 9.5px;
+  }
+  .ml-accel.kind-cpu {
+    background: rgba(148, 163, 184, 0.22);
+    border: 1px solid rgba(148, 163, 184, 0.5);
+    color: #e2e8f0;
   }
   .ml-fps {
     color: #34d399;
@@ -305,16 +430,47 @@
     font-size: 10.5px;
     color: #cbd5e1;
   }
-  .ml-det-badge {
+  .ml-timing {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 6px;
+    padding-top: 4px;
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+    font-size: 9.5px;
+    color: #94a3b8;
+  }
+  .ml-timing.floating {
+    padding: 4px 7px;
+    border-top: 0;
+    border-radius: var(--r);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(12, 15, 22, 0.84);
+  }
+  .ml-st em {
+    font-style: normal;
+    opacity: 0.72;
+  }
+  .ml-st.hot {
+    color: #fbbf24;
+    font-weight: 700;
+  }
+  .ml-det-stack {
     position: absolute;
     right: 8px;
     top: 8px;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+    max-width: calc(100% - 16px);
+  }
+  .ml-det-badge {
     display: inline-flex;
     align-items: center;
     gap: 6px;
     padding: 3px 8px;
     border-radius: var(--r);
-    background: rgba(12, 15, 22, 0.82);
+    background: rgba(12, 15, 22, 0.84);
     border: 1px solid rgba(255, 255, 255, 0.16);
     color: #f8fafc;
     font-size: 10.5px;

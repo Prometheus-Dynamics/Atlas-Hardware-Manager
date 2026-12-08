@@ -11,6 +11,7 @@
   import Notice from "../ui/Notice.svelte";
   import StudioControl from "../ui/StudioControl.svelte";
   import HelpTip from "../ui/HelpTip.svelte";
+  import ActivePipelinesBar, { type ResultTab } from "./ActivePipelinesBar.svelte";
   import MlOverlay from "./MlOverlay.svelte";
   import { call } from "../api/client";
   import { IS_WEB_MODE } from "../api/mode";
@@ -28,12 +29,14 @@
     cameras = [],
     actions = [],
     appUrl = null,
+    onNavigate,
   }: {
     boardId: string;
     online?: boolean;
     cameras?: BoardCamera[];
     actions?: BoardAction[];
     appUrl?: string | null;
+    onNavigate?: (ws: ResultTab) => void;
   } = $props();
 
   let selectedCamId = $state("");
@@ -1652,6 +1655,8 @@
         </div>
       {/if}
     </div>
+
+    <ActivePipelinesBar {boardId} currentTab="cameras" {onNavigate} />
 
     <div class="cam-stage">
       {#if cameras.length === 0}

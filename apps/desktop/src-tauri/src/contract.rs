@@ -56,6 +56,50 @@ pub fn shape(name: &str) -> Option<&'static Shape> {
     SHAPES.iter().find(|shape| shape.name == name)
 }
 
+/// Forward-compatible typed arguments accepted by newer HeliOS builds ahead of the pinned
+/// `helios/api/board.toml` submodule (concurrent multi-pipeline `additive` + per-run `stop`,
+/// and live AI/ML `model_path` / `labels_path` / `accelerator` / `camera` overrides).
+const EXTENSION_ARGS: &[(&str, &[Arg])] = &[
+    (
+        "board.pipeline.activate",
+        &[
+            Arg {
+                name: "additive",
+                ty: "bool",
+                required: false,
+            },
+            Arg {
+                name: "camera",
+                ty: "?string",
+                required: false,
+            },
+            Arg {
+                name: "model_path",
+                ty: "?string",
+                required: false,
+            },
+            Arg {
+                name: "labels_path",
+                ty: "?string",
+                required: false,
+            },
+            Arg {
+                name: "accelerator",
+                ty: "?string",
+                required: false,
+            },
+        ],
+    ),
+    (
+        "board.pipeline.stop",
+        &[Arg {
+            name: "name",
+            ty: "?string",
+            required: false,
+        }],
+    ),
+];
+
 /// Whether `args` (a JSON object, or nothing) are what call `name` takes.
 ///
 /// # Errors
@@ -74,6 +118,10 @@ pub fn check(name: &str, args: &Value) -> Result<(), String> {
     if name == SETTINGS_SET {
         return check_settings(given);
     }
+    let ext = EXTENSION_ARGS
+        .iter()
+        .find(|(call_name, _)| *call_name == name)
+        .map_or(&[][..], |(_, args)| *args);
     for (key, value) in given {
         if key == BOARD_ID {
             continue;
@@ -81,6 +129,7 @@ pub fn check(name: &str, args: &Value) -> Result<(), String> {
         let arg = call
             .args
             .iter()
+            .chain(ext.iter())
             .find(|arg| arg.name == key)
             .ok_or_else(|| format!("{name}: `{key}` is not one of its arguments ({SOURCE})"))?;
         if !fits(arg.ty, value) {

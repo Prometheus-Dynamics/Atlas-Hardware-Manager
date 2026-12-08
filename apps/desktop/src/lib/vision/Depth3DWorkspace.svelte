@@ -19,12 +19,14 @@
   import Icon from "../ui/Icon.svelte";
   import Notice from "../ui/Notice.svelte";
   import PrefsControls from "../ui/PrefsControls.svelte";
+  import ActivePipelinesBar, { type ResultTab } from "./ActivePipelinesBar.svelte";
   import { directMjpegUrl, startCameraStream } from "./cameraStream";
   import { extractQuat, extractVec3 } from "./localizationMath";
   import {
     buildColormapLut,
     colormapCssGradient,
     computeSoftDepthCap,
+    computeStereoEyeCrop,
     decodeDepthGridB64,
     detectPayloadFrame,
     fluQuatToDepthThree,
@@ -38,6 +40,7 @@
     type ColorMode,
     type DepthColormap,
     type DepthCoordFrame,
+    type StereoEyeMode,
   } from "./depthMath";
 
   let {
@@ -49,7 +52,7 @@
     boardId?: string;
     boardName: string;
     cameras?: BoardCamera[];
-    onNavigate?: (ws: "pipelines" | "field" | "calibration") => void;
+    onNavigate?: (ws: ResultTab) => void;
   } = $props();
 
   type DepthViewMode = "overlay" | "split" | "cloud";
@@ -107,10 +110,35 @@
   let hasGridStream = $state(false);
   let bufferFrameCount = $state(0);
 
-  // 2D Depth Overlay canvas + live cursor readout state
+  // 2D Depth Overlay canvas + SBS stereo eye crop + live cursor readout state
   let overlayCanvasEl = $state<HTMLCanvasElement | null>(null);
   let overlayStageEl = $state<HTMLDivElement | null>(null);
+  let overlayImgEl = $state<HTMLImageElement | null>(null);
+  let stereoEyeMode = $state<StereoEyeMode>("auto");
+  let imgNaturalSize = $state<{ w: number; h: number } | null>(null);
   let cursorReadout = $state<{ xPct: number; yPct: number; distM: number | null } | null>(null);
+
+  const stereoCrop = $derived.by(() => {
+    const nat = imgNaturalSize;
+    if (!nat || nat.w <= 0 || nat.h <= 0) {
+      return computeStereoEyeCrop(640, 400, stereoEyeMode);
+    }
+    return computeStereoEyeCrop(nat.w, nat.h, stereoEyeMode);
+  });
+
+  function swapStereoEye() {
+    const cur = stereoCrop.eye;
+    stereoEyeMode = cur === "right" ? "left" : "right";
+  }
+
+  function onOverlayImgLoad() {
+    const img = overlayImgEl;
+    if (!img || img.naturalWidth <= 0 || img.naturalHeight <= 0) return;
+    if (!imgNaturalSize || imgNaturalSize.w !== img.naturalWidth || imgNaturalSize.h !== img.naturalHeight) {
+      imgNaturalSize = { w: img.naturalWidth, h: img.naturalHeight };
+    }
+    renderDepthOverlayCanvas();
+  }
 
   type DepthGridState = {
     bytes: Uint8Array;
@@ -190,9 +218,32 @@
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const cw = canvas.width;
-    const ch = canvas.height;
+    const img = overlayImgEl;
+    const hasImg = Boolean(img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0);
+    const crop = hasImg
+      ? computeStereoEyeCrop(img!.naturalWidth, img!.naturalHeight, stereoEyeMode)
+      : computeStereoEyeCrop(
+          latestGrid ? latestGrid.w * 8 : 640,
+          latestGrid ? latestGrid.h * 8 : 400,
+          "full",
+        );
+
+    const cw = Math.max(1, crop.sw);
+    const ch = Math.max(1, crop.sh);
+    if (canvas.width !== cw || canvas.height !== ch) {
+      canvas.width = cw;
+      canvas.height = ch;
+    }
+
+    ctx.globalAlpha = 1;
     ctx.clearRect(0, 0, cw, ch);
+
+    // 1. Draw the exact cropped single eye (or full frame for mono cameras) pixel-for-pixel
+    if (hasImg) {
+      ctx.drawImage(img!, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, cw, ch);
+    }
+
+    // 2. Composite the smooth bilinearly-upsampled colorized depth heatmap onto the exact same pixel grid
     if (!latestGrid || latestGrid.w <= 0 || latestGrid.h <= 0) return;
 
     const { bytes, w, h, minM, maxM } = latestGrid;
@@ -232,19 +283,38 @@
     }
     octx.putImageData(imgData, 0, 0);
 
-    // Smooth bilinear upsampling onto the full overlay canvas
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
+    ctx.globalAlpha = Math.max(0, Math.min(1, overlayOpacityPct / 100));
     ctx.drawImage(offscreenGridCanvas, 0, 0, cw, ch);
+    ctx.globalAlpha = 1;
   }
 
   function updateCursorDepth(ev: MouseEvent) {
     const el = overlayStageEl;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const u = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
-    const v = Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height));
+    const canvas = overlayCanvasEl;
+    if (!el || !canvas) return;
+    const stageRect = el.getBoundingClientRect();
+    if (stageRect.width <= 0 || stageRect.height <= 0) return;
+
+    // Map pointer against the exact letterboxed image rect (`object-fit: contain`) so cursor
+    // metric probes align pixel-for-pixel with the cropped eye & depth heatmap.
+    const natAspect = canvas.width > 0 && canvas.height > 0 ? canvas.width / canvas.height : 16 / 10;
+    const boxAspect = stageRect.width / stageRect.height;
+    let drawW = stageRect.width;
+    let drawH = stageRect.height;
+    let offX = 0;
+    let offY = 0;
+    if (boxAspect > natAspect) {
+      drawW = stageRect.height * natAspect;
+      offX = (stageRect.width - drawW) / 2;
+    } else {
+      drawH = stageRect.width / natAspect;
+      offY = (stageRect.height - drawH) / 2;
+    }
+
+    const u = Math.max(0, Math.min(1, (ev.clientX - stageRect.left - offX) / Math.max(1, drawW)));
+    const v = Math.max(0, Math.min(1, (ev.clientY - stageRect.top - offY) / Math.max(1, drawH)));
     let distM: number | null = null;
     if (latestGrid && latestGrid.w > 0 && latestGrid.h > 0) {
       const gx = Math.min(latestGrid.w - 1, Math.floor(u * latestGrid.w));
@@ -253,8 +323,8 @@
       distM = inverseDepthByteToMeters(byte, latestGrid.minM, latestGrid.maxM);
     }
     cursorReadout = {
-      xPct: u * 100,
-      yPct: v * 100,
+      xPct: ((offX + u * drawW) / stageRect.width) * 100,
+      yPct: ((offY + v * drawH) / stageRect.height) * 100,
       distM,
     };
   }
@@ -660,10 +730,11 @@
     if (!boardId || presetBusy) return;
     presetBusy = presetId;
     try {
-      await call("board.pipeline.activate", { id: boardId, name: presetId });
+      await call("board.pipeline.activate", { id: boardId, name: presetId, additive: true });
       activePreset = presetId;
       clearCloud();
-      showNotice("ok", `Activated pipeline preset "${presetId}" on ${boardName}.`);
+      window.dispatchEvent(new CustomEvent("atlas:pipelines-changed", { detail: { boardId } }));
+      showNotice("ok", `Added concurrent pipeline "${presetId}" on ${boardName} (existing pipelines kept running).`);
     } catch (err) {
       showNotice(
         "err",
@@ -727,6 +798,18 @@
       resizeThreeFn?.();
       renderDepthOverlayCanvas();
     });
+  });
+
+  // Redraw 2D overlay canvas whenever colormap, blend, clip range, or stereo eye crop changes
+  $effect(() => {
+    void overlayColormap;
+    void overlayOpacityPct;
+    void nearClipM;
+    void farClipM;
+    void stereoEyeMode;
+    void viewMode;
+    void overlayCanvasEl;
+    renderDepthOverlayCanvas();
   });
 
   // Subscribe to board depth, map, and detections topics
@@ -1139,34 +1222,44 @@
     <PrefsControls showQuality={true} compact={true} />
   </div>
 
+  <ActivePipelinesBar {boardId} currentTab="depth3d" {onNavigate} />
+
   {#if notice}
     <Notice tone={notice.tone} text={notice.text} style="margin:6px 10px 0" ondismiss={() => (notice = null)} />
   {/if}
 
   <div class="depth-split">
     <div class="depth-stage" class:is-split={viewMode === "split"} data-depth-stage>
-      <!-- 2D Live Camera + Smooth Colorized Depth Heatmap Overlay -->
+      <!-- 2D Live Camera (with automatic SBS stereo single-eye crop) + Smooth Colorized Depth Heatmap -->
       {#if viewMode === "overlay" || viewMode === "split"}
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
           class="overlay-pane"
           bind:this={overlayStageEl}
           data-depth-overlay-pane
+          data-sbs-detected={stereoCrop.isSbs ? "1" : "0"}
+          data-stereo-eye={stereoCrop.eye}
           onmousemove={updateCursorDepth}
           onmouseleave={() => (cursorReadout = null)}
         >
-          {#if liveCamSrc}
-            <img class="overlay-video" src={liveCamSrc} alt="Live camera stream" />
-          {:else if depthPreviewSrc}
-            <img class="overlay-video" src={depthPreviewSrc} alt="Depth preview" />
-          {:else}
+          {#if liveCamSrc || depthPreviewSrc}
+            <!-- Hidden source image decoded for pixel-exact SBS stereo cropping onto the unified canvas -->
+            <img
+              class="overlay-src-hidden"
+              src={liveCamSrc ?? depthPreviewSrc ?? ""}
+              alt=""
+              crossorigin="anonymous"
+              bind:this={overlayImgEl}
+              onload={onOverlayImgLoad}
+            />
+          {:else if !hasGridStream && depthPointCount === 0}
             <div class="overlay-empty">
               <div class="standby-row">
                 <span class="dot off"></span>
                 <b>Depth Overlay Ready</b>
               </div>
               <div class="faint" style="font-size:12px;max-width:340px;text-align:center">
-                Activate <span class="mono">Stereo Depth</span> or <span class="mono">Mono Depth</span> above on {boardName} to mesh a live semi-transparent metric depth heatmap over the camera feed.
+                Activate <span class="mono">Stereo Depth</span> or <span class="mono">Mono Depth</span> above on {boardName} to mesh a live semi-transparent metric depth heatmap over the camera feed (runs alongside any active AprilTag or AI pipeline).
               </div>
               {#if onNavigate}
                 <div class="standby-acts">
@@ -1186,7 +1279,6 @@
             width="640"
             height="400"
             bind:this={overlayCanvasEl}
-            style="opacity:{overlayOpacityPct / 100}"
             data-depth-overlay-canvas
           ></canvas>
 
@@ -1205,8 +1297,16 @@
 
           <!-- Depth Overlay Top HUD -->
           <div class="depth-hud mono">
-            <div>
+            <div class="hud-line">
               <b>{boardName}</b> · DEPTH OVERLAY · {overlayColormap.toUpperCase()} ({overlayOpacityPct}%)
+              {#if stereoCrop.eye !== "full"}
+                <span class="sbs-pill" data-sbs-badge>
+                  {stereoCrop.isSbs ? "SBS " : ""}{stereoCrop.eye === "left" ? "Left Eye" : "Right Eye"}
+                </span>
+                <button type="button" class="sbs-swap-btn" data-depth-swap-eye onclick={swapStereoEye}>
+                  Swap
+                </button>
+              {/if}
               {#if liveCamFps > 0}<span class="faint"> · {liveCamFps} fps</span>{/if}
             </div>
             <div class="faint">
@@ -1307,6 +1407,19 @@
             <button type="button" class:on={overlayColormap === "inferno"} onclick={() => (overlayColormap = "inferno")}>Inferno</button>
             <button type="button" class:on={overlayColormap === "magma"} onclick={() => (overlayColormap = "magma")}>Magma</button>
             <button type="button" class:on={overlayColormap === "grayscale"} onclick={() => (overlayColormap = "grayscale")}>Gray</button>
+          </div>
+        </div>
+
+        <div class="dd-field">
+          <div class="dd-row">
+            <span>Stereo Eye Crop</span>
+            <span class="mono">{stereoCrop.isSbs ? `SBS (${stereoCrop.eye})` : stereoEyeMode}</span>
+          </div>
+          <div class="seg" role="radiogroup" aria-label="Stereo eye crop" data-depth-stereo-eye>
+            <button type="button" class:on={stereoEyeMode === "auto"} onclick={() => (stereoEyeMode = "auto")}>Auto</button>
+            <button type="button" class:on={stereoEyeMode === "left"} onclick={() => (stereoEyeMode = "left")}>Left</button>
+            <button type="button" class:on={stereoEyeMode === "right"} onclick={() => (stereoEyeMode = "right")}>Right</button>
+            <button type="button" class:on={stereoEyeMode === "full"} onclick={() => (stereoEyeMode = "full")}>Full</button>
           </div>
         </div>
 
@@ -1461,15 +1574,43 @@
     justify-content: center;
     cursor: crosshair;
   }
-  .overlay-video {
+  .overlay-src-hidden {
     position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
-    display: block;
-    user-select: none;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
     pointer-events: none;
+  }
+  .hud-line {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+    pointer-events: auto;
+  }
+  .sbs-pill {
+    padding: 0 5px;
+    border-radius: 4px;
+    background: rgba(56, 189, 248, 0.22);
+    border: 1px solid rgba(56, 189, 248, 0.55);
+    color: #bae6fd;
+    font-size: 9.5px;
+    font-weight: 700;
+  }
+  .sbs-swap-btn {
+    padding: 0 6px;
+    height: 17px;
+    border-radius: 4px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-elev);
+    color: var(--fg);
+    font: inherit;
+    font-size: 9.5px;
+    cursor: pointer;
+  }
+  .sbs-swap-btn:hover {
+    border-color: var(--accent);
+    color: var(--accent-text);
   }
   .overlay-heat {
     position: absolute;

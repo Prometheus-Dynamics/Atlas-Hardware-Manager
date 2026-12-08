@@ -2,9 +2,10 @@
 // 1. Dedicated `Depth & 3D Map` workspace (`Depth3DWorkspace.svelte`) + optical/FLU math & PLY export
 // 2. Overhauled `Localization` workspace (`Field3DWorkspace.svelte`): optional Environment selector
 //    (`FRC Field (2026)` | `Open World Grid` | `Custom Tag Map`) and Per-Camera Perspective View (`Camera POV`).
-import { DEMO, demoSettled, expect, expectNoOverflow, test } from "./bridge";
+import { DEMO, SETTLE, demoSettled, expect, expectNoOverflow, test } from "./bridge";
 import {
   computeSoftDepthCap,
+  computeStereoEyeCrop,
   decodeDepthGridB64,
   detectPayloadFrame,
   fluToDepthThree,
@@ -62,6 +63,12 @@ test("depthMath converts Eidos optical and FLU points/poses, decodes depth grids
   expect(cap).toBeLessThan(4.0);
   expect(cap).toBeGreaterThan(2.0);
 
+  // Side-by-side (SBS) stereo auto-crop (e.g. 640x240 2.67:1 -> single 320x240 4:3 eye matching depth grid)
+  expect(computeStereoEyeCrop(640, 240, "auto")).toEqual({ isSbs: true, eye: "left", sx: 0, sy: 0, sw: 320, sh: 240 });
+  expect(computeStereoEyeCrop(640, 240, "right")).toEqual({ isSbs: true, eye: "right", sx: 320, sy: 0, sw: 320, sh: 240 });
+  expect(computeStereoEyeCrop(640, 240, "full")).toEqual({ isSbs: true, eye: "full", sx: 0, sy: 0, sw: 640, sh: 240 });
+  expect(computeStereoEyeCrop(1280, 800, "auto")).toEqual({ isSbs: false, eye: "full", sx: 0, sy: 0, sw: 1280, sh: 800 });
+
   // Valid ASCII PLY serialization
   const pos = new Float32Array([0.1, 0.2, -1.5, -0.3, 0.4, -2.2]);
   const col = new Float32Array([1.0, 0.5, 0.0, 0.0, 0.5, 1.0]);
@@ -99,6 +106,13 @@ test("Dedicated Depth & 3D Map workspace defaults to Depth Overlay, supports Spl
   for (const cm of ["Inferno", "Magma", "Gray", "Turbo"]) {
     await ws.locator('[data-depth-colormap] button').filter({ hasText: cm }).click();
   }
+
+  // Stereo Eye Crop selector supports Auto / Left / Right / Full + Swap
+  await ws.locator('[data-depth-stereo-eye] button').filter({ hasText: "Left" }).click();
+  await expect(ws.locator("[data-depth-overlay-pane]")).toHaveAttribute("data-stereo-eye", "left");
+  await ws.locator("[data-depth-swap-eye]").click();
+  await expect(ws.locator("[data-depth-overlay-pane]")).toHaveAttribute("data-stereo-eye", "right");
+  await ws.locator('[data-depth-stereo-eye] button').filter({ hasText: "Auto" }).click();
 
   // Switch seamlessly across Split View, 3D Point Cloud, and back to Depth Overlay
   await ws.locator('[data-depth-view="split"]').click();
@@ -229,6 +243,60 @@ test("Localization supports optional Environment layers (FRC Field, Open World G
   await ws.locator('[data-space="robot"]').click();
   await ws.locator('[data-space="tag"]').click();
   await ws.locator('[data-space="field"]').click();
+
+  expect(errors).toEqual([]);
+});
+
+test("Concurrent multi-pipeline strip runs AprilTag + AI + Stereo Depth simultaneously, jumps between live results, and clears stale ML immediately", async ({ app, bridge }) => {
+  const errors: string[] = [];
+  app.on("pageerror", (e) => errors.push(e.message));
+
+  await demoSettled(app);
+  const id = DEMO.running.id;
+  await bridge.call("sim.node", { helios_catalog: 3, styx: true });
+  await expect
+    .poll(async () => ((await bridge.call("board.helios.offers", { id })) as { calls: string[] }).calls, SETTLE)
+    .toContain("board.pipeline.activate");
+  await app.locator("aside.side").getByText(DEMO.running.name, { exact: true }).click();
+  await app.locator('[data-ws="pipelines"]').click();
+
+  const bar = app.locator("[data-active-pipelines-bar]").first();
+  await expect(bar).toBeVisible(SETTLE);
+
+  // 1. Add AprilTag pipeline -> active chip appears and ML overlay MUST NOT show on AprilTag
+  await bar.locator("[data-add-pipeline-btn]").click();
+  await bar.locator('[data-add-pipeline="apriltag-live"]').click();
+  await expect(bar.locator('[data-active-run="apriltag-live"]')).toBeVisible(SETTLE);
+  await expect(app.locator("[data-ml-overlay]")).toHaveCount(0);
+
+  // 2. Add AI Classifier concurrently (additive) -> BOTH AprilTag & AI Classifier run together
+  await bar.locator("[data-add-pipeline-btn]").click();
+  await bar.locator('[data-add-pipeline="ml-classify-live"]').click();
+  await expect(bar.locator('[data-active-run="apriltag-live"]')).toBeVisible(SETTLE);
+  await expect(bar.locator('[data-active-run="ml-classify-live"]')).toBeVisible(SETTLE);
+
+  // 3. Click 1-click "View AI Feed ->" -> jumps to Cameras with live ML overlay + timing strip
+  await bar.locator('[data-jump-result="ml-classify-live"]').click();
+  await expect(app.locator('[data-workspace="cameras"]')).toBeVisible(SETTLE);
+  await expect(app.locator("[data-ml-overlay]")).toBeVisible(SETTLE);
+  await expect(app.locator("[data-ml-timing]")).toContainText("Infer", SETTLE);
+
+  // 4. Stop ONLY AI Classifier -> AprilTag keeps running AND ML overlay disappears immediately (zero stale ML!)
+  const camBar = app.locator("[data-active-pipelines-bar]").first();
+  await camBar.locator('[data-stop-run="ml-classify-live"]').click();
+  await expect(camBar.locator('[data-active-run="ml-classify-live"]')).toHaveCount(0, SETTLE);
+  await expect(camBar.locator('[data-active-run="apriltag-live"]')).toBeVisible(SETTLE);
+  await expect(app.locator("[data-ml-overlay]")).toHaveCount(0, SETTLE);
+
+  // 5. Add Stereo Depth concurrently -> BOTH AprilTag & Stereo Depth run together, jump to Depth Overlay
+  await camBar.locator("[data-add-pipeline-btn]").click();
+  await camBar.locator('[data-add-pipeline="stereo-depth-live"]').click();
+  await expect(camBar.locator('[data-active-run="apriltag-live"]')).toBeVisible(SETTLE);
+  await expect(camBar.locator('[data-active-run="stereo-depth-live"]')).toBeVisible(SETTLE);
+  await camBar.locator('[data-jump-result="stereo-depth-live"]').click();
+  await expect(app.locator('[data-workspace="depth3d"]')).toBeVisible(SETTLE);
+  await expect(app.locator('[data-workspace="depth3d"] [data-active-run="apriltag-live"]')).toBeVisible(SETTLE);
+  await expect(app.locator('[data-workspace="depth3d"] [data-active-run="stereo-depth-live"]')).toBeVisible(SETTLE);
 
   expect(errors).toEqual([]);
 });

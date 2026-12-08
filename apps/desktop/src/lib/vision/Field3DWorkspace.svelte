@@ -38,6 +38,7 @@
   import { mountTransform, transformMount, type Transform } from "./calibrationMath";
   import { directMjpegUrl, startCameraStream } from "./cameraStream";
   import { detectPayloadFrame, verticalFovDegFromIntrinsics } from "./depthMath";
+  import ActivePipelinesBar, { type ResultTab } from "./ActivePipelinesBar.svelte";
   import {
     OPTICAL_TO_ROBOT_Q,
     extractQuat,
@@ -65,7 +66,7 @@
     boardId?: string;
     boardName: string;
     cameras?: BoardCamera[];
-    onNavigate?: (ws: "pipelines" | "calibration" | "depth3d") => void;
+    onNavigate?: (ws: ResultTab) => void;
   } = $props();
 
   const FIELD_L = 16.54;
@@ -3857,6 +3858,8 @@
       </div>
     </div>
   {/if}
+
+  <ActivePipelinesBar {boardId} currentTab="field" {onNavigate} />
 
   {#if notice}
     <Notice tone={notice.tone} text={notice.text} style="margin:6px 10px 0" ondismiss={clearNotice} />

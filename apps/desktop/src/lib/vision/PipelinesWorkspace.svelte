@@ -11,7 +11,8 @@
   import Notice from "../ui/Notice.svelte";
   import StudioControl from "../ui/StudioControl.svelte";
   import HelpTip from "../ui/HelpTip.svelte";
-  import MlOverlay, { type MlPayload } from "./MlOverlay.svelte";
+  import ActivePipelinesBar, { type ResultTab } from "./ActivePipelinesBar.svelte";
+  import MlOverlay, { hasLiveMlContent, type MlPayload } from "./MlOverlay.svelte";
   import { call } from "../api/client";
   import { IS_WEB_MODE } from "../api/mode";
   import { inventory, topic } from "../stores/app.svelte";
@@ -39,6 +40,7 @@
     hardware = [],
     cameras = [],
     appUrl = null,
+    onNavigate,
   }: {
     boardId: string;
     boardName?: string;
@@ -46,6 +48,7 @@
     hardware?: BoardDevice[];
     cameras?: BoardCamera[];
     appUrl?: string | null;
+    onNavigate?: (ws: ResultTab) => void;
   } = $props();
 
   type GraphNode = {
@@ -293,7 +296,7 @@
     activePipeId = targetPipe.id;
     showModelsModal = false;
 
-    // Activate the ML preset directly on the board with the selected model_path & labels_path
+    // Activate the ML preset concurrently (`additive: true`) so existing AprilTag/Depth runs keep running
     if (online && daedalusRpcMissingFor !== boardId) {
       try {
         await call("board.pipeline.activate", {
@@ -301,9 +304,11 @@
           name: presetId,
           model_path: entry.path,
           labels_path: labelsPath,
+          additive: true,
         });
         runningPipeId = presetId;
         hasLiveDaedalus = true;
+        window.dispatchEvent(new CustomEvent("atlas:pipelines-changed", { detail: { boardId } }));
         notice = { tone: "ok", text: `Running ${entry.name} live via "${presetId}" on ${boardName}.` };
         return;
       } catch (err) {
@@ -1362,12 +1367,20 @@
     }
   }
 
-  // Load real board pipelines on board open / reconnect
+  // Load real board pipelines on board open / reconnect and stay synced with ActivePipelinesBar
   $effect(() => {
     const bid = boardId;
     const isOnline = online;
     if (!bid || !isOnline) return;
     void loadBoardPipelines(false);
+    const onChanged = (e: Event) => {
+      const ce = e as CustomEvent<{ boardId?: string }>;
+      if (!ce.detail?.boardId || ce.detail.boardId === bid) {
+        void loadBoardPipelines(true);
+      }
+    };
+    window.addEventListener("atlas:pipelines-changed", onChanged);
+    return () => window.removeEventListener("atlas:pipelines-changed", onChanged);
   });
 
   // Also fetch live `board.pipeline.catalog` whenever live Daedalus becomes active
@@ -1655,6 +1668,7 @@
     lastSequence = null;
     resultTimes = [];
     liveBoardDetections = null;
+    liveMlPayload = null;
   }
 
   function showResult(r: Result, shot: Shot | null) {
@@ -1674,11 +1688,8 @@
   function takeResult(raw: unknown) {
     const sample = tryParseJson(raw);
     if (!sample || typeof sample !== "object") return;
-    if (sample.ml && typeof sample.ml === "object") {
-      liveMlPayload = sample.ml as MlPayload;
-    } else if (sample.active === false) {
-      liveMlPayload = null;
-    }
+    const rawMl = sample.ml && typeof sample.ml === "object" ? (sample.ml as MlPayload) : null;
+    liveMlPayload = sample.active !== false && hasLiveMlContent(rawMl) ? rawMl : null;
     if (sample.active !== true) {
       liveBoardDetections = null;
       return;
@@ -2161,7 +2172,8 @@
     if (online && daedalusRpcMissingFor !== boardId) {
       try {
         if (stopping) {
-          await call("board.pipeline.stop", { id: boardId });
+          await call("board.pipeline.stop", { id: boardId, name: pipe.id });
+          liveMlPayload = null;
         } else {
           const cfg = extractPipelineRuntimeConfig(pipe);
           await call("board.pipeline.activate", {
@@ -2172,9 +2184,11 @@
             pyramid_level: cfg.pyramid_level,
             tag_size_m: cfg.tag_size_m,
           });
+          liveMlPayload = null;
         }
         hasLiveDaedalus = true;
         rpcHandled = true;
+        window.dispatchEvent(new CustomEvent("atlas:pipelines-changed", { detail: { boardId } }));
       } catch (err) {
         if (isRpcMissingError(err)) {
           daedalusRpcMissingFor = boardId;
@@ -3220,6 +3234,15 @@
         </button>
       {/if}
     </div>
+
+    <ActivePipelinesBar
+      {boardId}
+      currentTab="pipelines"
+      {onNavigate}
+      onSelectGraph={(g) => {
+        if (pipelines.some((p) => p.id === g)) activePipeId = g;
+      }}
+    />
 
     {#if notice}
       <Notice tone={notice.tone} text={notice.text} style="margin:6px 10px 0" ondismiss={() => (notice = null)} />

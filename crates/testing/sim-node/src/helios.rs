@@ -155,8 +155,8 @@ struct Journal {
     hostname: Option<String>,
     /// The catalog's nodes; none when the board has no daedalusd.
     catalog: Vec<Value>,
-    /// The running pipeline, as helios-api keeps it.
-    active: Option<Active>,
+    /// Concurrently running pipelines, as helios-api keeps them (`active` is the newest/primary).
+    active_runs: Vec<Active>,
     /// The last run id given.
     runs: u64,
     /// The calibration session and the calibrations saved.
@@ -378,7 +378,7 @@ impl Journal {
             link: Link::default(),
             hostname: None,
             catalog: Vec::new(),
-            active: None,
+            active_runs: Vec::new(),
             runs: 0,
             calibration: crate::calibration::Calibration::default(),
         }
@@ -386,7 +386,7 @@ impl Journal {
 
     /// A calibration call, in helios-api's shapes and words (see [`crate::calibration`]).
     fn calibrate(&mut self, name: &str, args: &Value) -> Result<Value, String> {
-        self.calibration.set_graph(self.active.is_some());
+        self.calibration.set_graph(!self.active_runs.is_empty());
         self.calibration.answer(name, args)
     }
 
@@ -422,15 +422,32 @@ impl Journal {
                 .and_then(Value::as_f64)
                 .unwrap_or(0.1651),
         };
+        let additive = args
+            .get("additive")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if additive {
+            self.active_runs.retain(|r| r.graph != active.graph);
+        } else {
+            self.active_runs.clear();
+        }
         let mut answer = active.json();
         answer["ok"] = json!(true);
-        self.active = Some(active);
+        self.active_runs.push(active);
+        if additive || self.active_runs.len() > 1 {
+            answer["active_runs"] = json!(
+                self.active_runs
+                    .iter()
+                    .map(Active::json)
+                    .collect::<Vec<_>>()
+            );
+        }
         Ok(answer)
     }
 
     /// `pipeline_heatmap`: one row per step of the active pipeline, as Daedalus's `heatmap_row`.
     fn heatmap(&self) -> Value {
-        let Some(active) = &self.active else {
+        let Some(active) = self.active_runs.last() else {
             return json!({ "active": false, "heatmap": [], "plan_explain": Value::Null });
         };
         let rows: Vec<Value> = STEPS
@@ -465,10 +482,11 @@ impl Journal {
     /// across the frame, and its pose, stamped with that frame's capture time and sequence so a viewer draws it on
     /// that very preview frame.
     fn detections_at(&self, timestamp_ns: u64) -> Value {
-        let Some(active) = &self.active else {
+        let Some(active) = self.active_runs.last() else {
             return json!({ "active": false, "detections": [], "poses": [] });
         };
         let period = crate::styx::frame_period_ns(crate::styx::CAM0_FPS_MILLI);
+        let rate_hz = f64::from(crate::styx::CAM0_FPS_MILLI) / 1000.0;
         let (width, height) = crate::calibration::SIZE;
         let phase = (timestamp_ns % 6_000_000_000) as f64 / 6e9 * std::f64::consts::TAU;
         let (x, y, side) = (
@@ -479,7 +497,7 @@ impl Journal {
         let r = |v: f64| (v * 100.0).round() / 100.0;
         let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
             .map(|(dx, dy)| json!([r(x + dx * side / 2.0), r(y + dy * side / 2.0)]));
-        json!({
+        let mut out = json!({
             "active": true,
             "graph": active.graph,
             "run_id": active.run_id,
@@ -490,13 +508,46 @@ impl Journal {
             "timestamp_ns": timestamp_ns,
             "frame_width": width,
             "frame_height": height,
-            "rate_hz": f64::from(crate::styx::CAM0_FPS_MILLI) / 1000.0,
+            "rate_hz": rate_hz,
             "at_ms": wall_ms(),
             "detections": [{
                 "id": TAG_ID, "family": active.family, "hamming": 0, "decision_margin": 61.5, "corners": corners,
             }],
             "poses": [{ "id": TAG_ID, "pose": { "translation": [r(0.25 * phase.sin()), -0.05, 1.5] } }],
-        })
+        });
+        if self.active_runs.len() > 1 {
+            let runs: Vec<Value> = self
+                .active_runs
+                .iter()
+                .map(|run| {
+                    json!({
+                        "graph": run.graph,
+                        "run_id": run.run_id,
+                        "camera": CALIBRATION_STREAM,
+                        "rate_hz": rate_hz,
+                    })
+                })
+                .collect();
+            out["runs"] = json!(runs);
+        }
+        let has_ml = self.active_runs.iter().any(|run| {
+            let g = run.graph.to_ascii_lowercase();
+            g.contains("ml-") || g.contains("yolo") || g.contains("classify")
+        });
+        if has_ml {
+            out["ml"] = json!({
+                "accelerator": "neon",
+                "fps": 51.0,
+                "width": width,
+                "height": height,
+                "timing_us": { "prep": 420, "h2d": 180, "infer": 11200, "d2h": 110, "post": 260 },
+                "classes": [
+                    { "class_id": 0, "label": "coral", "confidence": 0.91 },
+                    { "class_id": 1, "label": "algae", "confidence": 0.07 }
+                ]
+            });
+        }
+        out
     }
 
     /// One page of the catalog after node `after` (empty: from the first), as helios-api gives it.
@@ -689,12 +740,18 @@ impl Journal {
                 Ok(self.hostname_json())
             }
             // A board with a catalog runs daedalusd: its stored pipelines and the running one.
-            "board.pipeline.list" if self.daedalus() => Ok(json!({
-                "available": true,
-                "graphs": GRAPHS,
-                "runs": [],
-                "active": self.active.as_ref().map(Active::json),
-            })),
+            "board.pipeline.list" if self.daedalus() => {
+                let mut out = json!({
+                    "available": true,
+                    "graphs": GRAPHS,
+                    "runs": self.active_runs.iter().map(Active::json).collect::<Vec<_>>(),
+                    "active": self.active_runs.last().map(Active::json),
+                });
+                if self.active_runs.len() > 1 {
+                    out["active_runs"] = out["runs"].clone();
+                }
+                Ok(out)
+            }
             "board.pipeline.list" => Ok(json!({
                 "available": false,
                 "reason": NO_PIPELINES,
@@ -705,12 +762,36 @@ impl Journal {
             "board.pipeline.heatmap" => Ok(self.heatmap()),
             "board.pipeline.detections" => Ok(self.detections()),
             "board.pipeline.stop" => {
-                let stopped = self.active.take();
-                Ok(json!({
+                let target_name = args
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let stopped = if let Some(name) = target_name {
+                    if let Some(pos) = self.active_runs.iter().position(|r| r.graph == name) {
+                        Some(self.active_runs.remove(pos))
+                    } else {
+                        None
+                    }
+                } else {
+                    let last = self.active_runs.last().cloned();
+                    self.active_runs.clear();
+                    last
+                };
+                let mut out = json!({
                     "ok": true,
                     "stopped": stopped.as_ref().map(|active| active.graph.clone()),
                     "run_id": stopped.map(|active| active.run_id),
-                }))
+                });
+                if target_name.is_some() || !self.active_runs.is_empty() {
+                    out["active_runs"] = json!(
+                        self.active_runs
+                            .iter()
+                            .map(Active::json)
+                            .collect::<Vec<_>>()
+                    );
+                }
+                Ok(out)
             }
             calibration
                 if calibration.starts_with("calibration.")
@@ -902,7 +983,7 @@ impl Served {
             return;
         }
         self.last_frame = at;
-        if self.journal.active.is_some() {
+        if !self.journal.active_runs.is_empty() {
             let result = self.journal.detections_at(at);
             self.give(0, &result);
         }

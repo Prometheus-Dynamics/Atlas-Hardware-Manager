@@ -257,3 +257,40 @@ export function serializePointCloudPly(
   }
   return lines.join("\n") + "\n";
 }
+
+export type StereoEyeMode = "auto" | "left" | "right" | "full";
+
+export type StereoEyeCrop = {
+  isSbs: boolean;
+  eye: "left" | "right" | "full";
+  sx: number;
+  sy: number;
+  sw: number;
+  sh: number;
+};
+
+/**
+ * Compute pixel-exact source crop rectangle for a camera frame behind a single-eye depth map.
+ * Side-by-side (SBS) stereo cameras publish both eyes side-by-side (`naturalWidth / naturalHeight > 2.1`,
+ * e.g. `640x240` = `2.67:1`), while the stereo depth heatmap matches ONE eye (`320x240` = `4:3`).
+ */
+export function computeStereoEyeCrop(
+  natW: number,
+  natH: number,
+  mode: StereoEyeMode = "auto",
+): StereoEyeCrop {
+  const w = Math.max(1, Math.round(natW));
+  const h = Math.max(1, Math.round(natH));
+  const isSbs = h > 0 && w / h > 2.1;
+  const eye: "left" | "right" | "full" =
+    mode === "left" ? "left" : mode === "right" ? "right" : mode === "full" ? "full" : isSbs ? "left" : "full";
+  if (eye === "left") {
+    const half = Math.max(1, Math.floor(w / 2));
+    return { isSbs, eye, sx: 0, sy: 0, sw: half, sh: h };
+  }
+  if (eye === "right") {
+    const half = Math.max(1, Math.floor(w / 2));
+    return { isSbs, eye, sx: half, sy: 0, sw: Math.max(1, w - half), sh: h };
+  }
+  return { isSbs, eye: "full", sx: 0, sy: 0, sw: w, sh: h };
+}
