@@ -455,21 +455,31 @@
     | "slots"
     | "orion";
   type WsIcon = "chip" | "bolt" | "camera" | "locate" | "cube" | "gear" | "activity" | "folder" | "terminal" | "log" | "drive" | "link";
+  type TopTabId = "overview" | "pipelines" | "cameras" | "spatial" | "calibration" | "system" | Workspace;
   let workspace = $state<Workspace>("overview");
+  let lastSpatialTab = $state<"field" | "depth3d">("field");
+  let lastSystemTab = $state<"hardware" | "slots" | "orion" | "files" | "terminal" | "logs">("hardware");
+
+  const SPATIAL_TABS: ReadonlySet<Workspace> = new Set(["field", "depth3d"]);
+  const SYSTEM_TABS: ReadonlySet<Workspace> = new Set(["hardware", "slots", "orion", "files", "terminal", "logs"]);
 
   // Keep `workspace` synced when navigating via Sidebar `?tab=` links or Ctrl+K Command Palette.
   $effect(() => {
     const t = route.tab as Workspace;
     if (route.page === "board" && route.arg === id && t && workspaces.some((w) => w.id === t)) {
-      workspace = t;
+      selectWorkspace(t, false);
     } else if (route.page === "board" && route.arg === id && route.tab === "" && isStandaloneWeb) {
       workspace = "overview";
     }
   });
 
-  function selectWorkspace(next: Workspace) {
+  function selectWorkspace(next: Workspace, syncRoute = true) {
     workspace = next;
-    if (isStandaloneWeb) {
+    if (next === "field" || next === "depth3d") lastSpatialTab = next;
+    if (next === "hardware" || next === "slots" || next === "orion" || next === "files" || next === "terminal" || next === "logs") {
+      lastSystemTab = next;
+    }
+    if (syncRoute && isStandaloneWeb) {
       go("board", id, next);
     }
   }
@@ -561,6 +571,61 @@
     }
     out.push({ id: "orion", label: isPhotonVision ? "Orion & System" : "Orion & NT4", icon: "link" });
     return out;
+  });
+
+  // Focused 6-tab top-level navigation for Linux/HeliOS boards (zero scrollbar even at 1024×680),
+  // grouping spatial views (`3D & Depth`) and system/admin tools (`System`) into clean sub-tabs.
+  // Hosted MCU boards keep their compact flat list (`Overview | Hardware | Logs`).
+  const topTabs = $derived.by((): { id: TopTabId; label: string; icon: WsIcon; active: boolean; target: Workspace }[] => {
+    if (hostedDevice) {
+      return workspaces.map((w) => ({
+        id: w.id,
+        label: w.label,
+        icon: w.icon,
+        active: workspace === w.id,
+        target: w.id,
+      }));
+    }
+    const out: { id: TopTabId; label: string; icon: WsIcon; active: boolean; target: Workspace }[] = [
+      { id: "overview", label: "Overview", icon: "chip", active: workspace === "overview", target: "overview" },
+    ];
+    if (hasVisionStudio) {
+      out.push({ id: "pipelines", label: "Pipelines", icon: "bolt", active: workspace === "pipelines", target: "pipelines" });
+    }
+    out.push({ id: "cameras", label: "Cameras", icon: "camera", active: workspace === "cameras", target: "cameras" });
+    if (hasVisionStudio) {
+      out.push({
+        id: "spatial",
+        label: "3D & Depth",
+        icon: "cube",
+        active: SPATIAL_TABS.has(workspace),
+        target: lastSpatialTab,
+      });
+      out.push({ id: "calibration", label: "Calibration", icon: "gear", active: workspace === "calibration", target: "calibration" });
+    }
+    const systemAvailable = workspaces.filter((w) => SYSTEM_TABS.has(w.id));
+    if (systemAvailable.length > 0) {
+      const sysTarget = systemAvailable.some((w) => w.id === lastSystemTab) ? lastSystemTab : systemAvailable[0]!.id;
+      out.push({
+        id: "system",
+        label: "System",
+        icon: "activity",
+        active: SYSTEM_TABS.has(workspace),
+        target: sysTarget,
+      });
+    }
+    return out;
+  });
+
+  const activeSubTabs = $derived.by((): { id: Workspace; label: string; icon: WsIcon }[] => {
+    if (hostedDevice || isStandaloneWeb) return [];
+    if (SPATIAL_TABS.has(workspace)) {
+      return workspaces.filter((w) => SPATIAL_TABS.has(w.id));
+    }
+    if (SYSTEM_TABS.has(workspace)) {
+      return workspaces.filter((w) => SYSTEM_TABS.has(w.id));
+    }
+    return [];
   });
 
   $effect(() => {
@@ -1532,22 +1597,41 @@
       {/if}
     {/snippet}
 
-    <!-- Icon-led Capability-Gated Workbench Bar (hidden in single-board Web Cockpit where Sidebar navigates tabs) -->
+    <!-- Focused 6-Tab Capability-Gated Workbench Bar (zero scrollbar at 1024×680; hidden in single-board Web Cockpit) -->
     {#if !isStandaloneWeb}
-    <nav class="ws-bar" aria-label="Device workspaces" data-workspace-bar>
-      {#each workspaces as ws (ws.id)}
-        <button
-          type="button"
-          class="ws-tab"
-          class:on={workspace === ws.id}
-          data-ws={ws.id}
-          onclick={() => selectWorkspace(ws.id)}
-        >
-          <Icon name={ws.icon} />
-          <span>{ws.label}</span>
-        </button>
-      {/each}
-    </nav>
+      <div class="ws-nav-stack">
+        <nav class="ws-bar" aria-label="Device workspaces" data-workspace-bar>
+          {#each topTabs as tab (tab.id)}
+            <button
+              type="button"
+              class="ws-tab"
+              class:on={tab.active}
+              data-ws={tab.id}
+              onclick={() => selectWorkspace(tab.target)}
+            >
+              <Icon name={tab.icon} />
+              <span>{tab.label}</span>
+            </button>
+          {/each}
+        </nav>
+
+        {#if activeSubTabs.length > 0}
+          <nav class="ws-subbar" aria-label="Workspace sub-views" data-workspace-subbar>
+            {#each activeSubTabs as sub (sub.id)}
+              <button
+                type="button"
+                class="ws-subtab"
+                class:on={workspace === sub.id}
+                data-ws={sub.id}
+                onclick={() => selectWorkspace(sub.id)}
+              >
+                <Icon name={sub.icon} />
+                <span>{sub.label}</span>
+              </button>
+            {/each}
+          </nav>
+        {/if}
+      </div>
     {/if}
 
     {#if workspace === "pipelines"}
@@ -2392,6 +2476,12 @@
 {/if}
 
 <style>
+  .ws-nav-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex: none;
+  }
   .ws-bar {
     display: flex;
     align-items: center;
@@ -2400,16 +2490,51 @@
     border-radius: var(--r);
     border: 1px solid var(--glass-border);
     background: var(--glass);
-    overflow-x: auto;
+    overflow-x: hidden;
     flex: none;
+  }
+  .ws-subbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 2px 4px;
+    border-radius: var(--r);
+    border: 1px solid var(--hairline);
+    background: var(--inset);
+    flex: none;
+  }
+  .ws-subtab {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 23px;
+    padding: 0 9px;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--fg-muted);
+    font-size: 11px;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+  }
+  .ws-subtab:hover {
+    color: var(--fg);
+    background: var(--glass-hover);
+  }
+  .ws-subtab.on {
+    color: var(--accent-text);
+    background: var(--accent-tint);
+    border-color: var(--accent);
+    font-weight: 600;
   }
   @media (max-width: 1180px) {
     .hide-narrow {
       display: none;
     }
     .ws-bar {
-      flex-wrap: wrap;
-      overflow-x: visible;
       gap: 3px;
     }
     .ws-tab {

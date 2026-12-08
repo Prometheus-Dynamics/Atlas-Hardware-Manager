@@ -32,22 +32,23 @@ export const CONTROLLER_PAGES: DocPage[] = [
     sections: [
       {
         id: "systemcore-install",
-        heading: "Non-Destructive Package Installation & Atlas Controller CLI",
+        heading: "Install & Manage Prometheus Packages in Atlas UI (Non-Destructive)",
         html: `
 <div class="pd-callout info">
   <div class="pd-callout-title">Never Reflash SystemCore's Base OS</div>
   WPILib SystemCore is FIRST / WPILib's official 2027 robot controller — never overwrite its base OS image. Atlas installs, upgrades, and removes Prometheus Orion, Lemnos, and HeliOS services strictly as clean <code>.ipk</code> packages over SSH without touching WPILib's system partition or HAL.
 </div>
-<p>Every Prometheus controller operation works cross-platform (Linux, Windows, macOS) using Atlas's built-in pure-Rust SSH bootstrapper (default user <code>systemcore</code>, default package <code>systemcore-config</code>). When pointing <code>atlas controller install</code> at a bundle directory, Atlas automatically sorts packages in strict dependency order (<code>orion</code> → <code>lemnos</code> → <code>lemnosd</code> → <code>lemnos-orion</code> → <code>systemcore-config</code> → <code>helios-ui</code> → <code>helios-api</code>), verifies SHA-256 digests, and activates the services atomically.</p>
+<p>Atlas works cross-platform (Linux, Windows, macOS) using a built-in pure-Rust SSH bootstrapper (default user <code>systemcore</code>, default package <code>systemcore-config</code>). When installing a bundle, Atlas automatically sorts packages in strict dependency order (<code>orion</code> → <code>lemnos</code> → <code>lemnosd</code> → <code>lemnos-orion</code> → <code>systemcore-config</code> → <code>helios-ui</code> → <code>helios-api</code>), verifies SHA-256 digests, and activates services atomically:</p>
 <ol class="pd-steps">
-  <li><strong>Discover SystemCore:</strong> Connect SystemCore to your robot Ethernet switch or laptop. Atlas Desktop automatically lists it under <em>Controllers</em>; from the CLI, target its hostname (<code>systemcore-1234.local</code>) or static FRC IP (<code>10.12.34.2</code>).</li>
-  <li><strong>Inspect Baseline State:</strong> Run <code>atlas controller status 10.12.34.2</code> to check SSH reachability, installed package version, Orion daemon readiness, and any Raze cameras currently hanging off SystemCore's USB/Ethernet ports.</li>
-  <li><strong>Install or Upgrade the Package Bundle:</strong> Click <strong>Install Prometheus Package</strong> in Atlas UI or run <code>atlas controller install 10.12.34.2 --package ./systemcore-pkgs/</code>. Existing calibrations, robot code, and NetworkTables settings remain untouched.</li>
-  <li><strong>Manage Optional Product Catalogs:</strong> Use <code>atlas controller products 10.12.34.2 --catalog ./catalog/</code> to inspect signed <code>aarch64</code>/<code>noarch</code> add-on packages (<code>install</code>, <code>update</code>, or <code>current</code> offers) and enforce detached <code>.sig</code> verification with <code>--require-signed</code>.</li>
+  <li><strong>Discover SystemCore in Atlas Desktop:</strong> Connect SystemCore to your robot Ethernet switch or laptop. Atlas automatically lists it under <strong>Controllers</strong> in the left sidebar and in <strong>All Devices</strong>.</li>
+  <li><strong>Open the Controller Dashboard:</strong> Click your SystemCore under <strong>Controllers</strong> to inspect live reachability, installed Prometheus package version, Orion daemon readiness, and any Raze cameras currently attached behind SystemCore's gateway.</li>
+  <li><strong>Install or Upgrade in One Click:</strong> Click <strong>Install Orion</strong> (or select your offline <code>.ipk</code> bundle folder) to install or upgrade cleanly. Existing calibrations, robot code, and NetworkTables settings remain untouched.</li>
+  <li><strong>Manage Optional Add-On Products:</strong> Use the controller's package list to install, update, or click <strong>Remove</strong> / <strong>Remove Bundle</strong> cleanly without touching WPILib's base OS.</li>
   <li><strong>Bind Robot Code Automatically:</strong> Once installed, robot code built with <a href="#pdlib-install" data-nav-page="pdlib-install">PDLib (<code>PDLib-2027.json</code>)</a> automatically discovers <code>/run/orion/orion.sock</code> and upgrades to zero-copy local shared-memory rings with sub-millisecond latency.</li>
-</ol>`,
+</ol>
+<p>For scripted pit installs or headless SSH setups, use the <strong>CLI Equivalent</strong> commands below:</p>`,
         code: {
-          title: "Verbatim Atlas Controller CLI workflows & expected output transcripts",
+          title: "CLI Equivalent — atlas controller status, install, products & remove",
           tabs: [
             {
               lang: "bash",
@@ -128,7 +129,7 @@ removed helios-stereo-bridge from 10.12.34.2`,
         id: "systemcore-lifecycle",
         heading: "Package Lifecycle & Runtime Service Verification",
         html: `
-<p>Prometheus packages on SystemCore follow a strict separation between <strong>immutable vendor binaries</strong> and <strong>persistent user data</strong> (<code>/data/prometheus</code>). Upgrading or removing a package never wipes robot code, WPILib preferences, or camera mount files.</p>
+<p>Prometheus packages on SystemCore follow a strict separation between <strong>immutable vendor binaries</strong> and <strong>persistent user data</strong> (<code>/data/prometheus</code>). Upgrading or removing a package never wipes robot code, WPILib preferences, or camera mount files. You can confirm live service health directly on your SystemCore card under <strong>Controllers</strong> in Atlas Desktop:</p>
 <div class="pd-table-wrap">
   <table class="pd-table">
     <thead>
@@ -156,7 +157,7 @@ removed helios-stereo-bridge from 10.12.34.2`,
         <td><code>orion-gateway.service</code></td>
         <td><code>:9210</code> (internal gateway)</td>
         <td>Exposes attached USB/Ethernet Raze boards &amp; Boot ROM flash ports to Atlas</td>
-        <td><code>gateway=ready</code> in <code>atlas controller status</code></td>
+        <td><code>gateway=ready</code> in Atlas UI / CLI</td>
       </tr>
       <tr>
         <td><code>helios-api.service</code></td>
@@ -169,11 +170,11 @@ removed helios-stereo-bridge from 10.12.34.2`,
 </div>
 <ul>
   <li><strong>Robot Code Deploys (GradleRIO / RobotPy):</strong> Deploying new robot code restarts only the WPILib user program; <code>oriond</code> and <code>orion-gateway</code> stay running uninterrupted so Raze links and shared-memory buffers never drop.</li>
-  <li><strong>WPILib SystemCore OS Updates:</strong> After a WPILib base image update clears third-party overlays, simply re-run <code>atlas controller install 10.TE.AM.2 --package ./systemcore-pkgs/</code> — all configurations under <code>/data/prometheus</code> are picked up automatically.</li>
-  <li><strong>Signature Enforcement in Pit Scripts:</strong> Pass <code>--require-signed</code> on <code>atlas controller products</code> to refuse any <code>.ipk</code> missing a valid detached <code>&lt;file&gt;.sig</code> sidecar before touching the controller.</li>
+  <li><strong>WPILib SystemCore OS Updates:</strong> After a WPILib base image update clears third-party overlays, simply re-install the bundle in Atlas UI under <strong>Controllers → SystemCore</strong> (or re-run <code>atlas controller install</code>) — all configurations under <code>/data/prometheus</code> are picked up automatically.</li>
+  <li><strong>Signature Enforcement:</strong> Pass <code>--require-signed</code> in CLI scripts to refuse any <code>.ipk</code> missing a valid detached <code>&lt;file&gt;.sig</code> sidecar before touching the controller.</li>
 </ul>`,
         code: {
-          title: "Verify live SystemCore services, sockets, and clean rollback",
+          title: "CLI Equivalent — verify live SystemCore services, sockets, and gateway health",
           tabs: [
             {
               lang: "bash",
@@ -228,11 +229,11 @@ atlas controller status 10.12.34.2 --json | jq -e '.orion.gateway == true and .o
         <td>SystemCore robot code ↔ local Orion / USB Styx / NT4 bridge</td>
       </tr>
       <tr>
-        <td><strong>Dedicated Gigabit Ethernet</strong></td>
+        <td><strong>Dedicated Robot Ethernet</strong></td>
         <td><code>orion+tcp://10.TE.AM.11:9200</code></td>
         <td><code>0.35 / 0.85 ms</code></td>
         <td><code>1</code> (NIC DMA → ring)</td>
-        <td>~940 Mbps</td>
+        <td>100 Mbps (Raze) / Gigabit (SystemCore)</td>
         <td>Raze camera fleet ↔ SystemCore / roboRIO over robot switch</td>
       </tr>
       <tr>
@@ -282,17 +283,17 @@ atlas controller status 10.12.34.2 --json | jq -e '.orion.gateway == true and .o
     sections: [
       {
         id: "gateway-and-tunnels",
-        heading: "Seamless Fleet Access & Remote Boot-ROM Flashing Through SystemCore",
+        heading: "Manage & Flash Attached Raze Boards Through SystemCore in Atlas UI",
         html: `
-<p>On competition robots where Raze cameras sit behind SystemCore on a sealed internal Ethernet switch or USB hub, SystemCore runs an <strong>Orion Gateway</strong> so Atlas on your driver-station laptop can discover, inspect, calibrate, update, and even recover Boot-ROM boards without pulling bellypans or rewiring cables:</p>
-<ul>
-  <li><strong>In Atlas UI:</strong> Open your SystemCore controller card to view live CAN-FD bus health, input voltage rails, CPU thermals, and every Raze camera attached behind its gateway in one hierarchical tree.</li>
-  <li><strong>In Atlas CLI (Direct Gateway):</strong> Use <code>atlas controller boards &lt;orion-addr&gt;</code> and <code>atlas controller flash &lt;orion-addr&gt; --image &lt;file&gt;</code>, or pass <code>--gateway orion+tcp://10.TE.AM.2:9210</code> directly to <code>atlas ls</code>, <code>atlas flash</code>, and <code>atlas doctor</code>.</li>
-  <li><strong>In Atlas CLI (Local Tunnel):</strong> Run <code>atlas tunnel</code> to forward a remote SystemCore gateway onto <code>127.0.0.1:9210</code> when diagnosing across routed shop VLANs or SSH jump hosts.</li>
-  <li><strong>Deterministic Exit Codes for Automation:</strong> <code>atlas controller flash</code> returns <code>0</code> on verified flash success, <code>1</code> on transport/write failure, <code>2</code> on invalid arguments, and <code>3</code> if zero boards or ambiguous multiple boards are present (requiring <code>--device &lt;port | serial&gt;</code>).</li>
-</ul>`,
+<p>On competition robots where Raze cameras sit behind SystemCore on an internal Ethernet switch or USB hub, SystemCore runs an <strong>Orion Gateway</strong> so Atlas on your driver-station laptop can discover, calibrate, update, and recover Boot-ROM boards without pulling bellypans or rewiring cables:</p>
+<ol class="pd-steps">
+  <li><strong>Open SystemCore in Atlas UI:</strong> Select your SystemCore under <strong>Controllers</strong> in the left sidebar to see live CAN-FD bus health, input voltage rails, CPU thermals, and every Raze camera attached behind its gateway in one hierarchical tree.</li>
+  <li><strong>Configure Running Cameras Directly:</strong> Click any attached Raze in the sidebar or controller list to open its full Atlas workbench (<strong>Cameras</strong>, <strong>Pipelines</strong>, <strong>Calibration</strong>, <strong>OS &amp; Slots</strong>, <strong>Orion &amp; NT4</strong>).</li>
+  <li><strong>Flash Boot-ROM Boards Remotely:</strong> Any Raze sitting in USB Boot mode behind SystemCore appears with a <strong>Flash</strong> button — select your signed <code>helios-raze-*.img.xz</code> image and Atlas streams and verifies it cleanly through SystemCore's gateway.</li>
+</ol>
+<p>For automated pit scripts or routed shop VLANs, use the <strong>CLI Equivalent</strong> commands below (<code>atlas controller flash</code> returns deterministic exit codes: <code>0</code> verified success, <code>1</code> transport/write failure, <code>2</code> invalid arguments, <code>3</code> zero or ambiguous boards requiring <code>--device &lt;port | serial&gt;</code>):</p>`,
         code: {
-          title: "Verbatim transcripts for listing, flashing, and tunneling boards behind SystemCore",
+          title: "CLI Equivalent — list, flash, and tunnel boards behind SystemCore",
           tabs: [
             {
               lang: "bash",
@@ -349,9 +350,9 @@ $ atlas doctor --gateway orion+tcp://127.0.0.1:9210`,
       },
       {
         id: "fleet-network-power",
-        heading: "Recommended Robot Switch, Static IP & Power Budget Plan",
+        heading: "Recommended Robot Switch, Static IP & Power Plan",
         html: `
-<p>For deterministic sub-5-second boot-to-tracking recovery on the FRC competition field, never rely on mDNS or DHCP for competition coprocessors. Assign fixed static IPs in your team subnet (<code>10.TE.AM.x/24</code>, gateway <code>10.TE.AM.1</code>):</p>
+<p>For deterministic sub-5-second boot-to-tracking recovery on the FRC competition field, configure fixed static IPs in your team subnet (<code>10.TE.AM.x/24</code>, gateway <code>10.TE.AM.1</code>) under each board's <strong>Orion &amp; NT4</strong> settings in Atlas UI:</p>
 <div class="pd-table-wrap">
   <table class="pd-table">
     <thead>
@@ -368,50 +369,50 @@ $ atlas doctor --gateway orion+tcp://127.0.0.1:9210`,
         <td><strong>FRC Radio</strong></td>
         <td><code>10.12.34.1</code></td>
         <td>—</td>
-        <td>Dedicated VRM / PDH 12 V</td>
+        <td>Robot radio power feed</td>
         <td>FMS VLAN uplink</td>
       </tr>
       <tr>
         <td><strong>WPILib SystemCore</strong></td>
         <td><code>10.12.34.2</code></td>
         <td><code>systemcore-1234</code></td>
-        <td>Dedicated PDH breaker</td>
+        <td>Robot main power distribution</td>
         <td>Local SHM + Gigabit Ethernet + NT4 <code>:5810</code></td>
       </tr>
       <tr>
         <td><strong>Raze #1 (Front-Left)</strong></td>
         <td><code>10.12.34.11</code></td>
         <td><code>raze-fl</code></td>
-        <td>PoE switch or 12 V DC (5–24 V)</td>
+        <td>Passive PoE and/or 2.5–36 V DC-in (diode-OR failover)</td>
         <td><code>orion+tcp://10.12.34.11:9200</code></td>
       </tr>
       <tr>
         <td><strong>Raze #2 (Front-Right)</strong></td>
         <td><code>10.12.34.12</code></td>
         <td><code>raze-fr</code></td>
-        <td>PoE switch or 12 V DC (5–24 V)</td>
+        <td>Passive PoE and/or 2.5–36 V DC-in (diode-OR failover)</td>
         <td><code>orion+tcp://10.12.34.12:9200</code></td>
       </tr>
       <tr>
         <td><strong>Raze #3 (Rear / Scoring)</strong></td>
         <td><code>10.12.34.13</code></td>
         <td><code>raze-rear</code></td>
-        <td>PoE switch or 12 V DC (5–24 V)</td>
+        <td>Passive PoE and/or 2.5–36 V DC-in (diode-OR failover)</td>
         <td><code>orion+tcp://10.12.34.13:9200</code></td>
       </tr>
       <tr>
         <td><strong>Limelight (Optional Mixed)</strong></td>
         <td><code>10.12.34.15</code></td>
         <td><code>limelight-front</code></td>
-        <td>PDH 12 V regulated</td>
+        <td>Robot DC power</td>
         <td>NT4 <code>:5810</code> + MJPEG <code>:5800</code></td>
       </tr>
     </tbody>
   </table>
 </div>
-<div class="pd-callout warn">
-  <div class="pd-callout-title">USB Power Rail Caution on Multi-Camera Rigs</div>
-  Never bus-power two or more Raze boards off a single unpowered USB hub behind SystemCore. Always feed competition Raze cameras via dedicated <strong>5–24 V DC</strong> terminal wiring (fused 5 A per board) or an IEEE 802.3af/at PoE switch so voltage never sags below <strong>5.0 V</strong> during high-current drivetrain acceleration.
+<div class="pd-callout ok">
+  <div class="pd-callout-title">3-Source Diode-OR Failover &amp; Multi-Camera Power</div>
+  Prometheus Raze actively supports simultaneous 3-source power input (<strong>2.5 V – 36 V Buck-Boost DC-in [42 V absolute max] + Passive PoE + USB-C</strong>) with diode OR-ing for automatic seamless failover, plus reverse-polarity, ESD (all ports), back-feed, and over-current protection. Avoid bus-powering multiple Raze boards solely from a single unpowered USB hub behind SystemCore — feed competition cameras via <strong>Passive PoE</strong> and/or the bottom <code>2.5–36 V</code> DC terminal so every board holds <strong>≥ 5.0 V</strong> cleanly under load.
 </div>`,
       },
     ],
@@ -441,7 +442,7 @@ $ atlas doctor --gateway orion+tcp://127.0.0.1:9210`,
 <p>On 2026 FRC robots running NI roboRIO 1 or roboRIO 2, Raze cameras connect directly to your robot Ethernet switch and stream binary 6-DOF pose and IMU topics to robot code over <code>orion+tcp://</code> (port <code>:9200</code>) while simultaneously publishing <code>/CameraPublisher</code> streams to NetworkTables 4 (<code>:5810</code>).</p>
 <ol class="pd-steps">
   <li><strong>Install VendorDep:</strong> Drop <code>vendordeps/PDLib-2026.json</code> into your GradleRIO project. It bundles native <code>linuxathena</code> ARMv7 libraries for roboRIO alongside x86-64/ARM64 desktop simulation binaries.</li>
-  <li><strong>Configure Team Number &amp; Static IP on Raze:</strong> Open <em>Board → Settings / Network</em> in Atlas, enter your FRC team number (e.g. <code>1234</code> → roboRIO NT4 server <code>10.12.34.2:5810</code>), and assign static IP <code>10.12.34.11</code>.</li>
+  <li><strong>Configure Team Number &amp; Static IP on Raze in Atlas UI:</strong> Select your Raze under <strong>Boards &amp; Sensors</strong> → open the <strong>Orion &amp; NT4</strong> tab, enter your FRC team number (e.g. <code>1234</code> → roboRIO NT4 server <code>10.12.34.2:5810</code>), and assign static IP <code>10.12.34.11</code>.</li>
   <li><strong>Construct Devices by Static IP or Hostname:</strong> In robot code, <code>new Raze("10.12.34.11")</code> (preferred for competition) or <code>new Raze("raze-front")</code> opens a non-blocking background Rust Orion client on port <code>:9200</code> with automatic reconnects across brownouts.</li>
   <li><strong>Feed Your Pose Estimator Deterministically:</strong> Call <code>poseSig.refresh()</code> inside <code>robotPeriodic()</code> (50 Hz) or your 250 Hz odometry notifier, guard with <code>isFresh(0.15)</code>, and pass the hardware capture timestamp directly to <code>SwerveDrivePoseEstimator.addVisionMeasurement()</code>.</li>
 </ol>`,
@@ -789,8 +790,8 @@ class VisionSubsystem {
 <h3>Migration Checklist: Stock PhotonVision → Prometheus PhotonVision Fork</h3>
 <ol class="pd-steps">
   <li><strong>Export Existing Intrinsics (Optional):</strong> If moving from an older camera, you can archive your old calibration JSON, though calibrating Raze fresh in Atlas (target RMS <code>&lt; 0.35 px</code>) is strongly recommended for the new optics.</li>
-  <li><strong>Flash Prometheus PhotonVision into Slot B:</strong> Keep native HeliOS/Daedalus in Slot A and install the Prometheus PhotonVision image into Slot B via Atlas <em>Board → Slots</em> (or <code>atlas flash</code>).</li>
-  <li><strong>Match Camera Nickname &amp; Team Number:</strong> In Atlas <em>Settings</em>, set your exact FRC team number and verify the camera nickname matches the string passed to <code>new PhotonCamera("front-cam")</code> in your robot code.</li>
+  <li><strong>Flash Prometheus PhotonVision into Slot B in Atlas UI:</strong> Keep native HeliOS/Daedalus in Slot A, open your Raze under <strong>Boards &amp; Sensors</strong> → <strong>OS &amp; Slots</strong> → click <strong>Install update</strong> to install the Prometheus PhotonVision image into Slot B (CLI equivalent: <code>atlas slots ... install</code> or <code>atlas flash</code>).</li>
+  <li><strong>Match Camera Nickname &amp; Team Number:</strong> Open <strong>Orion &amp; NT4</strong> (and board settings) in Atlas, set your exact FRC team number, and verify the camera nickname matches the string passed to <code>new PhotonCamera("front-cam")</code> in your robot code.</li>
   <li><strong>Verify Styx Exposure Lock:</strong> Confirm manual exposure is locked at <code>1200–2000 µs</code> with zero motion blur while spinning an AprilTag across the frame.</li>
   <li><strong>Validate in Robot Code:</strong> Deploy existing <code>PhotonLib</code> robot code with zero code edits; verify <code>getAllUnreadResults()</code> populates smoothly and <code>latencyMillis</code> drops tightly compared to legacy V4L2 setups.</li>
 </ol>`,
@@ -1161,13 +1162,13 @@ public class MultiCamLocalization {
     <tbody>
       <tr>
         <td><strong>1. SystemCore Packages &amp; Gateway</strong></td>
-        <td><code>atlas controller status 10.TE.AM.2</code></td>
+        <td>Atlas <em>Controllers → SystemCore</em> (CLI: <code>atlas controller status 10.TE.AM.2</code>)</td>
         <td><code>state=running</code>, <code>gateway=ready</code>, 0 failed systemd units</td>
       </tr>
       <tr>
         <td><strong>2. Static IP &amp; Power Rails</strong></td>
-        <td>Atlas <em>Overview</em> &amp; Board Vitals</td>
-        <td>All cameras on static <code>10.TE.AM.11–14</code>; supply <strong>≥ 5.0 V</strong> under drivetrain stall</td>
+        <td>Atlas <em>All Devices</em> &amp; Board <em>Overview / Hardware</em></td>
+        <td>All cameras on static <code>10.TE.AM.11–14</code>; supply <strong>≥ 5.0 V</strong> under load</td>
       </tr>
       <tr>
         <td><strong>3. Global-Shutter Exposure Lock</strong></td>
@@ -1191,7 +1192,7 @@ public class MultiCamLocalization {
       </tr>
       <tr>
         <td><strong>7. A/B Slot Health &amp; Diagnostics</strong></td>
-        <td>Atlas <em>Slots</em> + <code>atlas doctor</code></td>
+        <td>Atlas <em>OS &amp; Slots</em> &amp; <em>Diagnostics</em> (CLI: <code>atlas doctor</code>)</td>
         <td>Active slot marked healthy (watchdog disarmed); clean diagnostic bundle archived before queue</td>
       </tr>
     </tbody>

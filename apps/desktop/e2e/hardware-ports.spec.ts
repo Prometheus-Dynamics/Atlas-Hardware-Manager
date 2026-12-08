@@ -17,6 +17,7 @@ async function openHardware(page: Page, bridge: Bridge) {
   await acted(bridge, "board.open", BOARD.id, () =>
     page.locator("aside.side").getByText(BOARD.name, { exact: true }).click(),
   );
+  await page.locator('[data-ws="system"]').click();
   await page.locator('[data-ws="hardware"]').click();
   await expect(page.locator('[data-hw-group="net-usb"]')).toBeVisible(SETTLE);
 }

@@ -295,6 +295,17 @@ pub struct Boards {
     sim_hostnames: Mutex<BTreeMap<String, String>>,
     /// Last applied RGBW pixel buffer per board (synced into `board.ring`).
     ring_pixels: Mutex<BTreeMap<String, Vec<[u8; 4]>>>,
+    /// Ephemeral local loopback MJPEG proxy port (`127.0.0.1:<port>`), lazily bound on first stream.
+    mjpeg_port: tokio::sync::OnceCell<u16>,
+    mjpeg_stop: Arc<std::sync::atomic::AtomicBool>,
+    mjpeg_stats: crate::mjpeg::StreamStatsMap,
+}
+
+impl Drop for Boards {
+    fn drop(&mut self) {
+        self.mjpeg_stop
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 impl std::fmt::Debug for Boards {
@@ -320,7 +331,26 @@ impl Boards {
             nt4: Mutex::new(BTreeMap::new()),
             sim_hostnames: Mutex::new(BTreeMap::new()),
             ring_pixels: Mutex::new(BTreeMap::new()),
+            mjpeg_port: tokio::sync::OnceCell::new(),
+            mjpeg_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            mjpeg_stats: crate::mjpeg::StreamStatsMap::default(),
         }
+    }
+
+    pub(crate) fn mjpeg_stats(&self) -> &crate::mjpeg::StreamStatsMap {
+        &self.mjpeg_stats
+    }
+
+    pub(crate) async fn ensure_mjpeg_port(&self, core: &Core) -> Result<u16, String> {
+        let port = self
+            .mjpeg_port
+            .get_or_try_init(|| {
+                let core_clone = core.clone();
+                let stop = Arc::clone(&self.mjpeg_stop);
+                async move { crate::mjpeg::spawn_listener(core_clone, stop).await }
+            })
+            .await?;
+        Ok(*port)
     }
 
     pub fn set_picker(&self, picker: Arc<dyn Picker>) {
@@ -1310,12 +1340,12 @@ async fn fetch_http_mjpeg_frame(url: &str) -> Result<Vec<u8>, String> {
 /// 6..8 (56 for version 1, 64 for version 2), the JPEG's length at 52..56, and the JPEG at once
 /// after the header. A newer version's header is taken by its length and the fields known here.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct PreviewHeader {
-    width: u32,
-    height: u32,
+pub(crate) struct PreviewHeader {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
     /// The source frame's capture time, `CLOCK_MONOTONIC` ns of the board: the clock a reader of the same frames
     /// names them by (Eidos's calibration `frame_json.timestamp_ns`), so an overlay is drawn on its own frame.
-    timestamp_ns: u64,
+    pub(crate) timestamp_ns: u64,
     /// Previews published before this one.
     sequence: u64,
     /// Frames offered and not published, before this one.
@@ -1328,7 +1358,7 @@ struct PreviewHeader {
     gain_milli: u32,
     /// The capture time on the board's wall clock, ns since 1970: `None` from a version 1 header,
     /// or when the board did not know it (0).
-    capture_wall_ns: Option<u64>,
+    pub(crate) capture_wall_ns: Option<u64>,
 }
 
 /// Version 1's header length: the shortest header taken.
@@ -1389,7 +1419,26 @@ fn image_mime(bytes: &[u8]) -> Option<&'static str> {
 /// Before, a preview's image was searched for in its first 64 bytes, so a version 2 preview (whose
 /// image starts at byte 64) was never shown, and header bytes that happened to read as an image's
 /// start were taken for it.
-fn extract_image_payload(bytes: &[u8]) -> Option<(&'static str, &[u8], Option<PreviewHeader>)> {
+/// Returns the live Orion [`Hardware`] reader for a non-hosted board's camera preview topics.
+pub(crate) fn camera_hardware(core: &Core, id: &str) -> Result<Arc<Hardware>, CallError> {
+    let target = target(core, id)?;
+    if target.hosted.is_some() {
+        return Err(CallError(
+            "hosted board cameras stream via board.camera.frame".into(),
+        ));
+    }
+    let handle = connected(core, &target)?;
+    let reader = Arc::clone(
+        lock(&core.boards().hardware)
+            .entry(target.address.clone())
+            .or_insert_with(|| Arc::new(Hardware::new(handle.clone(), target.link.clone()))),
+    );
+    Ok(reader)
+}
+
+pub(crate) fn extract_image_payload(
+    bytes: &[u8],
+) -> Option<(&'static str, &[u8], Option<PreviewHeader>)> {
     if bytes.starts_with(b"SPV1") {
         let (header, image) = read_preview(bytes)?;
         return Some((image_mime(image)?, image, Some(header)));
@@ -1413,6 +1462,10 @@ fn wall_now_ns() -> i128 {
 fn preview_latency_ms(capture_wall_ns: u64, offset_ns: i64, wall_now_ns: i128) -> f64 {
     let latency_ns = wall_now_ns + i128::from(offset_ns) - i128::from(capture_wall_ns);
     latency_ns as f64 / 1e6
+}
+
+pub(crate) fn compute_preview_latency_ms(capture_wall_ns: u64, offset_ns: i64) -> f64 {
+    preview_latency_ms(capture_wall_ns, offset_ns, wall_now_ns())
 }
 
 /// The board's boot history for the page, oldest first, each entry's fields as the board wrote them
@@ -2889,6 +2942,54 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             core.log().breadcrumb(&format!("open board URL {url}"));
             core.opener().open(&url).map_err(CallError)?;
             Ok(Value::Null)
+        }
+        "board.camera.stream_url" => {
+            #[derive(Deserialize)]
+            struct StreamReq {
+                id: String,
+                topic: String,
+                #[serde(default)]
+                field: String,
+            }
+            let StreamReq { id, topic, field } = args(name, arguments)?;
+            let target = target(core, &id)?;
+            if target.hosted.is_some() || topic.trim().is_empty() {
+                return Ok(json!({ "url": Value::Null }));
+            }
+            let _ = connected(core, &target)?;
+            let port = crate::mjpeg::ensure_port(core).await.map_err(CallError)?;
+            let field_name = if field.trim().is_empty() {
+                "frame"
+            } else {
+                field.trim()
+            };
+            let url = format!(
+                "http://127.0.0.1:{port}/mjpeg?id={}&topic={}&field={}",
+                crate::mjpeg::percent_encode(&id),
+                crate::mjpeg::percent_encode(topic.trim()),
+                crate::mjpeg::percent_encode(field_name),
+            );
+            Ok(json!({ "url": url }))
+        }
+        "board.camera.stream_stats" => {
+            #[derive(Deserialize)]
+            struct StatsReq {
+                id: String,
+                topic: String,
+                #[serde(default)]
+                field: String,
+            }
+            let StatsReq { id, topic, field } = args(name, arguments)?;
+            let field_name = if field.trim().is_empty() {
+                "frame"
+            } else {
+                field.trim()
+            };
+            let key = crate::mjpeg::stats_key(&id, topic.trim(), field_name);
+            match core.boards().mjpeg_stats().get(&key) {
+                Some(stats) => serde_json::to_value(stats).map_err(|e| CallError(e.to_string())),
+                None => Ok(Value::Null),
+            }
         }
         "board.camera.frame" => {
             use base64::Engine as _;

@@ -22,10 +22,10 @@
   import ActivePipelinesBar, { type ResultTab } from "./ActivePipelinesBar.svelte";
   import {
     cameraMatchesTarget,
-    directMjpegUrl,
     filterRealCameras,
     findMatchingCamera,
     isStereoCameraCandidate,
+    resolveMjpegUrl,
     startCameraStream,
   } from "./cameraStream";
   import { extractQuat, extractVec3 } from "./localizationMath";
@@ -230,7 +230,8 @@
     }
   });
 
-  // Live 2D camera stream for Depth Overlay, Split View, or 3D PiP
+  // Live 2D camera stream for Depth Overlay, Split View, or 3D PiP (prefers zero-base64 native MJPEG!)
+  let usingMjpegOverlay = $state(false);
   $effect(() => {
     const needFeed = viewMode !== "cloud" || showCameraPip;
     const cam = activeCamera;
@@ -238,26 +239,48 @@
     if (!needFeed || !cam || !bid) {
       liveCamSrc = null;
       liveCamFps = 0;
+      usingMjpegOverlay = false;
       return;
     }
-    const direct = directMjpegUrl(cam);
-    if (direct) {
-      liveCamSrc = direct;
-      liveCamFps = 0;
-      return;
-    }
-    const stop = startCameraStream(
-      bid,
-      cam,
-      (u) => {
-        if (u.src) liveCamSrc = u.src;
-        liveCamFps = u.fps;
-      },
-      { intervalMs: viewMode === "cloud" ? 66 : 33 },
-    );
+    let alive = true;
+    let stopFallback: (() => void) | null = null;
+    void resolveMjpegUrl(bid, cam).then((mjpegUrl) => {
+      if (!alive) return;
+      if (mjpegUrl) {
+        liveCamSrc = mjpegUrl;
+        liveCamFps = 0;
+        usingMjpegOverlay = true;
+        return;
+      }
+      usingMjpegOverlay = false;
+      stopFallback = startCameraStream(
+        bid,
+        cam,
+        (u) => {
+          if (u.src) liveCamSrc = u.src;
+          liveCamFps = u.fps;
+        },
+        { intervalMs: viewMode === "cloud" ? 66 : 33 },
+      );
+    });
     return () => {
-      stop();
+      alive = false;
+      usingMjpegOverlay = false;
+      stopFallback?.();
     };
+  });
+
+  // Continuous smooth 60 FPS canvas repaint while streaming native `multipart/x-mixed-replace` MJPEG
+  // (browser `<img>.onload` only fires on the first multipart frame, so rAF composites every new frame).
+  $effect(() => {
+    if (!usingMjpegOverlay || viewMode === "cloud" || paused) return;
+    let rafId = 0;
+    const step = () => {
+      renderDepthOverlayCanvas();
+      rafId = requestAnimationFrame(step);
+    };
+    rafId = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(rafId);
   });
 
   function renderDepthOverlayCanvas() {

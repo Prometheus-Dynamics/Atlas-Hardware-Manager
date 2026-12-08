@@ -1783,13 +1783,13 @@ class ChaseGamePieceCommand(commands2.Command):
     id: "pdlib-cookbook-imu-telemetry",
     section: "pdlib",
     title: "Cookbook: On-Board IMU & Hardware Telemetry",
-    lead: "Read Raze's integrated 6-axis IMU quaternion, supply bus voltage, power watts, and thermal sensors directly from robot code.",
+    lead: "Read Raze's integrated 9-axis IMU quaternion, supply bus voltage, power watts, and thermal sensors directly from robot code.",
     keywords: ["imu", "telemetry", "voltage", "thermal", "power", "lemnos.power", "lemnos.thermal", "ImuSignal", "ScalarSignal"],
     sections: [
       {
         id: "imu-telemetry-code",
         heading: "Monitoring IMU Heading, Supply Voltage & Temperature",
-        html: `<p>Every Raze streams hardware vitals through Lemnos. Reading <code>lemnos.power</code> and <code>lemnos.thermal</code> in robot code lets you raise pit alerts on Elastic before a loose power crimp causes a brownout mid-match:</p>`,
+        html: `<p>Every Raze streams hardware vitals through Lemnos. Reading <code>lemnos.power</code> and <code>lemnos.thermal</code> in robot code lets you raise pit alerts on Elastic before an intermittent power connection causes a brownout mid-match:</p>`,
         code: {
           title: "Reading IMU & Board Vitals (Java & Python)",
           tabs: [

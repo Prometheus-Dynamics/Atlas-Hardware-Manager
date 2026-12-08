@@ -6,26 +6,36 @@ export const HARDWARE_PAGES: DocPage[] = [
     section: "hardware",
     subgroup: "Raze",
     title: "Raze Overview & Full Specifications",
-    lead: "Prometheus Dynamics' flagship FRC vision camera — engineered for 120 FPS global-shutter AprilTag localization, 5–24 V DC robot power + PoE, integrated 6-axis IMU, and rugged CNC thermal housing.",
+    lead: "Prometheus Dynamics' flagship FRC vision camera — Color Global Shutter (120 FPS @ 1280×800), simultaneous 3-source diode-OR power (2.5–36 V DC [42 V max] + Passive PoE + USB-C), 100 Mbps Ethernet, 2× Locking USB-C + 1× USB-A, 9-axis IMU, 16 addressable LEDs, active-cooled CNC aluminum housing, and A/B HeliOS slots.",
     keywords: [
       "raze",
       "specs",
       "specifications",
       "power",
-      "5-24v",
+      "2.5-36v",
+      "buck-boost",
+      "passive poe",
       "poe",
+      "diode or",
+      "failover",
+      "100 mbps",
+      "color global shutter",
       "global shutter",
+      "9-axis imu",
       "imu",
       "emmc",
       "led ring",
+      "pwm fan",
+      "active cooling",
       "thermal",
       "partitions",
       "hardware isp",
+      "ftc 2027",
     ],
     heroMedia: {
       file: "raze-hero.webp",
       alt: "Prometheus Raze vision camera 3/4 studio render",
-      caption: "Prometheus Raze — anodized CNC aluminum thermal housing, global-shutter optical assembly, and 16-LED addressable ring.",
+      caption: "Prometheus Raze — anodized CNC aluminum housing (60.0 × 45.0 × 30.7 mm) with active PWM blower cooling, Color Global Shutter optics, and 16 addressable LEDs.",
       badge: "Prometheus Raze",
     },
     sections: [
@@ -37,38 +47,41 @@ export const HARDWARE_PAGES: DocPage[] = [
   <table class="pd-table">
     <thead><tr><th>Subsystem</th><th>Specification</th><th>Competition Advantage</th></tr></thead>
     <tbody>
-      <tr><td><strong>Vision Processor</strong></td><td>Quad-core 64-bit ARM vision processor with hardware ISP &amp; JPEG/video encoding</td><td>Runs 60–120 FPS AprilTag localization or real-time stereo depth with zero thermal throttling.</td></tr>
-      <tr><td><strong>Optical Sensor</strong></td><td>Global-shutter 120 FPS monochrome optical sensor, 1280×800 native resolution, M12×0.5 interchangeable lens with lock ring</td><td>Zero rolling-shutter skew or jello distortion during aggressive swerve spins (720°/s) and defensive impacts.</td></tr>
-      <tr><td><strong>Inertial Sensing</strong></td><td>Integrated 6-DOF IMU (high-rate gyroscope + accelerometer) &amp; 3-axis magnetometer</td><td>Feeds time-aligned orientation and 6-DOF vision heading fusion directly inside HeliOS without external CAN wiring.</td></tr>
-      <tr><td><strong>Internal Storage</strong></td><td>16 GB high-endurance internal eMMC (immutable A/B OS slots + persistent <code>/data</code>)</td><td>Immune to SD-card vibration ejection and contact corrosion; supports automatic watchdog A/B rollback.</td></tr>
-      <tr><td><strong>Power Input</strong></td><td><strong>Wide DC Robot Power Input (5 V – 24 V DC, 12 V nominal FRC battery) + Gigabit PoE (IEEE 802.3af/at)</strong></td><td>Wire straight from a PDH / PDP breaker or PoE switch — no fragile external 5 V buck converter required.</td></tr>
-      <tr><td><strong>Power Telemetry</strong></td><td>On-board power monitor (live bus voltage, input current, and instantaneous wattage)</td><td>Logs continuous voltage-sag waveforms in Atlas Vitals and diagnostic bundles to expose wiring issues early.</td></tr>
-      <tr><td><strong>Status &amp; Lamp Ring</strong></td><td>16-LED addressable RGBW LED ring with machined optical diffuser</td><td>Displays 15 instant diagnostic status codes, camera illumination lamp override, and custom PDLib / LED Studio effects.</td></tr>
-      <tr><td><strong>Connectivity</strong></td><td>Gigabit Ethernet (with IEEE PoE), Top USB-C (direct USB-NCM pit tether + USB Boot), Left USB-A Host port, Bottom Aux USB-C</td><td>Single-cable PoE robot link, driverless USB-C pit tether, and hot-plug USB UVC / stereo expansion.</td></tr>
-      <tr><td><strong>Enclosure &amp; Cooling</strong></td><td>Two-piece anodized CNC 6061 aluminum thermal housing with left, right, and bottom airflow louvers</td><td>Conducts SoC heat evenly into the chassis shell; recessed connectors survive direct bumper and game-piece impacts.</td></tr>
+      <tr><td><strong>Vision Processor</strong></td><td>Quad-core 64-bit ARM vision processor with hardware ISP &amp; JPEG/video encoding</td><td>Runs simultaneous multi-pipeline execution on a single sensor (AprilTag localization, ML detection, or stereo depth) with custom Eidos CV pipelines.</td></tr>
+      <tr><td><strong>Optical Sensor</strong></td><td><strong>Color Global Shutter</strong> sensor, <strong>120 FPS @ 1280×800</strong> native resolution, interchangeable lens</td><td>Zero rolling-shutter skew or jello distortion during aggressive swerve spins while preserving full color for game-piece HSV &amp; ML detection.</td></tr>
+      <tr><td><strong>Inertial Sensing</strong></td><td>Integrated <strong>9-axis IMU</strong> (accelerometer, gyroscope, magnetometer)</td><td>Feeds time-aligned orientation and 6-DOF vision heading fusion directly inside HeliOS without external CAN wiring.</td></tr>
+      <tr><td><strong>Internal Storage</strong></td><td>16 GB internal eMMC (immutable A/B OS slots + persistent <code>/data</code>)</td><td>Immune to SD-card vibration ejection and contact corrosion; supports automatic watchdog A/B rollback.</td></tr>
+      <tr><td><strong>Power Input</strong></td><td><strong>2.5 V – 36 V Buck-Boost Converter (<code>42 V</code> absolute max)</strong> with simultaneous 3-source diode-OR failover: <strong>Direct DC + Passive PoE + USB-C</strong></td><td>Connect any combination of DC-in, Passive PoE, and USB-C simultaneously — if any source drops, remaining source(s) seamlessly hold the board up without rebooting.</td></tr>
+      <tr><td><strong>Electrical Protections &amp; Telemetry</strong></td><td>Reverse polarity protection, ESD protection on all ports, back-feed protection, over-current protection, and dedicated on-board power monitoring</td><td>Protects against pit wiring mistakes and logs continuous bus voltage, current, and power in Atlas Overview / Hardware via <code>lemnosd</code>.</td></tr>
+      <tr><td><strong>Status &amp; Lamp Ring</strong></td><td><strong>16 Addressable LEDs</strong> (RGBW ring with optical diffuser)</td><td>Displays 15 instant diagnostic status codes, camera illumination lamp override, and custom PDLib / LED Studio effects.</td></tr>
+      <tr><td><strong>Ethernet</strong></td><td><strong><code>100 Mbps</code> Ethernet</strong> with <strong>Passive PoE</strong> support (right-side RJ45)</td><td>Single-cable Passive PoE robot link to your FRC radio/switch (Passive PoE only).</td></tr>
+      <tr><td><strong>USB Ports</strong></td><td><strong><code>2×</code> Locking USB-C</strong> (direct desktop access, multi-camera tethering, USB Boot, USB-C power) + <strong><code>1×</code> USB-A</strong> (external USB cameras &amp; peripherals)</td><td>Driverless direct laptop pit tether, multi-camera USB tethering &amp; orchestration, and hot-plug external USB camera expansion.</td></tr>
+      <tr><td><strong>Enclosure, Dimensions &amp; Cooling</strong></td><td><strong>Anodized CNC aluminum enclosure</strong> (<code>60.0 × 45.0 × 30.7 mm</code>) with <strong>active cooling (PWM blower fan)</strong> &amp; side ventilation</td><td>Sustains continuous high-rate vision load cleanly; recessed connectors protect cables from bumper and game-piece impacts.</td></tr>
+      <tr><td><strong>Robot Mounting Pattern</strong></td><td><strong>4 innermost <code>#10-32</code> robot mounting holes</strong> (<code>38.5 × 23.5 mm</code> rectangular pattern); 4 outermost countersunk holes (<code>48.0 × 33.0 mm</code>) are case assembly screws — <strong>do not remove</strong></td><td>Standard FRC <code>#10-32</code> hardware mounts directly to rigid robot brackets without opening the CNC housing.</td></tr>
     </tbody>
   </table>
 </div>
 <div class="pd-callout ok">
-  <div class="pd-callout-title">Robot Power vs. Bench USB-C Power</div>
-  On the robot, Raze accepts <strong>5 V – 24 V DC</strong> directly (12 V nominal FRC battery power or IEEE 802.3af/at PoE) with full onboard regulation across battery sags down to 6 V. When running strictly on a bench over <strong>USB-C alone</strong> with no DC or PoE power attached, use a solid <strong>≥ 5.0 V / 3 A</strong> USB port or powered hub so rail voltage stays cleanly above the brownout floor under full vision + LED ring load.
+  <div class="pd-callout-title">Simultaneous 3-Source Power Input (2.5–36 V DC + Passive PoE + USB-C) &amp; Full Protection</div>
+  Prometheus Raze features a <strong><code>2.5 V – 36 V</code> Buck-Boost Converter (<code>42 V</code> absolute max)</strong> with simultaneous 3-source diode-OR failover across <strong>Direct DC</strong>, <strong>Passive PoE</strong>, and <strong>USB-C</strong> — plus reverse-polarity, ESD (all ports), back-feed, and over-current protection. You can safely keep a laptop connected over USB-C in the pit while Raze is also powered via Passive PoE or DC-in. Note that the RJ45 port uses <strong>Passive PoE only</strong> (not active negotiated PoE).
+</div>
+<div class="pd-callout info">
+  <div class="pd-callout-title">Dedicated HeliOS Platform &amp; Multi-Camera Capabilities</div>
+  Raze runs <strong>HeliOS</strong> with the custom <strong>Eidos</strong> CV engine, supporting <strong>simultaneous multi-pipeline execution on a single sensor</strong>, custom pipelines via Atlas's node graph editor (<em>Simple</em> view by default with full <em>Graph</em> editor underneath), <strong>multi-camera tethering over USB</strong>, multi-camera orchestration, external USB cameras, and direct desktop access over USB-C. <strong>FTC support is slated for 2027.</strong>
 </div>`,
       },
       {
         id: "raze-electrical-thermal-ratings",
-        heading: "Electrical, Thermal & Storage Ratings",
+        heading: "Power Failover & Verified Telemetry Checks",
         html: `
-<p>Size your robot PDH breakers, PoE switch wattage budget, and chassis airflow envelope against these verified operating limits:</p>
+<p>Verify healthy power and thermal margins directly in Atlas UI under <strong>Board → Overview</strong> and <strong>Board → System → Hardware</strong>:</p>
 <div class="pd-table-wrap">
   <table class="pd-table">
-    <thead><tr><th>Parameter</th><th>Nominal / Typical</th><th>Limit / Threshold</th><th>Engineering Notes</th></tr></thead>
+    <thead><tr><th>Subsystem</th><th>Verified Behavior / Check</th><th>Where to Verify in Atlas UI</th></tr></thead>
     <tbody>
-      <tr><td><strong>Robot DC Input Range</strong></td><td><code>12.0 – 13.2 V DC</code></td><td><code>5.0 V min – 24.0 V max</code></td><td>Survives deep FRC battery sag during 4-module swerve acceleration without rebooting.</td></tr>
-      <tr><td><strong>Bench USB-C Supply Rail</strong></td><td><code>5.05 – 5.20 V DC</code></td><td><code>≥ 5.00 V under load</code></td><td>Measured by on-board power monitor; unpowered hubs or thin 28 AWG cables sag below 4.75 V.</td></tr>
-      <tr><td><strong>Power Draw — Idle / Discovery</strong></td><td><code>3.5 – 4.2 W</code></td><td><code>~0.35 A @ 12 V</code></td><td>HeliOS + <code>lemnosd</code> + Orion + On-Board Web UI <code>:5800</code> idle.</td></tr>
-      <tr><td><strong>Power Draw — 100 FPS AprilTag</strong></td><td><code>5.5 – 7.2 W</code></td><td><code>~0.60 A @ 12 V</code></td><td>Continuous <code>apriltag-live</code> + hardware ISP + Gigabit Ethernet + NT4 telemetry.</td></tr>
-      <tr><td><strong>Peak Draw (Full White LEDs + USB-A)</strong></td><td><code>10.5 – 12.5 W</code></td><td><code>15.4 W (802.3af Class 3)</code></td><td>Includes 16-LED RGBW ring at 100% brightness + 500 mA USB-A UVC peripheral.</td></tr>
-      <tr><td><strong>Thermal Envelope</strong></td><td><code>48 – 64 °C</code> SoC</td><td><code>&lt; 75 °C</code> target / <code>80 °C</code> throttle</td><td>Requires ≥ 10 mm unobstructed airflow beside left, right, and bottom louvers.</td></tr>
+      <tr><td><strong>3-Source Diode-OR Power</strong></td><td><code>2.5 V – 36 V</code> Buck-Boost DC input (<code>42 V</code> absolute max), <strong>Passive PoE</strong> (right RJ45), and <strong>USB-C</strong> may be connected simultaneously for automatic seamless failover with reverse-polarity, ESD, back-feed, and over-current protection.</td><td>Board → <em>Overview</em> &amp; <em>Hardware</em></td></tr>
+      <tr><td><strong>Minimum Supply Rail Check</strong></td><td>Confirm the on-board power monitor stays <strong><code>≥ 5.0 V</code></strong> continuously under live vision and LED load (checked by competition board-check).</td><td>Board → <em>Overview</em> &amp; <em>Hardware</em></td></tr>
+      <tr><td><strong>Active Cooling &amp; Thermal Monitoring</strong></td><td>Keep the PWM blower fan intake and side/bottom ventilation louvers unobstructed and monitor live processor temperature in Atlas.</td><td>Board → <em>Hardware</em></td></tr>
     </tbody>
   </table>
 </div>`,
@@ -92,17 +105,17 @@ export const HARDWARE_PAGES: DocPage[] = [
       },
       {
         id: "raze-optical-inertial",
-        heading: "Global-Shutter Optical & 6-DOF Inertial Engineering Deep Dive",
+        heading: "Color Global-Shutter Optical & 9-Axis Inertial Engineering",
         html: `
-<p>Standard consumer webcams use rolling shutters that scan pixel rows sequentially over 8–16 ms. During a <code>540°/s</code> FRC swerve spin, a rolling shutter shears a vertical AprilTag edge by 6–12 pixels between top and bottom rows, injecting up to 15 cm of false PnP depth jitter. Raze's <strong>global-shutter 120 FPS sensor</strong> exposes every pixel in the 1280×800 array simultaneously, freezing tags cleanly whenever exposure is locked ≤ <code>2.0 ms</code>:</p>
+<p>Standard consumer webcams use rolling shutters that scan pixel rows sequentially, shearing vertical AprilTag edges during fast FRC swerve spins and injecting false PnP depth jitter. Raze's <strong>Color Global Shutter sensor (120 FPS @ 1280×800)</strong> exposes every pixel simultaneously, freezing AprilTags cleanly while preserving full RGB color for simultaneous game-piece detection pipelines on the same sensor:</p>
 <div class="pd-table-wrap">
   <table class="pd-table">
     <thead><tr><th>Sensor / Peripheral</th><th>Key Engineering Behavior</th><th>Competition Benefit</th></tr></thead>
     <tbody>
-      <tr><td><strong>Global-Shutter 120 FPS Sensor</strong></td><td>Simultaneous full-frame integration; monochrome sensitivity avoids Bayer color interpolation loss on black/white AprilTags</td><td>Higher contrast in dim gym lighting and sharper sub-pixel quad corners at 5+ meters.</td></tr>
-      <tr><td><strong>M12×0.5 Interchangeable Optics</strong></td><td>Standard M12 threaded barrel with knurled lock ring; supports wide-angle (~90°–110° DFOV) or narrow long-range lenses</td><td>Swap FOV per role (wide for close reef/intake, narrower for long-range field tags) and lock focus permanently.</td></tr>
-      <tr><td><strong>6-DOF IMU + 3-Axis Magnetometer</strong></td><td>High-rate onboard gyroscope &amp; accelerometer hardware-timestamped against camera frame mid-exposure</td><td>Enables gyro-assisted heading rejection during single-tag ambiguity flips without adding CAN bus traffic.</td></tr>
-      <tr><td><strong>On-Board Power Monitor</strong></td><td>Continuous bus voltage, current, and wattage telemetry logged by <code>lemnosd</code></td><td>Catches failing PDH crimps, sagging USB-C ports, and PoE brownouts before an elimination match.</td></tr>
+      <tr><td><strong>Color Global Shutter 120 FPS Sensor</strong></td><td>Simultaneous full-frame 1280×800 integration at up to 120 FPS with full color capture</td><td>Zero motion shear during high-speed swerve rotation while enabling simultaneous AprilTag + color/ML game-piece pipelines on one camera.</td></tr>
+      <tr><td><strong>Interchangeable Optics</strong></td><td>Threaded interchangeable lens assembly with focus lock</td><td>Lock sharp focus at your target working distance before running ChArUco intrinsic calibration in Atlas.</td></tr>
+      <tr><td><strong>9-Axis IMU (Accel + Gyro + Mag)</strong></td><td>Onboard accelerometer, gyroscope, and magnetometer hardware-timestamped alongside camera frames</td><td>Enables gyro-assisted heading rejection during single-tag ambiguity flips without adding CAN bus traffic.</td></tr>
+      <tr><td><strong>On-Board Power Monitor &amp; Protections</strong></td><td>Continuous bus voltage, current, and power telemetry via <code>lemnosd</code> alongside reverse-polarity, ESD, back-feed, and over-current protection</td><td>Catches failing crimps, sagging USB-C ports, and Passive PoE drops before an elimination match.</td></tr>
     </tbody>
   </table>
 </div>`,
@@ -113,7 +126,7 @@ export const HARDWARE_PAGES: DocPage[] = [
         html: `<p>Every onboard sensor and peripheral is exposed cleanly through <code>lemnosd</code> over Orion:</p>`,
         visual: {
           id: "razeHardware",
-          caption: "Figure 4 — Raze integrated compute, global-shutter imaging, inertial sensing, wide-range DC power, and I/O.",
+          caption: "Figure 4 — Raze integrated compute, Color Global Shutter imaging, 9-axis IMU, 2.5–36 V DC + Passive PoE + USB-C power, and I/O.",
         },
       },
     ],
@@ -123,133 +136,127 @@ export const HARDWARE_PAGES: DocPage[] = [
     section: "hardware",
     subgroup: "Raze",
     title: "Ports, Power & Wiring",
-    lead: "Complete 4-side annotated port & connector guide covering the left-side BOOT button & USB-A host port, right-side Gigabit Ethernet/PoE, top USB-C tether/bootloader port, bottom 5–24 V DC power input & Aux USB-C, and competition wiring.",
+    lead: "Complete 4-side annotated port & connector guide covering the left-side BOOT button & USB-A port, right-side 100 Mbps Ethernet / Passive PoE, 2× Locking USB-C ports, bottom 2.5–36 V DC input (42 V max), and simultaneous 3-source diode-OR power.",
     keywords: [
       "ports",
       "wiring",
       "ethernet",
+      "100 mbps",
+      "passive poe",
       "poe",
+      "locking usb-c",
       "usb-c",
       "usb-a",
       "dc power",
-      "5-24v",
+      "2.5-36v",
+      "diode or",
+      "failover",
       "boot button",
       "side button",
       "vents",
-      "ferrule",
-      "awg",
-      "pdh",
-      "breaker",
-      "voltage drop",
     ],
     sections: [
       {
         id: "annotated-port-views",
         heading: "All Four Sides — Annotated Port & Connector Views",
-        html: `<p>Every connector on Raze is recessed into the CNC aluminum chassis for impact protection. Click any angle below to open the full-resolution zoom lightbox:</p>`,
+        html: `<p>Every connector on Raze is recessed into the anodized CNC aluminum chassis for impact protection. Click any angle below to open the full-resolution zoom lightbox:</p>`,
         media: [
           {
             file: "raze-ports-left.webp",
             alt: "Close-up of Raze left side face showing recessed physical BOOT button, USB-A host port, and thermal louvers",
-            caption: "Left I/O face — recessed physical BOOT button (for USB Boot ROM recovery), USB-A host expansion port, and left airflow louvers.",
+            caption: "Left I/O face — recessed physical BOOT button (for USB Boot ROM recovery), 1× USB-A port (external USB cameras & peripherals), and side ventilation louvers.",
             badge: "Left Side (BOOT + USB-A)",
             callouts: [
               { x: 43, y: 43, lx: 74, ly: 16, label: "Physical BOOT Button", tone: "warn" },
-              { x: 51, y: 68, lx: 78, ly: 78, label: "USB-A Host Port" },
-              { x: 31, y: 58, lx: 18, ly: 86, label: "Thermal Louvers" },
+              { x: 51, y: 68, lx: 78, ly: 74, label: "USB-A Host Port" },
+              { x: 31, y: 58, lx: 18, ly: 86, label: "Side Ventilation" },
             ],
           },
           {
             file: "raze-ports-side.webp",
-            alt: "Close-up of Raze right side showing Gigabit Ethernet PoE port and cooling louvers",
-            caption: "Right I/O face — Gigabit Ethernet / PoE jack (1 Gbps + IEEE PoE power) and right machined cooling louvers.",
-            badge: "Right Side (Ethernet + PoE)",
+            alt: "Close-up of Raze right side showing 100 Mbps Ethernet Passive PoE port and cooling louvers",
+            caption: "Right I/O face — 100 Mbps Ethernet / Passive PoE jack (Passive PoE only) and right-side ventilation louvers.",
+            badge: "Right Side (Passive PoE)",
             callouts: [
-              { x: 52, y: 60, lx: 24, ly: 18, label: "Gigabit Ethernet + PoE" },
-              { x: 69, y: 58, lx: 82, ly: 20, label: "Thermal Louvers" },
+              { x: 52, y: 60, lx: 24, ly: 30, label: "100 Mbps Ethernet + Passive PoE" },
+              { x: 69, y: 58, lx: 82, ly: 20, label: "Side Ventilation" },
               { x: 36, y: 50, lx: 22, ly: 86, label: "16-LED Ring + Lens" },
             ],
           },
           {
             file: "raze-ports-top.webp",
-            alt: "Close-up of Raze top connector face showing recessed USB-C port and flanking screw holes",
-            caption: "Top edge — recessed USB-C port (driverless USB-NCM pit tether + USB Boot flashing) with flanking strain-relief threads.",
-            badge: "Top Edge (USB-C Boot/Tether)",
+            alt: "Close-up of Raze top connector face showing recessed locking USB-C port and flanking screw holes",
+            caption: "Top edge — recessed Locking USB-C port (direct desktop access, USB-NCM tether, multi-camera tethering, USB Boot flashing) with flanking locking screw holes.",
+            badge: "Top Edge (Locking USB-C)",
             callouts: [
-              { x: 68, y: 51, lx: 74, ly: 18, label: "USB-C (NCM Tether + USB Boot)" },
-              { x: 57, y: 44, lx: 24, ly: 18, label: "Strain-Relief Threads" },
+              { x: 68, y: 51, lx: 74, ly: 18, label: "Locking USB-C (Tether + Boot)" },
+              { x: 57, y: 44, lx: 20, ly: 32, label: "Locking Screw Holes" },
             ],
           },
           {
             file: "raze-ports-bottom.webp",
-            alt: "Close-up of Raze bottom edge showing 5-24 V DC power terminal, auxiliary USB-C port, and bottom airflow louvers",
-            caption: "Bottom edge — wide-range 5–24 V DC robot power terminal block, auxiliary USB-C port, and 7 bottom thermal exhaust louvers.",
-            badge: "Bottom Edge (5–24 V DC + Aux)",
+            alt: "Close-up of Raze bottom edge showing 2.5-36 V DC power terminal, auxiliary locking USB-C port, and bottom airflow louvers",
+            caption: "Bottom edge — 2.5–36 V DC (42 V max) robot power terminal block, second Locking USB-C port, and bottom active-cooling ventilation louvers.",
+            badge: "Bottom Edge",
             callouts: [
-              { x: 69, y: 24, lx: 78, ly: 10, label: "5–24 V DC Power Input", tone: "ok" },
-              { x: 37, y: 15, lx: 20, ly: 10, label: "Aux USB-C + Strain Relief" },
-              { x: 47, y: 44, lx: 20, ly: 72, label: "Bottom Thermal Louvers" },
+              { x: 69, y: 24, lx: 76, ly: 12, label: "2.5–36 V DC Power Input", tone: "ok" },
+              { x: 37, y: 15, lx: 18, ly: 36, label: "Aux Locking USB-C" },
+              { x: 47, y: 44, lx: 20, ly: 76, label: "Active Cooling Louvers" },
             ],
           },
         ],
       },
       {
         id: "connector-electrical-spec",
-        heading: "Connector Electrical & Mechanical Reference",
+        heading: "Connector & Port Reference",
         html: `
 <div class="pd-table-wrap">
   <table class="pd-table">
-    <thead><tr><th>Face</th><th>Interface</th><th>Electrical / Mechanical Spec</th><th>Primary Competition Function</th></tr></thead>
+    <thead><tr><th>Face</th><th>Interface</th><th>Verified Hardware Spec</th><th>Primary Competition Function</th></tr></thead>
     <tbody>
-      <tr><td><strong>Bottom</strong></td><td>2-Pin Push-Lock DC Terminal (Weidmuller-style)</td><td><code>5–24 V DC</code>, accepts <code>16–18 AWG</code> ferruled wire (strip 8–9 mm)</td><td>Primary 12 V FRC robot battery power from dedicated 5 A–10 A PDH/PDP breaker channel.</td></tr>
-      <tr><td><strong>Right</strong></td><td>Gigabit RJ45 + IEEE PoE</td><td>1000BASE-T + IEEE 802.3af (15.4 W) / 802.3at (30 W) PD</td><td>Single-cable competition Ethernet + PoE power from robot PoE switch or active injector.</td></tr>
-      <tr><td><strong>Top</strong></td><td>Recessed USB-C + M2.5 flanking threads</td><td>USB High-Speed Device (USB-NCM Ethernet + USB Boot ROM) + 5 V bench input</td><td>Pit laptop tether, USB Bootloader flashing, and bench-only testing (≥ 5.0 V source).</td></tr>
-      <tr><td><strong>Left</strong></td><td>Recessed Physical BOOT Switch + USB-A Host</td><td>Tactile momentary microswitch; USB-A 5 V host (up to 900 mA peripheral load)</td><td>Hardware Boot ROM recovery + hot-plug USB UVC / stereo intake cameras.</td></tr>
-      <tr><td><strong>Bottom</strong></td><td>Auxiliary USB-C</td><td>Accessory / service USB-C with flanking retention holes</td><td>Secondary service access when top clearance is constrained by superstructure.</td></tr>
+      <tr><td><strong>Bottom</strong></td><td>2-Pin DC Power Terminal</td><td><strong><code>2.5 V – 36 V</code> Buck-Boost DC input (<code>42 V</code> absolute max)</strong>; reverse-polarity, back-feed, over-current &amp; ESD protected</td><td>Direct robot DC power feed diode-OR'd with Passive PoE and USB-C for seamless automatic failover.</td></tr>
+      <tr><td><strong>Right</strong></td><td>RJ45 Ethernet + Passive PoE</td><td><strong><code>100 Mbps</code> Ethernet</strong> + <strong>Passive PoE ONLY</strong> (ESD protected)</td><td>Single-cable competition Ethernet + Passive PoE power from a Passive PoE switch or injector.</td></tr>
+      <tr><td><strong>Top</strong></td><td>Locking USB-C (#1)</td><td>Recessed Locking USB-C (direct desktop access, USB-NCM tether, USB Boot ROM, USB-C power, ESD protected)</td><td>Driverless pit laptop access, USB Boot flashing, multi-camera USB tethering, and bench/failover power.</td></tr>
+      <tr><td><strong>Left</strong></td><td>Recessed Physical BOOT Switch + USB-A</td><td>Tactile momentary recovery switch + <code>1×</code> USB-A host port (ESD protected)</td><td>Hardware USB Boot ROM recovery + hot-plug external USB cameras and peripherals.</td></tr>
+      <tr><td><strong>Bottom</strong></td><td>Locking USB-C (#2)</td><td>Second recessed Locking USB-C port with flanking locking screw holes (ESD protected)</td><td>Alternate locking USB-C access or multi-camera USB tethering when top clearance is constrained.</td></tr>
     </tbody>
   </table>
 </div>`,
       },
       {
         id: "wiring-best-practices",
-        heading: "FRC Competition Wiring, Ferrules, Breakers & Voltage-Drop Verification",
+        heading: "Simultaneous 3-Source Diode-OR Power & Atlas Supply Check",
         html: `
+<div class="pd-callout ok">
+  <div class="pd-callout-title">3-Source Automatic Failover (2.5–36 V DC + Passive PoE + USB-C)</div>
+  <strong>Prometheus Raze actively supports simultaneous 3-source power input (<code>2.5 V – 36 V</code> Buck-Boost DC-in [<code>42 V</code> absolute max] + Passive PoE + USB-C) with diode OR-ing for automatic seamless failover if any source drops.</strong> All inputs include reverse-polarity, back-feed, over-current, and ESD protection (all ports) plus dedicated on-board power monitoring. Connecting multiple power sources at the same time is a first-class hardware feature — not a fault!
+</div>
 <ol class="pd-steps">
-  <li><strong>Select One Clean Robot Power Path (802.3af/at PoE vs. Bottom DC Terminal):</strong>
+  <li><strong>Choose Any Single or Redundant Power Combination:</strong>
     <ul>
-      <li><strong>Option A — Single-Cable IEEE 802.3af/at PoE (Cleanest Multi-Cam Build):</strong> Run one shielded Cat5e/Cat6 stranded patch cable (with snagless boot) from an active IEEE 802.3af/at PoE switch or FRC-rated PoE injector into Raze's right-side RJ45 jack. Budget <strong>13 W per Raze</strong> when sizing your PoE switch (e.g., ≥ 30 W total for two cameras, ≥ 55 W for four cameras).</li>
-      <li><strong>Option B — Direct 12 V Robot Power + Ethernet (Zero PoE Switch Needed):</strong> Run <strong>16–18 AWG stranded copper wire</strong> (red/black twisted pair) from a dedicated <strong>5 A or 10 A</strong> mini-breaker channel on the REV PDH or CTRE PDP directly into Raze's bottom <strong>5–24 V DC</strong> push-lock terminal block. Never power Raze from a VRM 5 V / 500 mA output — it cannot supply peak camera + LED current and will brown out immediately.</li>
-      <li><strong>Option C — Pit Bench USB-C Only:</strong> Plug a short, thick data-rated USB-C cable (≤ 1 m, 3 A rated) from a laptop or powered USB hub into the top USB-C port. Raze boots and enumerates a driverless USB-NCM link automatically.</li>
+      <li><strong>Passive PoE (Right RJ45):</strong> Run a single Ethernet cable from a <strong>Passive PoE</strong> switch or Passive PoE injector into the right-side RJ45 jack for both <code>100 Mbps</code> Ethernet and power. Raze uses <strong>Passive PoE only</strong> (it does not use active negotiated PoE).</li>
+      <li><strong>Direct DC Input (Bottom Terminal):</strong> Wire robot DC power (<strong><code>2.5 V – 36 V</code></strong> operating, <code>42 V</code> absolute max) directly into the bottom 2-pin DC terminal block. Reverse-polarity protection guards against accidental lead swaps.</li>
+      <li><strong>Locking USB-C (Top or Bottom):</strong> Plug a verified data-rated USB-C cable into either Locking USB-C port for bench bring-up, direct desktop access over USB-C, multi-camera tethering, or simultaneous pit diagnostics while DC-in and/or Passive PoE remain connected.</li>
+      <li><strong>Redundant Failover on the Robot:</strong> Feeding both Passive PoE and <code>2.5–36 V</code> DC-in simultaneously gives instant diode-OR failover if an Ethernet cable or DC lead disconnects during a match.</li>
     </ul>
   </li>
-  <li><strong>Terminate DC Leads Properly With Bootlace Ferrules:</strong> Strip <strong>8–9 mm</strong> of insulation on <strong>16–18 AWG</strong> stranded wire and crimp insulated bootlace ferrules using a square/hex ferrule crimper. Never solder-tin stranded wire ends for spring/push-lock terminals — solder cold-flows under spring tension and loosens during competition impacts. Verify polarity (<code>+</code> red / <code>-</code> black) with a multimeter before inserting and perform a firm 2 lb tug test on both leads.</li>
-  <li><strong>Avoid Dual-Supply Ground Loops:</strong> Power each Raze cleanly from <em>either</em> the bottom 5–24 V DC terminal block <em>or</em> IEEE 802.3af/at PoE during matches. Do not splice loose chassis grounds across separate voltage regulators, and avoid back-feeding unisolated passive PoE injectors simultaneously with direct 12 V DC terminals. (Connecting a laptop's top USB-C cable temporarily in the pit while Raze is powered on 12 V DC is safe for diagnostics, provided the laptop is on battery or shares a clean ground.)</li>
-  <li><strong>Add Positive Mechanical Strain Relief:</strong> Zip-tie the Ethernet and DC power cables to rigid robot framing within <strong>5 cm</strong> of the Raze chassis (or bolt a cable retainer into the M2.5 strain-relief threads flanking the top USB-C port). Unrestrained cables fatigue RJ45 latches and shear USB-C receptacles during defense.</li>
-  <li><strong>Run a Loaded Voltage-Drop Check:</strong> Open <em>Board → Overview / Vitals</em> in Atlas while running <code>apriltag-live</code> at 100 FPS with the LED ring active. Confirm the on-board power monitor reads:
-    <ul>
-      <li><strong>Robot 12 V DC Battery:</strong> <code>≥ 11.5 V</code> idle, and stays cleanly above <code>7.5 V</code> during peak swerve acceleration (compare PDH battery voltage against Raze bus voltage — a drop exceeding <code>0.4 V</code> at 0.8 A indicates a bad crimp or corroded breaker blade).</li>
-      <li><strong>Bench USB-C Power:</strong> <strong><code>≥ 5.00 V</code></strong> continuously under full vision load. If bench USB voltage dips below <code>4.85 V</code>, swap cables or move to a powered hub / 12 V bench supply.</li>
-    </ul>
-  </li>
-</ol>
-<div class="pd-callout warn">
-  <div class="pd-callout-title">Never Share a 40 A Drive Motor Breaker or VRM 500 mA Rail</div>
-  Always give Raze its own <strong>5 A or 10 A</strong> PDH/PDP breaker slot (or an isolated IEEE 802.3af/at PoE switch powered from a dedicated 10 A–20 A breaker). High-inductance drive transients and undersized 5 V rails are the #1 cause of unexplained mid-match camera reboots.
-</div>`,
+  <li><strong>Secure Cable Strain Relief:</strong> Use the locking screw holes on the USB-C connectors and secure Ethernet and DC leads cleanly to the robot frame so vibration and impacts do not stress connectors.</li>
+  <li><strong>Verify Live Rail Voltage in Atlas UI:</strong> Open <strong>Atlas Desktop</strong>, select your Raze under <strong>Boards &amp; Sensors</strong>, and open the <strong>Overview</strong> (or <strong>System → Hardware</strong>) tab while running your active vision pipeline. Confirm the on-board power monitor stays cleanly <strong><code>≥ 5.0 V</code></strong> under full camera and LED load.</li>
+</ol>`,
       },
       {
         id: "wiring-fault-tree",
-        heading: "Pit Power & Wiring Fault-Isolation Tree",
+        heading: "Pit Power & Wiring Fault-Isolation Table",
         html: `
 <div class="pd-table-wrap">
   <table class="pd-table">
-    <thead><tr><th>Symptom</th><th>Diagnostic Check</th><th>Root Cause</th><th>Immediate Pit Fix</th></tr></thead>
+    <thead><tr><th>Symptom</th><th>Check in Atlas UI / Hardware</th><th>Likely Cause</th><th>Immediate Pit Fix</th></tr></thead>
     <tbody>
-      <tr><td><strong>LED ring stays completely dark on power-up</strong></td><td>Measure bottom DC terminal with multimeter; check PoE switch port LED</td><td>Reversed polarity, tripped 5 A/10 A breaker, unseated ferrule, or board sitting in raw USB Boot ROM</td><td>Confirm 12 V at terminal block, reseat ferruled leads, or run <code>atlas ls</code> if USB-C is attached (raw Boot ROM keeps LEDs dark).</td></tr>
-      <tr><td><strong>Board resets during heavy swerve acceleration</strong></td><td>Open Atlas <em>Logs → Vitals</em> and inspect min bus voltage spike; inspect <code>atlas last-boot</code> reset cause</td><td>Battery/rail sag below 5.0 V, loose ferrule crimp, or thin 22+ AWG long wire run</td><td>Move Raze to a dedicated 5 A/10 A PDH channel with 16–18 AWG ferruled wire (or active 802.3af/at PoE injector).</td></tr>
-      <tr><td><strong>USB-C powers on but Atlas never sees board</strong></td><td>Run <code>atlas doctor usb</code> and swap cable</td><td>Charge-only USB-C cable (no D+/D− lines), unpowered hub, or missing Linux udev rule</td><td>Switch to a verified data-rated USB-C cable plugged directly into the laptop; apply udev hint if on Linux.</td></tr>
-      <tr><td><strong>PoE switch port cycles power on/off every few seconds</strong></td><td>Check switch total wattage budget &amp; cable continuity</td><td>Oversubscribed PoE switch budget (too many cameras/radio on one 15 W injector) or damaged RJ45 pair</td><td>Use an 802.3at (30 W+) PoE switch/injector with ≥ 13 W headroom per Raze and replace the patch cable.</td></tr>
-      <tr><td><strong>LED ring breathes red (<code>link_lost</code>) on robot</strong></td><td>Check RJ45 link/activity LEDs on robot switch; ping <code>10.TE.AM.x</code></td><td>Broken RJ45 clip, swapped crossover/bad crimp, or wrong subnet mask</td><td>Replace patch cable, add 5 cm strain relief, and verify static IP matches <code>10.TE.AM.x / 255.255.255.0</code>.</td></tr>
+      <tr><td><strong>LED ring stays completely dark on power-up</strong></td><td>Check power source status; if USB-C is attached, check <em>All Devices → Bootloaders</em> (or run <code>atlas ls</code>)</td><td>Reversed DC polarity (protected), unpowered Passive PoE injector, active-only PoE switch port, or board sitting in raw USB Boot ROM</td><td>Verify DC polarity (<code>2.5–36 V</code>) or Passive PoE injector power; remember raw Boot ROM keeps LEDs dark until Atlas starts flashing.</td></tr>
+      <tr><td><strong>Board resets under heavy robot load</strong></td><td>Open Board → <em>Overview</em> &amp; <em>System → Hardware</em> voltage chart; check <em>OS &amp; Slots</em> last-boot reason (CLI: <code>atlas last-boot</code>)</td><td>Supply rail dipping below <code>5.0 V</code> or loose terminal/cable connection</td><td>Inspect DC terminal seating, Passive PoE feed, or USB-C cable; confirm supply holds <code>≥ 5.0 V</code> under load.</td></tr>
+      <tr><td><strong>USB-C powers on but Atlas never sees board</strong></td><td>Check <em>All Devices</em>; swap to another USB port/cable (CLI: <code>atlas doctor usb</code>)</td><td>Charge-only USB-C cable (no data lines), unpowered hub, or missing Linux udev rule</td><td>Switch to a verified data-rated USB-C cable plugged directly into the laptop; apply udev hint if on Linux.</td></tr>
+      <tr><td><strong>Passive PoE does not power Raze</strong></td><td>Verify switch/injector type and Ethernet cable continuity</td><td>Switch port only supports active negotiated PoE (no Passive PoE output)</td><td>Use a Passive PoE injector/switch — or power Raze via the bottom <code>2.5–36 V</code> DC terminal alongside standard Ethernet.</td></tr>
+      <tr><td><strong>LED ring breathes red (<code>link_lost</code>) on robot</strong></td><td>Check RJ45 link/activity LEDs on robot switch and open <em>Orion &amp; NT4</em> over USB-C</td><td>Broken RJ45 latch, damaged Ethernet cable, or mismatched subnet mask</td><td>Replace patch cable, secure strain relief, and verify static IP matches <code>10.TE.AM.x / 255.255.255.0</code>.</td></tr>
     </tbody>
   </table>
 </div>`,
@@ -261,103 +268,65 @@ export const HARDWARE_PAGES: DocPage[] = [
     section: "hardware",
     subgroup: "Raze",
     title: "Mechanical Mounting & Field of View",
-    lead: "Critical rear mounting hole identification (inner robot mount holes vs. outer case assembly screws), exact M3 thread engagement limits, cantilever stiffness math, thermal clearance, and AprilTag FOV planning.",
+    lead: "Exact CAD rear mounting hole dimensions (4 innermost #10-32 robot mounting holes on a 38.5 × 23.5 mm pattern vs. 4 outermost 48.0 × 33.0 mm countersunk case assembly screws), active PWM fan airflow clearance, and AprilTag FOV planning.",
     keywords: [
       "mounting",
+      "#10-32",
+      "10-32",
+      "38.5",
+      "23.5",
+      "48.0",
+      "33.0",
       "bolts",
       "inner holes",
       "outer screws",
       "case screws",
-      "m3",
-      "thread depth",
-      "stiffness",
-      "cantilever",
-      "vibration",
       "fov",
       "field of view",
+      "active cooling",
+      "pwm fan",
       "thermal",
       "rigidity",
     ],
     sections: [
       {
         id: "rear-bolt-pattern",
-        heading: "CRITICAL: Inner 4× M3 Blind Holes vs. Outer 4× Case Assembly Screws",
+        heading: "CRITICAL: 4 Innermost #10-32 Mounting Holes (38.5 × 23.5 mm) vs. 4 Outermost Case Screws",
         html: `
 <div class="pd-callout warn">
-  <div class="pd-callout-title">DO NOT REMOVE the 4 Outermost Corner Screws!</div>
-  The <strong>4 outermost countersunk corner screws</strong> clamp Raze's two-piece CNC aluminum thermal enclosure, internal thermal interface pads, and optical sensor alignment together. <strong>Never unscrew or replace them to mount Raze!</strong> Removing outer perimeter screws voids thermal contact pressure and shifts lens-to-chassis alignment. Always bolt your robot bracket exclusively into the <strong>4 innermost M3 blind threaded mounting holes</strong> (highlighted in green below).
+  <div class="pd-callout-title">DO NOT REMOVE the 4 Outermost Countersunk Case Assembly Screws (48.0 × 33.0 mm)!</div>
+  The <strong>4 outermost countersunk perimeter screws</strong> (<code>48.0 × 33.0 mm</code> pattern) hold Raze's anodized CNC aluminum enclosure (<code>60.0 × 45.0 × 30.7 mm</code>), internal thermal assembly, and optical alignment together. <strong>Never unscrew or replace them to mount Raze!</strong> Always mount your robot bracket exclusively into the <strong>4 innermost <code>#10-32</code> robot mounting holes</strong> on the <strong><code>38.5 × 23.5 mm</code> rectangular pattern</strong> (highlighted in green below).
 </div>
-<p>Every Raze rear shell features two distinct fastener rings: an <strong>inner 4-hole M3 blind-tapped robot mounting pattern</strong> machined specifically for rigid chassis brackets, and an <strong>outer 4-screw countersunk case assembly perimeter</strong> sealed at the factory. Confirm your CAD hole pattern matches the inner pattern before CNC-routing or waterjetting brackets.</p>`,
+<p>Every Raze rear shell has two distinct 4-hole rectangular patterns:</p>
+<ul>
+  <li><strong>Robot Mounting Pattern (USE THESE — Green):</strong> <strong>4 innermost <code>#10-32</code></strong> blind threaded holes on a <strong><code>38.5 × 23.5 mm</code></strong> rectangular pattern (<code>Ø 3.90 mm</code> minor bore in CAD).</li>
+  <li><strong>Case Assembly Screws (DO NOT REMOVE — Red):</strong> <strong>4 outermost countersunk screws</strong> on a <strong><code>48.0 × 33.0 mm</code></strong> pattern that seal the CNC aluminum enclosure.</li>
+</ul>`,
         media: [
           {
             file: "raze-mounting.webp",
-            alt: "Straight-on rear view of Raze clearly distinguishing the 4 innermost robot mounting holes from the 4 outermost case assembly screws",
-            caption: "Straight-on rear face — use ONLY the 4 INNERMOST M3 threaded blind holes (green) for robot mounting. Leave the 4 OUTERMOST case assembly screws (red) untouched.",
-            badge: "Rear Mounting Face",
+            alt: "Straight-on rear view of Raze clearly distinguishing the 4 innermost #10-32 robot mounting holes (38.5 x 23.5 mm) from the 4 outermost 48.0 x 33.0 mm countersunk case assembly screws",
+            caption: "Straight-on rear face — mount using ONLY the 4 innermost #10-32 robot mounting holes (38.5 × 23.5 mm, green). DO NOT remove the 4 outermost 48.0 × 33.0 mm countersunk case assembly screws (red).",
+            badge: "Rear Mounting Face (38.5 × 23.5 mm)",
             callouts: [
-              { x: 28, y: 28, lx: 50, ly: 28, label: "INNER: Robot Mount Holes (Use These)", tone: "ok" },
-              { x: 72, y: 70, lx: 50, ly: 74, label: "4× Inner Threaded Mount Pattern", tone: "ok" },
-              { x: 23, y: 19, lx: 22, ly: 8, label: "OUTER: Case Screw — DO NOT REMOVE", tone: "warn" },
-              { x: 77, y: 19, lx: 78, ly: 8, label: "Case Screw — DO NOT REMOVE", tone: "warn" },
-              { x: 77, y: 79, lx: 78, ly: 92, label: "Case Screw — DO NOT REMOVE", tone: "warn" },
+              { x: 28, y: 28, lx: 50, ly: 28, label: "INNER: 4× #10-32 Mount Holes", tone: "ok" },
+              { x: 72, y: 70, lx: 50, ly: 70, label: "38.5 × 23.5 mm Robot Pattern", tone: "ok" },
+              { x: 77, y: 19, lx: 76, ly: 10, label: "OUTER (48×33 mm): DO NOT REMOVE", tone: "warn" },
+              { x: 23, y: 79, lx: 24, ly: 90, label: "OUTER: Case Screw — DO NOT REMOVE", tone: "warn" },
+              { x: 77, y: 79, lx: 82, ly: 50, label: "Case Screw — DO NOT REMOVE", tone: "warn" },
             ],
           },
         ],
       },
       {
-        id: "thread-engagement-limits",
-        heading: "Exact M3 Thread Engagement Depth & Bolt Length Formula",
-        html: `
-<p>The 4 inner robot mounting holes are <strong>M3×0.5 blind holes</strong> tapped directly into the anodized 6061 aluminum rear shell. Respecting both the minimum and maximum thread engagement limits prevents stripped threads and internal PCB damage:</p>
-<div class="pd-table-wrap">
-  <table class="pd-table">
-    <thead><tr><th>Parameter</th><th>Specification</th><th>Why It Matters</th></tr></thead>
-    <tbody>
-      <tr><td><strong>Fastener Thread</strong></td><td><strong>M3 × 0.5 mm</strong> (4× socket-head or button-head alloy/stainless steel)</td><td>All 4 inner holes must be populated; never mount on 2 diagonal screws.</td></tr>
-      <tr><td><strong>Minimum Thread Engagement</strong></td><td><code>≥ 3.0 mm</code> (6 full turns) inside rear shell</td><td>Prevents pull-out or thread stripping in aluminum under 5 g defensive hits.</td></tr>
-      <tr><td><strong>Maximum Thread Engagement</strong></td><td><strong><code>≤ 5.0 mm</code> hard limit</strong> inside rear shell</td><td>Bottoming a longer screw into the blind hole jacks the bracket away, strips aluminum threads, or stresses internal board clearances.</td></tr>
-      <tr><td><strong>Recommended Bolt Length Formula</strong></td><td><code>L_bolt = t_bracket + t_washer + 4.0 mm</code> (round down to nearest standard M3 length)</td><td>Example: 1/8&quot; (<code>3.18 mm</code>) aluminum plate + <code>0.5 mm</code> washer + <code>4.0 mm</code> = <strong><code>M3 × 8 mm</code></strong> (gives <code>4.3 mm</code> engagement — ideal!). For 1/16&quot; plate + washer, use <strong><code>M3 × 6 mm</code></strong>.</td></tr>
-      <tr><td><strong>Threadlocker &amp; Torque</strong></td><td>Blue removable threadlocker (<strong>Loctite 243</strong>), tighten to <code>0.7 – 0.9 N·m</code></td><td>Resists swerve drivetrain vibration without galling aluminum threads.</td></tr>
-    </tbody>
-  </table>
-</div>`,
-      },
-      {
-        id: "bracket-stiffness-math",
-        heading: "Bracket Stiffness & Cantilever Vibration Physics",
-        html: `
-<p>AprilTag 6-DOF localization acts as a rigid optical lever arm. Any angular deflection <code>Δθ</code> of the camera bracket relative to the robot chassis magnifies linearly with target distance <code>d</code> according to <code>Δx = d · tan(Δθ) ≈ d · Δθ_rad</code>:</p>
-<div class="pd-table-wrap">
-  <table class="pd-table">
-    <thead><tr><th>Bracket Angular Deflection (<code>Δθ</code>)</th><th>Pose Error at <code>3.0 m</code></th><th>Pose Error at <code>5.0 m</code></th><th>Pose Error at <code>6.0 m</code></th><th>Competition Impact</th></tr></thead>
-    <tbody>
-      <tr><td><strong><code>0.05°</code></strong> (<code>0.00087 rad</code>)</td><td><code>0.26 cm</code></td><td><code>0.44 cm</code></td><td><code>0.52 cm</code></td><td><strong>Ideal</strong> — invisible below camera noise floor; tight auto-align.</td></tr>
-      <tr><td><strong><code>0.25°</code></strong> (<code>0.00436 rad</code>)</td><td><code>1.31 cm</code></td><td><strong><code>2.18 cm</code></strong></td><td><code>2.62 cm</code></td><td><strong>Threshold</strong> — already injects 2–3 cm pose shift at 5 m; noticeable on precision reef/scoring pegs.</td></tr>
-      <tr><td><strong><code>0.35°</code></strong> (<code>0.00611 rad</code>)</td><td><code>1.83 cm</code></td><td><strong><code>3.05 cm</code></strong></td><td><code>3.67 cm</code></td><td><strong>Degraded</strong> — exceeds typical scoring tolerance; causes Kalman filter innovation spikes.</td></tr>
-      <tr><td><strong><code>1.00°</code></strong> (<code>0.01745 rad</code>)</td><td><code>5.24 cm</code></td><td><strong><code>8.73 cm</code></strong></td><td><code>10.47 cm</code></td><td><strong>Fail</strong> — 7.0 cm error at 4.0 m; auto-scoring misses targets after every bumper bump.</td></tr>
-    </tbody>
-  </table>
-</div>
-<p>Even worse than static sag is <strong>dynamic cantilever resonance</strong>: when a thin bracket vibrates at 25–60 Hz while crossing the cable protector or spinning, the chassis gyro reads one angular rate while the flexing camera sees another, poisoning pose fusion. Build brackets that keep angular deflection strictly <strong>&lt; 0.1°</strong>:</p>
-<div class="pd-grid">
-  <div class="pd-card">
-    <h4>PASS · Gusseted 1/8&quot; 6061-T6 or Box Tubing <span class="pd-tag">Recommended</span></h4>
-    <p>Bolt Raze directly to 1×1&quot; or 2×1&quot; aluminum box tubing, or to a triangulated 1/8&quot; (3.18 mm) 6061-T6 aluminum plate with side gussets/standoffs. Achieves &lt; 0.05° deflection under 5 g impacts and holds extrinsic calibration all season.</p>
-  </div>
-  <div class="pd-card">
-    <h4>FAIL · Thin 3D-Printed Cantilever Arms <span class="pd-tag">Avoid</span></h4>
-    <p>PLA creeps permanently above 45 °C (hot venue pits + warm aluminum chassis), and thin PETG/polycarbonate tabs bend 0.5°–2.0° on the first defensive collision. If using 3D-printed spacers, trap them in pure compression between rigid aluminum plates.</p>
-  </div>
-</div>`,
-      },
-      {
         id: "mounting-checklist",
-        heading: "Thermal Clearance, Lens Focus Lock & Extrinsic Measurement",
+        heading: "Mounting, Active Cooling Airflow & Extrinsic Calibration Checklist",
         html: `
 <ul>
-  <li><strong>Keep Louvers Clear (≥ 10 mm):</strong> Maintain at least <strong>10 mm</strong> of open airflow clearance beside the left, right, and bottom louvers. Never wrap Raze in foam tape, enclose it inside a sealed polycarbonate box, or block exhaust vents against a bellypan.</li>
-  <li><strong>Lock M12 Focus Before Calibrating:</strong> Open Atlas <em>Cameras</em>, aim at an AprilTag <code>2.5 m</code> away, rotate the M12 lens until edge sharpness peaks, then tighten the M12 knurled lock ring snugly and add a tiny drop of witness nail polish / removable thread paint so vibration never shifts focus (a shifted focus invalidates your intrinsic calibration!).</li>
-  <li><strong>Measure FLU Extrinsics Right After Bolting:</strong> Measure from robot center on the carpet (<code>z = 0</code>) to the center of the lens glass in meters (<code>tx, ty, tz</code>) and record your bracket pitch angle (upward tilt = <strong>negative pitch</strong> in WPILib FLU), then verify and sub-degree refine it with <a href="#atlas-mounting-solve" data-nav-page="atlas-mounting-solve">Atlas 1-Click Mount Solve</a>.</li>
+  <li><strong>Use All 4 Innermost <code>#10-32</code> Holes (<code>38.5 × 23.5 mm</code>):</strong> Bolt Raze solidly to a rigid robot bracket using all 4 innermost <code>#10-32</code> mounting holes, and never loosen or remove the 4 outermost <code>48.0 × 33.0 mm</code> countersunk case assembly screws.</li>
+  <li><strong>Keep Active PWM Fan &amp; Side Ventilation Unobstructed:</strong> Raze's <code>60.0 × 45.0 × 30.7 mm</code> CNC aluminum housing uses active cooling with a PWM blower fan and side/bottom ventilation. Leave clear airflow around all louvers — avoid covering vents with tape, foam, wire bundles, or a sealed enclosure.</li>
+  <li><strong>Lock Lens Focus Before Calibrating:</strong> Open Board → <em>Cameras</em> in Atlas, aim at an AprilTag at typical field distance, dial sharp focus, and lock the lens so robot vibration cannot shift focus (a focus shift invalidates intrinsic calibration).</li>
+  <li><strong>Measure &amp; Refine FLU Extrinsics in Atlas UI:</strong> Measure from robot center on the carpet (<code>z = 0</code>) to the lens center in meters (<code>tx, ty, tz</code>) and record your bracket pitch angle (upward tilt = <strong>negative pitch</strong> in WPILib FLU). Enter those values under Board → <em>Calibration</em> and refine them with <a href="#atlas-mounting-solve" data-nav-page="atlas-mounting-solve">Atlas 1-Click Mount Solve</a>.</li>
 </ul>`,
       },
       {
@@ -383,7 +352,7 @@ export const HARDWARE_PAGES: DocPage[] = [
     section: "hardware",
     subgroup: "Raze",
     title: "LED Ring Status Codes",
-    lead: "Live animated reference for all 15 Lemnos indicator/1 status animations on Raze's 16-LED ring, plus the 5-layer priority stack, CLI dark-mode control, and brightness ceiling.",
+    lead: "Live animated reference for all 15 Lemnos indicator/1 status animations on Raze's 16-LED ring, plus the 5-layer priority stack, Atlas UI controls, and CLI dark-mode override.",
     keywords: [
       "led",
       "ring",
@@ -409,49 +378,39 @@ export const HARDWARE_PAGES: DocPage[] = [
         id: "pit-led-reference-table",
         heading: "Pit Crew Quick-Reference Action Table",
         html: `
-<p>Print or bookmark this fault-to-action table for pit crew members checking the robot on the cart before queuing:</p>
+<p>Bookmark this fault-to-action table for pit crew members checking the robot before queuing:</p>
 <div class="pd-table-wrap">
   <table class="pd-table">
     <thead><tr><th>Visual Ring Pattern</th><th><code>indicator/1</code> State</th><th>What the Board Is Doing</th><th>Pit Action</th></tr></thead>
     <tbody>
-      <tr><td><strong>Completely Dark (after holding BOOT)</strong></td><td>Raw Silicon Boot ROM</td><td>Waiting on USB-C for Atlas to stream the signed RAM flasher</td><td>Run <code>atlas ls</code> or click <strong>Flash</strong> under <em>Bootloaders</em> in Atlas.</td></tr>
-      <tr><td><strong>Warm-White Slow Breath</strong></td><td><code>waiting</code> / <code>idle</code></td><td>RAM flasher ready for image, or HeliOS booted &amp; waiting for session</td><td>Normal on startup; confirm board shows online in Atlas.</td></tr>
+      <tr><td><strong>Completely Dark (after holding BOOT)</strong></td><td>Raw Silicon Boot ROM</td><td>Waiting on USB-C for Atlas to stream the signed RAM flasher</td><td>Select the board under <em>Bootloaders</em> in Atlas and click <strong>Flash</strong> (or run <code>atlas ls</code>).</td></tr>
+      <tr><td><strong>Warm-White Slow Breath</strong></td><td><code>waiting</code> / <code>idle</code></td><td>RAM flasher ready for image, or HeliOS booted &amp; waiting for session</td><td>Normal on startup; confirm board shows online under <em>Boards &amp; Sensors</em>.</td></tr>
       <tr><td><strong>Blue Blink / Green Filling Ring</strong></td><td><code>receiving</code> → <code>writing</code></td><td>Streaming &amp; writing signed HeliOS image to internal eMMC</td><td><strong>Do not unplug power or USB-C</strong> until verification completes.</td></tr>
-      <tr><td><strong>Yellow Rotating Chase → Solid Green (5 s)</strong></td><td><code>verifying</code> → <code>done</code></td><td>Read-back SHA-256 verification passed; auto-rebooting into HeliOS</td><td>Wait 10–15 s for board to move to <em>Boards &amp; Sensors</em>.</td></tr>
-      <tr><td><strong>Red Breathing Pulse</strong></td><td><code>link_lost</code></td><td>HeliOS running normally, but Ethernet / Orion link dropped</td><td>Check RJ45 latch, PoE switch link LED, and <code>10.TE.AM.x</code> static IP.</td></tr>
-      <tr><td><strong>Solid Orange</strong></td><td><code>image_refused</code></td><td>Target board family mismatch or invalid cryptographic image signature</td><td>Verify official Raze image via <code>atlas image &lt;file&gt;</code>; re-download if corrupt.</td></tr>
-      <tr><td><strong>Red / Violet Cross-Fade</strong></td><td><code>verify_mismatch</code></td><td>Read-back SHA-256 did not match written image</td><td>Bypass USB hub, use a short data USB-C cable, and re-flash with <code>--fresh</code>.</td></tr>
-      <tr><td><strong>Red Stuck Bar</strong></td><td><code>write_failed</code></td><td>eMMC write interrupted or voltage brownout mid-flash</td><td>Verify ≥ 5.0 V USB rail (or 12 V DC), inspect Atlas Logs, and re-flash cleanly.</td></tr>
-      <tr><td><strong>Fast 250 ms White Blink</strong></td><td><code>locate</code></td><td>Operator clicked <em>Locate</em> in Atlas to identify this physical board</td><td>Click <em>Locate</em> again to dismiss once identified.</td></tr>
+      <tr><td><strong>Yellow Rotating Chase → Solid Green (5 s)</strong></td><td><code>verifying</code> → <code>done</code></td><td>Read-back SHA-256 verification passed; auto-rebooting into HeliOS</td><td>Wait 10–15 s for board to move from <em>Bootloaders</em> to <em>Boards &amp; Sensors</em>.</td></tr>
+      <tr><td><strong>Red Breathing Pulse</strong></td><td><code>link_lost</code></td><td>HeliOS running normally, but Ethernet / Orion link dropped</td><td>Check RJ45 latch, switch / Passive PoE injector link LED, and <code>10.TE.AM.x</code> static IP.</td></tr>
+      <tr><td><strong>Solid Orange</strong></td><td><code>image_refused</code></td><td>Target board family mismatch or invalid cryptographic image signature</td><td>Verify official Raze image in Atlas (or via <code>atlas image &lt;file&gt;</code>); re-download if corrupt.</td></tr>
+      <tr><td><strong>Red / Violet Cross-Fade</strong></td><td><code>verify_mismatch</code></td><td>Read-back SHA-256 did not match written image</td><td>Bypass USB hubs, use a short data USB-C cable, and re-flash cleanly in Atlas.</td></tr>
+      <tr><td><strong>Red Stuck Bar</strong></td><td><code>write_failed</code></td><td>eMMC write interrupted or voltage brownout mid-flash</td><td>Verify supply holds ≥ 5.0 V (via USB-C, Passive PoE, or DC-in), inspect Atlas <em>Logs</em>, and re-flash cleanly.</td></tr>
+      <tr><td><strong>Fast 250 ms White Blink</strong></td><td><code>locate</code></td><td>Operator clicked <strong>Locate</strong> in Atlas to identify this physical board</td><td>Click <strong>Locate</strong> again to dismiss once identified.</td></tr>
     </tbody>
   </table>
 </div>`,
       },
       {
         id: "ring-arbitration",
-        heading: "5-Layer Priority Stack, Brightness Ceiling & CLI Control",
+        heading: "5-Layer Priority Stack, Atlas UI Controls & CLI Equivalent",
         html: `
 <p><code>lemnosd</code> arbitrates the 16-LED ring using a strict 5-layer priority stack (<code>Layer 0 &lt; Layer 1 &lt; Layer 2 &lt; Layer 3 &lt; Layer 4</code>) so safety and diagnostics always win over cosmetic robot patterns:</p>
 <ul>
-  <li><strong>Layer 0 — <code>idle</code>:</strong> Low-power warm-white ready indication when no higher layer is active.</li>
-  <li><strong>Layer 1 — <code>app / LED Studio / PDLib</code>:</strong> Team-defined status colors (e.g., solid green when locked onto ≥ 2 AprilTags, purple for game-piece acquired, alliance colors).</li>
+  <li><strong>Layer 0 — <code>idle</code>:</strong> Warm-white ready indication when no higher layer is active.</li>
+  <li><strong>Layer 1 — <code>app / LED Studio / PDLib</code>:</strong> Team-defined status colors configured in Atlas <strong>Hardware → LED Ring</strong> or driven from robot code via PDLib.</li>
   <li><strong>Layer 2 — <code>state</code> (Safety Override):</strong> Link loss (<code>link_lost</code>), OTA/flashing progress, and storage/signature faults (<code>write_failed</code>, <code>verify_mismatch</code>, <code>image_refused</code>) automatically supersede robot code animations.</li>
-  <li><strong>Layer 3 — <code>lamp</code>:</strong> Camera illumination override for retroreflective targets or close-range low-light game pieces.</li>
-  <li><strong>Layer 4 — <code>locate</code>:</strong> Highest priority. Clicking <em>Locate</em> in Atlas overrides every active animation or fault with an unmistakable 250 ms white blink so you can identify which Raze is <code>raze-front</code> vs <code>raze-rear</code> instantly.</li>
-  <li><strong>Brightness Ceiling &amp; Power Cap:</strong> Tune the board's peak LED brightness cap under <em>Board → Hardware → LED Ring</em>. On bench USB-C power without 12 V DC, keeping peak lamp brightness ≤ 40% prevents LED white spikes from pulling the 5 V USB rail down.</li>
+  <li><strong>Layer 3 — <code>lamp</code>:</strong> Camera illumination override controlled from Atlas <strong>Hardware → LED Ring</strong> or pipelines.</li>
+  <li><strong>Layer 4 — <code>locate</code>:</strong> Highest priority. Click <strong>Locate</strong> in any board's top header in Atlas to override every active animation with an unmistakable 250 ms white blink so you can identify which Raze is <code>raze-front</code> vs <code>raze-rear</code> instantly.</li>
 </ul>
-<div class="pd-table-wrap">
-  <table class="pd-table">
-    <thead><tr><th>LED Ring Brightness (All 16 RGBW White)</th><th>Added Power Draw</th><th>Added Current @ 12 V DC</th><th>Added Current @ 5 V USB-C</th><th>Recommended Use</th></tr></thead>
-    <tbody>
-      <tr><td><strong><code>20%</code></strong> (default status ceiling)</td><td><code>~0.7 W</code></td><td><code>~60 mA</code></td><td><code>~140 mA</code></td><td>Crisp pit/field status codes with negligible thermal or power impact.</td></tr>
-      <tr><td><strong><code>40%</code></strong> (bench USB-C safe cap)</td><td><code>~1.4 W</code></td><td><code>~120 mA</code></td><td><code>~280 mA</code></td><td>Maximum recommended continuous white ring on USB-C-only bench power.</td></tr>
-      <tr><td><strong><code>75% – 100%</code></strong> (camera lamp mode)</td><td><code>~2.8 – 3.8 W</code></td><td><code>~250 – 320 mA</code></td><td><code>~600 – 760 mA</code></td><td>Use on 12 V DC / PoE robot power for dark-field close-range illumination.</td></tr>
-    </tbody>
-  </table>
-</div>`,
+<p><strong>Atlas UI Controls:</strong> Open your board under <strong>Boards &amp; Sensors</strong> → click the <strong>Hardware</strong> tab to adjust the LED ring brightness ceiling, preview patterns in LED Studio, or trigger <strong>Locate</strong> from the top action bar.</p>`,
         code: {
-          title: "Temporarily hold the LED ring dark during optical calibration or bench tests",
+          title: "CLI Equivalent — temporarily hold the LED ring dark during calibration or bench tests",
           tabs: [
             {
               lang: "bash",
@@ -471,7 +430,7 @@ holding LED ring dark on raze-front.local (press Ctrl-C to restore)`,
     section: "hardware",
     subgroup: "Raze",
     title: "Entering Bootloader (USB Boot Mode)",
-    lead: "Complete hardware + software procedure for placing Raze into USB Boot Mode via the left-side physical BOOT button or buttonless atlas usb-boot, verifying USB enumeration, and recovering boards stuck in bootloader.",
+    lead: "UI-first hardware + software procedure for placing Raze into USB Boot Mode from Atlas UI or via the left-side physical BOOT button, verifying USB enumeration, and recovering boards.",
     keywords: [
       "bootloader",
       "usb-boot",
@@ -487,10 +446,10 @@ holding LED ring dark on raze-front.local (press Ctrl-C to restore)`,
     sections: [
       {
         id: "two-ways-bootloader",
-        heading: "Two Ways to Enter USB Boot Mode",
+        heading: "Two Ways to Enter USB Boot Mode (Atlas UI First)",
         html: `
 <div class="pd-grid">
-  <div class="pd-card"><h4>Method 1 · Buttonless (Board Running) <span class="pd-tag">Fastest</span></h4><p>No enclosure access needed! While Raze is reachable over USB-C or Ethernet, open the board in Atlas and click <em>OS &amp; Slots → Enter USB Boot</em> (or run <code>atlas usb-boot &lt;orion-addr&gt;</code>). Raze sets a one-shot hardware flag and reboots straight into its USB Boot ROM for the next boot only.</p></div>
+  <div class="pd-card"><h4>Method 1 · Atlas UI Buttonless Entry <span class="pd-tag">Fastest</span></h4><p>No enclosure access needed! While Raze is reachable over USB-C or Ethernet, select it under <strong>Boards &amp; Sensors</strong> in Atlas Desktop → open <strong>OS &amp; Slots</strong> → click <strong>Enter USB Boot</strong>. Raze sets a one-shot hardware flag and reboots straight into its USB Boot ROM for the next boot only.</p></div>
   <div class="pd-card"><h4>Method 2 · Left-Side Physical BOOT Button <span class="pd-tag">Always Works</span></h4><p>Works even on blank eMMC, corrupted filesystems, or power-loss recovery! Uses the recessed circular tactile <strong>BOOT</strong> microswitch on the <strong>left side face</strong> (directly above the USB-A port) to latch Raze's immutable silicon Boot ROM at power-on.</p></div>
 </div>`,
         media: [
@@ -501,7 +460,7 @@ holding LED ring dark on raze-front.local (press Ctrl-C to restore)`,
             badge: "BOOT Button Location",
             callouts: [
               { x: 43, y: 43, lx: 74, ly: 20, label: "Hold BOOT Button (2 sec)", tone: "warn" },
-              { x: 51, y: 68, lx: 78, ly: 76, label: "USB-A Host Port" },
+              { x: 51, y: 68, lx: 78, ly: 74, label: "USB-A Host Port" },
             ],
           },
         ],
@@ -512,34 +471,33 @@ holding LED ring dark on raze-front.local (press Ctrl-C to restore)`,
       },
       {
         id: "exact-boot-button-sequence",
-        heading: "Exact Side BOOT Button Recovery Sequence (Timing & LED Transitions)",
+        heading: "Physical BOOT Button Recovery Sequence & Atlas Detection",
         html: `
-<p>Follow this exact power-on order whenever you need hardware USB Boot entry. Skipping Step 1 (leaving PoE or 12 V DC attached) is the #1 reason the Boot ROM fails to latch:</p>
+<p>Follow this exact power-on order whenever you need hardware USB Boot entry. Because Raze supports simultaneous 3-source diode-OR power (<code>2.5–36 V</code> DC-in + Passive PoE + USB-C), leaving any secondary power source plugged in prevents a true cold power-off:</p>
 <ol class="pd-steps">
-  <li><strong>Remove ALL Power Sources (Full Cold Reset):</strong> Unplug the bottom <strong>5–24 V DC</strong> terminal block, the right-side <strong>Ethernet/PoE</strong> cable, and the top <strong>USB-C</strong> cable. Wait <strong>3 full seconds</strong> so internal bulk capacitors fully discharge and the board powers completely down.</li>
-  <li><strong>Depress &amp; Hold the Left-Side BOOT Microswitch:</strong> Insert a <strong>1.5 mm hex key</strong> or SIM ejector pin straight into the recessed circular BOOT hole on the left face (above the USB-A port). Push gently until you feel the crisp tactile microswitch click — keep holding continuously.</li>
-  <li><strong>Apply USB-C Power + Data While Holding BOOT:</strong> With the BOOT switch still depressed, plug a verified <strong>data-rated USB-C cable</strong> straight from a host computer USB port (bypass unpowered hubs) into Raze's <strong>top USB-C port</strong>.</li>
-  <li><strong>Hold for 2 Full Seconds, Then Release:</strong> Keep steady pressure on the BOOT button for <strong>2.0 full seconds</strong> after plugging in USB-C so the silicon Boot ROM finishes sampling the bootstrap pin and enters USB Boot mode, then release the button.</li>
-  <li><strong>Verify LED State &amp; USB Enumeration (Within 2 Seconds):</strong>
+  <li><strong>Remove ALL Power Sources (Full Cold Reset):</strong> Unplug ALL connected power inputs — the bottom <strong>DC terminal</strong>, the right-side <strong>Ethernet / Passive PoE</strong> cable, and both <strong>USB-C</strong> cables. Wait <strong>3 full seconds</strong> so the board powers completely down.</li>
+  <li><strong>Depress &amp; Hold the Left-Side BOOT Button:</strong> Use a small non-conductive pin or slender tool to press the recessed circular BOOT switch on the left face (directly above the USB-A port) until you feel the crisp tactile click — keep holding continuously.</li>
+  <li><strong>Plug In Top USB-C While Holding BOOT:</strong> With the BOOT switch still depressed, plug a verified <strong>data-rated USB-C cable</strong> straight from a host computer USB port (bypass unpowered hubs) into Raze's <strong>top USB-C port</strong>.</li>
+  <li><strong>Hold for 2 Full Seconds, Then Release:</strong> Keep steady pressure on the BOOT button for <strong>2.0 full seconds</strong> after plugging in USB-C so the silicon Boot ROM finishes sampling the bootstrap pin, then release.</li>
+  <li><strong>Confirm in Atlas UI (Within 2 Seconds):</strong>
     <ul>
-      <li><strong>Raw Boot ROM LED state:</strong> The 16-LED ring stays <strong>completely dark</strong> while in raw silicon Boot ROM (this is normal — <code>lemnosd</code> is not running yet).</li>
-      <li><strong>Atlas Desktop:</strong> Within 2 seconds of release, a red-dot entry appears under <strong>BOOTLOADERS</strong> in the left sidebar (and in <em>All Devices → Bootloader devices</em> as <code>Boot ROM, waiting</code>) with a red <strong>Flash</strong> button.</li>
-      <li><strong>RAM Flasher LED transition:</strong> As soon as you start a flash, Atlas uploads the signed RAM flasher over USB and the LED ring transitions from dark → <strong>warm-white slow breath (<code>waiting</code>)</strong> → <strong>blue blink (<code>receiving</code>)</strong> → <strong>green progress ring (<code>writing</code>)</strong>.</li>
+      <li><strong>Raw Boot ROM LED state:</strong> The 16-LED ring stays <strong>completely dark</strong> while in raw silicon Boot ROM (normal — <code>lemnosd</code> is not running yet).</li>
+      <li><strong>Atlas Desktop:</strong> Within 2 seconds, a red-dot entry appears under <strong>Bootloaders</strong> in the left sidebar (and in <strong>All Devices → Bootloader devices</strong> as <code>Boot ROM, waiting</code>) with a <strong>Flash</strong> button.</li>
+      <li><strong>RAM Flasher LED transition:</strong> As soon as you click <strong>Flash</strong> in Atlas, the signed RAM flasher loads and the LED ring transitions from dark → <strong>warm-white slow breath (<code>waiting</code>)</strong> → <strong>blue blink (<code>receiving</code>)</strong> → <strong>green progress ring (<code>writing</code>)</strong>.</li>
     </ul>
   </li>
 </ol>
 <div class="pd-callout info">
-  <div class="pd-callout-title">Cannot Be Permanently Bricked</div>
-  Raze's USB Boot ROM resides in immutable mask-programmed silicon. Even if power is pulled mid-flash or eMMC is completely blank, repeating Steps 1–5 always brings Raze right back into USB Boot mode.
+  <div class="pd-callout-title">Cannot Be Permanently Bricked (+ Automatic Boot-Loop Recovery)</div>
+  Raze's USB Boot ROM resides in immutable mask-programmed silicon. Even if power fails mid-flash or eMMC is blank, repeating Steps 1–5 always brings Raze into USB Boot mode. In addition, if an installed OS slot fails to reach a healthy boot repeatedly, HeliOS automatically returns to USB Boot mode so Atlas can recover the board without pressing any button.
 </div>`,
       },
       {
         id: "verifying-and-recovering-bootloader",
-        heading: "Verifying Detection via CLI (atlas usb-boot, atlas ls & atlas doctor usb)",
-        html: `
-<p>Use <code>atlas usb-boot</code> to transition a running board without touching hardware, <code>atlas ls</code> to confirm USB Boot ROM or storage gadget enumeration, and <code>atlas doctor usb</code> to inspect kernel/sysfs USB port states without needing <code>sudo</code>:</p>`,
+        heading: "CLI Equivalent: atlas usb-boot, atlas ls & atlas doctor usb",
+        html: `<p>Prefer the terminal or scripting recovery in the pit? Use <code>atlas usb-boot</code> to reboot a running board into USB Boot, <code>atlas ls</code> to confirm enumeration, and <code>atlas doctor usb</code> to inspect USB port state without <code>sudo</code>:</p>`,
         code: {
-          title: "Verbatim CLI workflows for USB Boot entry, listing & USB diagnostics",
+          title: "CLI Equivalent — USB Boot entry, listing & USB diagnostics",
           tabs: [
             {
               lang: "bash",
@@ -592,11 +550,11 @@ Port 1-3 (state addressed, hotplug):
   <table class="pd-table">
     <thead><tr><th>If This Happens…</th><th>Root Cause</th><th>Fix Immediately</th></tr></thead>
     <tbody>
-      <tr><td><strong>Nothing appears under <em>Bootloaders</em> after holding BOOT</strong></td><td>Power was still connected via PoE/DC, or cable is charge-only</td><td>Unplug PoE and 12 V DC completely, wait 3 s, swap to a known data USB-C cable plugged straight into the laptop, hold BOOT for 2 s while plugging USB-C, and run <code>atlas doctor usb</code>.</td></tr>
-      <tr><td><strong><code>atlas ls</code> prints nothing, but LED ring lights up warm-white</strong></td><td>BOOT button was released too early or missed the tactile microswitch</td><td>Unplug USB-C, feel carefully for the tactile click inside the left-side hole with a 1.5 mm hex key, and hold for a full 2 seconds after plugging USB-C.</td></tr>
+      <tr><td><strong>Nothing appears under <em>Bootloaders</em> after holding BOOT</strong></td><td>A secondary power source (Passive PoE or DC-in) stayed connected, or cable is charge-only</td><td>Unplug ALL power sources (DC-in, Passive PoE, USB-C), wait 3 s, plug a verified data USB-C cable straight into the laptop while holding BOOT for 2 s, and check <em>Bootloaders</em> (or run <code>atlas doctor usb</code>).</td></tr>
+      <tr><td><strong>LED ring lights up warm-white instead of staying dark</strong></td><td>BOOT button was released too early or missed the tactile switch</td><td>Unplug all power, press gently into the recessed left-side hole until you feel the tactile click, and hold for 2 full seconds after plugging USB-C.</td></tr>
       <tr><td><strong>Linux reports USB permission denied</strong></td><td>Missing non-root udev rule for USB Boot vendor/product IDs</td><td>Install the Atlas udev rule printed by <code>atlas doctor usb</code>, run <code>udevadm control --reload-rules</code>, and replug USB-C.</td></tr>
-      <tr><td><strong><code>atlas doctor usb</code> reports over-current or repeated <code>default → not attached</code></strong></td><td>Weak laptop USB port, unpowered hub, or damaged cable</td><td>Move to a different USB controller port directly on the laptop (or power Raze cleanly from 12 V DC while keeping USB-C data connected after cold reset).</td></tr>
-      <tr><td><strong>Board boots straight into Boot ROM on every power cycle</strong></td><td>eMMC is blank or previous flash was interrupted by power loss</td><td>This is normal recovery behavior — click <strong>Flash</strong> in Atlas or run <code>atlas flash --image &lt;file&gt; --fresh</code>.</td></tr>
+      <tr><td><strong>Repeated USB disconnects during enumeration</strong></td><td>Weak laptop USB port, unpowered hub, or damaged cable</td><td>Plug directly into another host USB port with a short data-rated USB-C cable (or supply DC-in / Passive PoE alongside USB-C after Boot ROM latches).</td></tr>
+      <tr><td><strong>Board boots straight into Boot ROM on every power cycle</strong></td><td>eMMC is blank, previous flash was interrupted, or automatic boot-loop recovery triggered</td><td>Normal recovery behavior — select the board under <em>Bootloaders</em> in Atlas and click <strong>Flash</strong> (CLI: <code>atlas flash --image &lt;file&gt; --fresh</code>).</td></tr>
     </tbody>
   </table>
 </div>`,
@@ -608,7 +566,7 @@ Port 1-3 (state addressed, hotplug):
     section: "hardware",
     subgroup: "Raze",
     title: "First-Time Flashing & Storage Backup",
-    lead: "End-to-end signed HeliOS flashing walkthrough: two-stage RAM flasher architecture, Atlas UI & CLI verbatim workflows, LED ring progress timeline, preserving or wiping /data calibrations, and fault recovery.",
+    lead: "UI-first signed HeliOS flashing walkthrough: flashing from Atlas Bootloaders, backing up /data calibrations, LED ring progress timeline, and CLI equivalents.",
     keywords: [
       "flash",
       "atlas flash",
@@ -624,20 +582,21 @@ Port 1-3 (state addressed, hotplug):
     sections: [
       {
         id: "flash-walkthrough",
-        heading: "End-to-End Flashing Walkthrough & LED Ring Timeline",
+        heading: "Flashing Raze in Atlas UI (Step-by-Step)",
         html: `
-<p>Atlas flashes Raze through a deterministic two-stage pipeline: first it loads a pinned, verified RAM flasher over USB Boot ROM (touching zero eMMC sectors), then it streams the compressed <code>.img.xz</code> image directly to internal 16 GB eMMC and performs a complete block-by-block SHA-256 read-back before restarting into HeliOS.</p>
+<p>Atlas flashes Raze through a deterministic two-stage pipeline: first it loads a verified RAM flasher over USB Boot ROM (touching zero eMMC sectors), then it streams the compressed <code>.img.xz</code> image to internal 16 GB eMMC and performs a complete block-by-block SHA-256 read-back before restarting into HeliOS.</p>
 <ol class="pd-steps">
-  <li><strong>Inspect &amp; Pick Your Signed HeliOS Image:</strong> Download the single official signed <code>helios-raze-*.img.xz</code> release image. In Atlas Desktop, select the board under <strong>BOOTLOADERS</strong> (or click <strong>Flash</strong> on its row in <em>All Devices</em>). Atlas checks the manifest, target board family, and SHA-256 checksum automatically before writing a single byte.</li>
-  <li><strong>Back Up <code>/data</code> First (If Rebuilding a Calibrated Board):</strong> If the board already has ChArUco intrinsics, mount extrinsics, or tuned Daedalus pipelines you want to preserve before a <code>--fresh</code> rebuild, run <code>atlas flash --backup-data ./raze-backup --board &lt;serial&gt;</code> first.</li>
+  <li><strong>Back Up <code>/data</code> First (Optional for Rebuilds):</strong> If you are doing a full fresh rebuild on a calibrated running board, select your Raze under <strong>Boards &amp; Sensors</strong> → open the <strong>Files</strong> tab → click <strong>Backup</strong> to save calibrations, mounts, and pipelines before erasing <code>/data</code>.</li>
+  <li><strong>Select Your Board in Atlas Desktop:</strong> For a board in USB Boot mode, click it under <strong>Bootloaders</strong> in the left sidebar (or click <strong>Flash</strong> on its row in <strong>All Devices</strong>). For a running board, click <strong>Update</strong> in the board's top header (or <strong>OS &amp; Slots → Install update</strong>).</li>
+  <li><strong>Pick the Signed HeliOS Image &amp; Start Flash:</strong> Select your official signed <code>helios-raze-*.img.xz</code> image. Atlas verifies the manifest, board family, and SHA-256 digest automatically before writing a single byte.</li>
   <li><strong>Watch the 16-LED Ring Progress Timeline:</strong>
     <ul>
       <li><strong>Dark (0–2 s):</strong> Silicon Boot ROM receiving Stage-1 RAM flasher over USB.</li>
       <li><strong>Warm-white slow breath (<code>waiting</code>):</strong> RAM flasher booted and ready for the HeliOS image stream.</li>
       <li><strong>Blue blink (<code>receiving</code>):</strong> Streaming compressed HeliOS image chunks over USB.</li>
-      <li><strong>Green filling progress ring (<code>writing</code>):</strong> Decompressing and writing blocks directly to internal 16 GB eMMC (each lit LED represents ~6% progress).</li>
+      <li><strong>Green filling progress ring (<code>writing</code>):</strong> Decompressing and writing blocks directly to internal 16 GB eMMC.</li>
       <li><strong>Yellow rotating chase (<code>verifying</code>):</strong> Full read-back SHA-256 verification across every written eMMC sector.</li>
-      <li><strong>Solid green (<code>done</code>, 5 s):</strong> Verified clean! Raze automatically reboots into HeliOS and moves from <em>Bootloaders</em> to <em>Boards &amp; Sensors</em>.</li>
+      <li><strong>Solid green (<code>done</code>, 5 s):</strong> Verified clean! Raze automatically reboots into HeliOS and moves from <strong>Bootloaders</strong> to <strong>Boards &amp; Sensors</strong>.</li>
     </ul>
   </li>
 </ol>
@@ -645,32 +604,32 @@ Port 1-3 (state addressed, hotplug):
   <table class="pd-table">
     <thead><tr><th>If LED Ring Shows…</th><th>Meaning</th><th>Recovery Action</th></tr></thead>
     <tbody>
-      <tr><td><strong>Solid Orange (<code>image_refused</code>)</strong></td><td>Wrong board family or invalid cryptographic signature</td><td>Download the matching signed Raze release image and verify with <code>atlas image &lt;file&gt;</code> before retrying.</td></tr>
-      <tr><td><strong>Red / Violet Cross-Fade (<code>verify_mismatch</code>)</strong></td><td>Read-back SHA-256 mismatch (usually flaky USB hub/cable or bus drop)</td><td>Plug directly into a laptop USB port (bypass hubs), swap to a short data USB-C cable, and re-run with <code>--fresh</code>.</td></tr>
-      <tr><td><strong>Red Stuck Bar (<code>write_failed</code>)</strong></td><td>eMMC write interrupted or voltage brownout mid-flash</td><td>Ensure USB port holds ≥ 5.0 V under load (or supply 12 V DC), re-enter Boot ROM, and re-flash cleanly; export Atlas Logs if it repeats.</td></tr>
+      <tr><td><strong>Solid Orange (<code>image_refused</code>)</strong></td><td>Wrong board family or invalid cryptographic signature</td><td>Download the matching signed Raze release image (verify with <code>atlas image &lt;file&gt;</code> if needed) and retry in Atlas.</td></tr>
+      <tr><td><strong>Red / Violet Cross-Fade (<code>verify_mismatch</code>)</strong></td><td>Read-back SHA-256 mismatch (usually flaky USB hub/cable or bus drop)</td><td>Plug directly into a laptop USB port (bypass hubs), swap to a short data USB-C cable, and re-flash cleanly.</td></tr>
+      <tr><td><strong>Red Stuck Bar (<code>write_failed</code>)</strong></td><td>eMMC write interrupted or voltage brownout mid-flash</td><td>Confirm supply holds ≥ 5.0 V (via USB-C, Passive PoE, or DC-in), re-enter Boot ROM, and re-flash; inspect Atlas <em>Logs</em> if it repeats.</td></tr>
     </tbody>
   </table>
 </div>`,
       },
       {
         id: "flash-modes",
-        heading: "Flashing Modes: Slot Update vs --fresh vs --wipe vs --backup-data",
+        heading: "CLI Equivalent: Flashing Modes, atlas image & atlas flash",
         html: `
-<p><code>atlas flash</code> intelligently selects the safest write path based on the board's live state unless overridden by flags. Never pass raw block device paths like <code>/dev/sdX</code> — Atlas explicitly rejects them to protect host disks and requires either the board serial or its <code>/dev/disk/by-id/</code> path.</p>
+<p>Every Atlas UI flash uses the exact same core engine exposed by the <code>atlas</code> CLI. Never pass raw block device paths like <code>/dev/sdX</code> — Atlas rejects them to protect host disks and targets boards by serial or <code>/dev/disk/by-id/</code>:</p>
 <div class="pd-table-wrap">
   <table class="pd-table">
     <thead><tr><th>Flag / Mode</th><th>What It Writes</th><th>Effect on <code>/data</code> (Calibrations &amp; Config)</th></tr></thead>
     <tbody>
       <tr><td><strong>Default (no flags)</strong></td><td>Writes the image's OS slot on running boards, or full disk on blank Boot ROM boards</td><td><strong>Preserves <code>/data</code></strong> and Ed25519 Orion board identity on running boards.</td></tr>
       <tr><td><code>--fresh</code></td><td>Restarts running boards into Boot ROM and writes the entire eMMC partition table cleanly</td><td><strong>Replaces <code>/data</code></strong> and Orion identity (requires <code>repin --reflashed</code> if previously pinned).</td></tr>
-      <tr><td><code>--wipe</code></td><td>Opt-in full-disk zeroing of all residual eMMC sectors past the compact image footprint</td><td>Zeroes residual storage (off by default to keep pit flashing fast).</td></tr>
+      <tr><td><code>--wipe</code></td><td>Opt-in full-disk zeroing of residual eMMC sectors past the compact image footprint</td><td>Zeroes residual storage (off by default to keep pit flashing fast).</td></tr>
       <tr><td><code>--backup-data &lt;dir&gt;</code></td><td>Read-only copy of <code>/data</code> (or a subpath via <code>--path /data/calibration</code>) off the board</td><td>Non-destructive; run before <code>--fresh</code> to save calibrations, mounts, and pipelines.</td></tr>
       <tr><td><code>--sha256 &lt;hex&gt;</code></td><td>Asserts both input decoded image and post-write eMMC read-back match the exact SHA-256 digest</td><td>Guarantees bit-exact match for team release verification scripts.</td></tr>
     </tbody>
   </table>
 </div>`,
         code: {
-          title: "Verbatim CLI workflows: inspect image, backup /data, and flash Raze",
+          title: "CLI Equivalent — inspect image, backup /data, and flash Raze",
           tabs: [
             {
               lang: "bash",
@@ -711,9 +670,9 @@ $ atlas flash --image helios-raze-2026.2.0.img.xz \\
       },
       {
         id: "flash-exit-codes",
-        heading: "CLI Exit Status Codes & Fleet Provisioning Workflow",
+        heading: "CLI Exit Status Codes & Fleet Provisioning",
         html: `
-<p>When provisioning a full competition set (e.g., 2 primary cameras + 1 spare on the pit cart), follow a repeatable four-step rhythm: (1) verify the release digest once with <code>atlas image</code>, (2) flash each board sequentially or by explicit <code>--device &lt;serial&gt;</code>, (3) assign each board's static IP and role hostname (<code>raze-front</code>, <code>raze-rear</code>, <code>raze-spare</code>), and (4) archive every calibrated board's <code>/data</code> backup to your team repository before leaving for competition. If power is ever lost mid-flash, Raze's immutable silicon Boot ROM remains intact — simply re-enter USB Boot via the left-side BOOT button and rerun <code>atlas flash --image &lt;file&gt; --fresh</code>.</p>
+<p>When provisioning multiple competition cameras (e.g., primary boards + a pit spare), verify the release image once, flash each board in Atlas Desktop (or with <code>--device &lt;serial&gt;</code>), assign static IPs and role hostnames (<code>raze-front</code>, <code>raze-rear</code>, <code>raze-spare</code>), and back up each calibrated board's <code>/data</code> before competition. If power is ever lost mid-flash, Raze's silicon Boot ROM stays intact — re-enter USB Boot and re-flash cleanly.</p>
 <div class="pd-table-wrap">
   <table class="pd-table">
     <thead><tr><th>Exit Code</th><th>Meaning (<code>atlas ls</code> / <code>flash</code> / <code>doctor</code>)</th><th>Meaning (<code>slots</code> / <code>last-boot</code> / <code>rollback</code> / <code>usb-boot</code>)</th></tr></thead>
@@ -734,7 +693,7 @@ $ atlas flash --image helios-raze-2026.2.0.img.xz \\
     section: "hardware",
     subgroup: "Raze",
     title: "Over-the-Air (OTA) Updates & A/B Slots",
-    lead: "Update every Raze camera over robot Ethernet without unplugging a wire — protected by atomic inactive-slot writes, boot-attempt watchdog confirmation, automatic rollback, and cryptographic signing.",
+    lead: "UI-first over-the-air updates over robot Ethernet — atomic inactive-slot writes, boot-attempt watchdog confirmation, 1-click rollback in Atlas OS & Slots, and CLI equivalents.",
     keywords: [
       "ota",
       "slots",
@@ -751,14 +710,20 @@ $ atlas flash --image helios-raze-2026.2.0.img.xz \\
     sections: [
       {
         id: "slots-overview",
-        heading: "How A/B Trial Boots & Watchdog Rollback Protect Your Robot",
+        heading: "Updating & Switching Slots in Atlas UI (Step-by-Step)",
         html: `
-<p>Every Raze board maintains two complete immutable OS root partitions (<code>slot-a</code> and <code>slot-b</code>) plus a shared persistent <code>/data</code> partition. Installing an OTA update writes strictly into the <strong>inactive</strong> slot while your active slot continues running camera pipelines untouched — and never puts your robot at risk of an unbootable update in the pits.</p>`,
+<p>Every Raze board maintains two complete immutable OS root partitions (<code>slot-a</code> and <code>slot-b</code>) plus a shared persistent <code>/data</code> partition. Installing an OTA update writes strictly into the <strong>inactive</strong> slot while your active slot keeps running untouched:</p>
+<ol class="pd-steps">
+  <li><strong>Open OS &amp; Slots:</strong> Select your Raze under <strong>Boards &amp; Sensors</strong> in Atlas Desktop and click the <strong>OS &amp; Slots</strong> tab (you can also click <strong>Update</strong> in the top action bar).</li>
+  <li><strong>Install Into the Inactive Slot:</strong> Click <strong>Install update</strong> and select your signed <code>helios-raze-*.img.xz</code> image. Atlas streams it over Orion (<code>:9200</code>) into the standby slot while verifying signature and digest automatically.</li>
+  <li><strong>Trial Boot &amp; Confirm:</strong> Reboot into the newly written slot under hardware watchdog trial protection. Once healthy, click <strong>Confirm</strong> (or let automatic health-check confirmation promote it to <code>default</code>). All calibrations, mounts, and pipelines in <code>/data</code> carry over automatically.</li>
+  <li><strong>Instant 1-Click Rollback:</strong> If anything looks off during pit testing, click <strong>Roll back</strong> (or <strong>Set as default</strong> on the known-good slot) in <strong>OS &amp; Slots</strong> to return immediately.</li>
+</ol>`,
         media: [
           {
             file: "ui-slots-flash.webp",
             alt: "Atlas OS and A/B Slots screen",
-            caption: "Atlas OS & Slots workspace — active/standby slot health, OTA installation, trial confirmation, and 1-click slot switching.",
+            caption: "Atlas OS & Slots workspace — active/standby slot health, OTA installation, trial confirmation, and 1-click rollback.",
             badge: "Atlas UI",
           },
         ],
@@ -769,28 +734,28 @@ $ atlas flash --image helios-raze-2026.2.0.img.xz \\
       },
       {
         id: "ab-state-machine",
-        heading: "Atomic A/B State-Transition Walkthrough & Watchdog Architecture",
+        heading: "How Atomic A/B Trial Boots & Watchdog Rollback Work",
         html: `
-<p>Every OTA update progresses through five deterministic hardware-enforced states. At every point prior to final confirmation, the previous known-good slot remains intact and ready for instant fallback:</p>
+<p>Every OTA update progresses through five hardware-enforced states so the previous known-good slot always stays intact until the new slot is proven healthy:</p>
 <ol class="pd-steps">
-  <li><strong><code>Steady State (Slot A = running + default)</code>:</strong> Normal competition operation. Both <code>running</code> and <code>default</code> point to <code>slot-a</code>; the boot-attempt counter is clear and <code>/data</code> is mounted read-write.</li>
-  <li><strong><code>Atomic Inactive Write (Installing → Slot B)</code>:</strong> Atlas streams the signed <code>.img.xz</code> over Orion (<code>:9200</code>) into inactive <code>slot-b</code>. <code>lemnosd</code> verifies the image's target board family, cryptographic signature against trusted keys, and SHA-256 block digest. If Ethernet drops or power cuts mid-transfer, <code>slot-a</code> is 100% untouched.</li>
-  <li><strong><code>Trial Armed (Boot-Attempt Watchdog Primed)</code>:</strong> Running <code>trial slot-b</code> arms a one-shot boot-attempt flag in bootloader metadata pointing the <em>next</em> boot to <code>slot-b</code> while keeping <code>default = slot-a</code>.</li>
-  <li><strong><code>Trial Booting &amp; Hardware Watchdog Gate</code>:</strong> Raze reboots into <code>slot-b</code> with the hardware watchdog timer running. Inside the boot window, the new kernel, <code>lemnosd</code>, hardware drivers, and Orion transport must all initialize cleanly and pass self-checks.
+  <li><strong><code>Steady State (Slot A = running + default)</code>:</strong> Normal competition operation. Both <code>running</code> and <code>default</code> point to <code>slot-a</code> and <code>/data</code> is mounted read-write.</li>
+  <li><strong><code>Atomic Inactive Write (Installing → Slot B)</code>:</strong> Atlas streams the signed <code>.img.xz</code> over Orion (<code>:9200</code>) into inactive <code>slot-b</code>. <code>lemnosd</code> verifies target board family, cryptographic signature, and SHA-256 digest. If Ethernet drops or power cuts mid-transfer, <code>slot-a</code> is untouched.</li>
+  <li><strong><code>Trial Armed (Boot-Attempt Watchdog Primed)</code>:</strong> Starting a trial arms a one-shot boot flag pointing the <em>next</em> boot to <code>slot-b</code> while keeping <code>default = slot-a</code>.</li>
+  <li><strong><code>Trial Booting &amp; Hardware Watchdog Gate</code>:</strong> Raze reboots into <code>slot-b</code> with the hardware watchdog timer running:
     <ul>
-      <li><strong>Path A — Healthy Confirmation (<code>Held</code>):</strong> Once <code>lemnosd</code> reports healthy (and/or the operator confirms), <code>slot-b</code> is promoted to <code>default</code> and the boot-attempt counter clears. Your calibrations, static IP, and pipelines in <code>/data</code> carry over automatically.</li>
-      <li><strong>Path B — Crash, Kernel Panic, Hung Service, or Power Loss (<code>Automatic Rollback</code>):</strong> If the trial fails to pass health checks before the hardware watchdog expires — or if power is cut during trial boot — the watchdog resets the board, the bootloader sees the unconfirmed trial counter expired, marks <code>slot-b</code> as <code>failed</code>, and boots straight back into known-good <code>slot-a</code> automatically.</li>
+      <li><strong>Path A — Healthy Confirmation (<code>Held</code>):</strong> Once <code>lemnosd</code> and core services initialize cleanly and confirm, <code>slot-b</code> becomes <code>default</code>.</li>
+      <li><strong>Path B — Crash, Hung Service, or Power Loss (<code>Automatic Rollback</code>):</strong> If the trial fails health checks before the hardware watchdog expires, the watchdog resets the board, marks <code>slot-b</code> as <code>failed</code>, and boots straight back into known-good <code>slot-a</code>.</li>
     </ul>
   </li>
-  <li><strong><code>Manual Instant Rollback (atlas rollback)</code>:</strong> Even if a trial boots cleanly into Orion, if you notice a regression during pit testing before confirming, running <code>atlas rollback</code> (or clicking <em>Rollback</em> in Atlas) immediately reboots back into the previous <code>default</code> slot.</li>
+  <li><strong><code>Manual Instant Rollback</code>:</strong> Even after a clean trial boot, clicking <strong>Roll back</strong> in <strong>OS &amp; Slots</strong> (or running <code>atlas rollback</code>) returns immediately to the previous <code>default</code> slot.</li>
 </ol>`,
       },
       {
         id: "slots-cli-verbatim",
-        heading: "Complete CLI OTA, Trial, Confirm, Last-Boot & Rollback Workflows",
-        html: `<p>Every A/B slot operation exposed in the Atlas UI runs through the exact same core commands available in the <code>atlas</code> CLI:</p>`,
+        heading: "CLI Equivalent: atlas slots, atlas last-boot & atlas rollback",
+        html: `<p>Every button in Atlas <strong>OS &amp; Slots</strong> maps directly to these <code>atlas</code> CLI commands:</p>`,
         code: {
-          title: "Verbatim CLI session: list, install, trial, confirm, last-boot & rollback",
+          title: "CLI Equivalent — list, install, trial, confirm, last-boot & rollback",
           tabs: [
             {
               lang: "bash",
@@ -840,16 +805,16 @@ restarting into default slot slot-a (trial aborted)`,
       },
       {
         id: "rollback-loop-troubleshooting",
-        heading: "Pit Fault-Isolation: Board Stuck in Rollback Loop or Failed Trial",
+        heading: "Pit Fault-Isolation: Failed Trial or Rollback Loop",
         html: `
 <div class="pd-table-wrap">
   <table class="pd-table">
-    <thead><tr><th><code>atlas last-boot</code> / Symptom</th><th>Likely Root Cause</th><th>Resolution</th></tr></thead>
+    <thead><tr><th>Last-Boot / Symptom</th><th>Likely Root Cause</th><th>Resolution</th></tr></thead>
     <tbody>
-      <tr><td><code>outcome: rolled-back; reset: watchdog</code></td><td>Trial image failed health check or hung during hardware init</td><td>Board is already safely back on <code>default</code> slot. Export diagnostics bundle in Atlas, verify image digest with <code>atlas image</code>, and stay on known-good slot for matches.</td></tr>
-      <tr><td><code>reset: brownout</code> during trial boot</td><td>Bench USB-C or weak battery sagged &lt; 5.0 V during boot current peak</td><td>Move to 12 V DC / PoE or a ≥ 5.0 V / 3 A supply before retrying <code>atlas slots ... trial</code>.</td></tr>
-      <tr><td><strong>Board refuses install with <code>BUSY</code></strong></td><td>Another OTA install or flash job is already active on this board</td><td>Check Atlas <em>Jobs</em> queue; never launch parallel OTA pushes to the same board.</td></tr>
-      <tr><td><strong>Repeated rollback even on a known-good release image</strong></td><td>Corrupt custom pipeline or config file inside <code>/data</code> crashing startup</td><td>Back up calibrations via <code>atlas flash --backup-data</code>, then run a clean <code>atlas flash --image &lt;file&gt; --fresh</code> and restore only <code>/data/calibration</code>.</td></tr>
+      <tr><td><code>outcome: rolled-back; reset: watchdog</code></td><td>Trial image failed health check or hung during hardware init</td><td>Board is already safely back on <code>default</code> slot. Export diagnostics in Atlas <em>Diagnostics</em>, verify image digest, and stay on the known-good slot for matches.</td></tr>
+      <tr><td><code>reset: brownout</code> during trial boot</td><td>Power supply sagged below <code>5.0 V</code> during boot</td><td>Verify supply holds ≥ 5.0 V (via <code>2.5–36 V</code> DC-in, Passive PoE, or powered USB-C) before retrying the trial in <em>OS &amp; Slots</em>.</td></tr>
+      <tr><td><strong>Board refuses install with <code>BUSY</code></strong></td><td>Another OTA install or flash job is already active on this board</td><td>Check Atlas <em>Tools → Jobs</em>; wait for the active job to finish before starting another update.</td></tr>
+      <tr><td><strong>Repeated rollback even on a known-good release image</strong></td><td>Corrupt custom pipeline or config file inside <code>/data</code> crashing startup</td><td>Back up calibrations via <em>Files → Backup</em> (or <code>atlas flash --backup-data</code>), run a fresh flash, and restore only calibration files.</td></tr>
     </tbody>
   </table>
 </div>`,
@@ -861,7 +826,7 @@ restarting into default slot slot-a (trial aborted)`,
     section: "hardware",
     subgroup: "Raze",
     title: "Networking, Static IPs & mDNS",
-    lead: "Configure deterministic FRC competition static IPs (10.TE.AM.x / 255.255.255.0), mDNS hostnames, complete FMS & robot firewall port tables, USB-NCM never-default pit tethering, and master pit fault-isolation trees.",
+    lead: "UI-first FRC competition static IP setup (10.TE.AM.x / 255.255.255.0), mDNS hostnames, FMS & robot firewall port tables, USB-NCM pit tethering, and master pit fault-isolation trees.",
     keywords: [
       "networking",
       "static ip",
@@ -883,11 +848,16 @@ restarting into default slot slot-a (trial aborted)`,
     sections: [
       {
         id: "frc-static-ip-scheme",
-        heading: "FRC Competition Static Team IP Plan (10.TE.AM.x / 255.255.255.0)",
+        heading: "Configure FRC Competition Static IPs in Atlas UI (10.TE.AM.x / 255.255.255.0)",
         html: `
-<p>On an official FIRST FMS competition field, every robot runs on its own isolated <code>/24</code> VLAN derived directly from your FRC team number. Always assign every Raze camera a <strong>static IP</strong> with subnet mask <strong><code>255.255.255.0</code></strong> and gateway <strong><code>10.TE.AM.1</code></strong> so cameras never wait 15–30 seconds on DHCP timeouts after a power cycle:</p>
+<p>On an official FIRST FMS competition field, every robot runs on its own isolated <code>/24</code> VLAN derived from your FRC team number. Always assign every Raze camera a <strong>static IP</strong> with subnet mask <strong><code>255.255.255.0</code></strong> and gateway <strong><code>10.TE.AM.1</code></strong> so cameras never wait on DHCP timeouts after a power cycle:</p>
+<ol class="pd-steps">
+  <li><strong>Open Your Board in Atlas UI:</strong> Select your Raze under <strong>Boards &amp; Sensors</strong> in Atlas Desktop (or open <code>http://&lt;hostname&gt;.local:5800</code> in a browser).</li>
+  <li><strong>Set Hostname &amp; Static IP:</strong> Open the <strong>Orion &amp; NT4</strong> tab (and board network settings), give the camera a clear role hostname (<code>raze-front</code>, <code>raze-rear</code>), and assign static IP <code>10.TE.AM.11</code> (<code>.12</code>, <code>.13</code> for additional cameras), subnet mask <code>255.255.255.0</code>, and gateway <code>10.TE.AM.1</code>.</li>
+  <li><strong>Point NT4 to Your Controller:</strong> Enter your FRC team number (or set NT4 server explicitly to <code>10.TE.AM.2</code>) and save.</li>
+</ol>
 <ul>
-  <li><strong>Team IP Formula:</strong> Pad your team number to 4–5 digits and split into the two middle octets: <code>TE = floor(team / 100)</code>, <code>AM = team mod 100</code>.
+  <li><strong>Team IP Formula:</strong> Split your team number into the two middle octets: <code>TE = floor(team / 100)</code>, <code>AM = team mod 100</code>.
     <ul>
       <li>Team <strong><code>254</code></strong> → <code>10.2.54.x</code> (gateway <code>10.2.54.1</code>, controller <code>10.2.54.2</code>, Raze #1 <code>10.2.54.11</code>)</li>
       <li>Team <strong><code>1678</code></strong> → <code>10.16.78.x</code> (gateway <code>10.16.78.1</code>, controller <code>10.16.78.2</code>, Raze #1 <code>10.16.78.11</code>)</li>
@@ -895,7 +865,7 @@ restarting into default slot slot-a (trial aborted)`,
     </ul>
   </li>
   <li><strong>Subnet Mask:</strong> Always <strong><code>255.255.255.0</code></strong> (<code>/24</code>). A mismatched mask (such as <code>255.0.0.0</code>) breaks FMS routing between the robot radio and Driver Station.</li>
-  <li><strong>mDNS Hostnames (<code>&lt;name&gt;.local</code>):</strong> Name each board by its physical robot role (e.g., <code>raze-front.local</code>, <code>raze-rear.local</code>, <code>raze-intake.local</code>). mDNS provides zero-config discovery in the pit and over USB-NCM, while configuring your NT4 broker target explicitly to static <code>10.TE.AM.2</code> guarantees instant match connection even if venue multicast traffic is heavy.</li>
+  <li><strong>mDNS Hostnames (<code>&lt;name&gt;.local</code>):</strong> mDNS provides zero-config discovery in the pit and over USB-NCM, while explicit static IPs guarantee instant match connection even when venue multicast traffic is heavy.</li>
 </ul>`,
       },
       {
@@ -925,7 +895,7 @@ restarting into default slot slot-a (trial aborted)`,
       },
       {
         id: "fms-bandwidth-budget-and-check",
-        heading: "FMS 4 Mbps Radio Bandwidth Budget & Fleet Network Check",
+        heading: "FMS 4 Mbps Radio Bandwidth Budget & CLI Fleet Check",
         html: `
 <p>On the competition field, the FMS radio enforces a hard <strong>4 Mbps</strong> bandwidth limit between your robot and Driver Station. Orion pose traffic stays strictly inside your robot's Gigabit Ethernet switch and consumes <strong>0 kbps</strong> of arena Wi-Fi, while live dashboard video streams cross the radio and must be throttled cleanly:</p>
 <div class="pd-table-wrap">
@@ -938,9 +908,10 @@ restarting into default slot slot-a (trial aborted)`,
       <tr><td><strong>Unthrottled 1280×800 @ 60 FPS MJPEG</strong></td><td>Yes</td><td><strong><code>&gt; 8.0 Mbps</code> (OVER LIMIT)</strong></td><td><strong>Never use on FMS</strong> — saturates radio queue and induces Driver Station lag spikes.</td></tr>
     </tbody>
   </table>
-</div>`,
+</div>
+<p>In Atlas UI, open <strong>All Devices</strong> to confirm every camera shows <strong>Online</strong> with its expected static IP and confirmed OS slot. For scripted pre-match checks, use the CLI equivalent below:</p>`,
         code: {
-          title: "Pre-match fleet network & slot verification script (2-camera robot)",
+          title: "CLI Equivalent — pre-match fleet network & slot verification script",
           tabs: [
             {
               lang: "bash",
@@ -970,46 +941,46 @@ done
         id: "master-pit-fault-trees",
         heading: "Master Competition Pit Fault-Isolation Trees",
         html: `
-<p>When something goes wrong with 4 minutes left before a match, follow these six deterministic isolation trees from top to bottom instead of guessing:</p>
+<p>When something goes wrong in the pit before a match, follow these six deterministic isolation trees from top to bottom:</p>
 <div class="pd-table-wrap">
   <table class="pd-table">
     <thead><tr><th>Fault Scenario</th><th>Step 1 — Observe</th><th>Step 2 — Isolate</th><th>Step 3 — Recover</th></tr></thead>
     <tbody>
       <tr>
         <td><strong>1. No Power / Brownout Reset Loop</strong></td>
-        <td>Check 16-LED ring &amp; Atlas <em>Vitals</em> voltage curve; run <code>atlas last-boot</code> for <code>reset: brownout</code>.</td>
-        <td>Measure voltage right at bottom 5–24 V DC terminal block under load (must hold <code>≥ 11.5 V</code> on battery or <code>≥ 5.00 V</code> on USB-C).</td>
-        <td>Reseat ferruled 16–18 AWG leads, move off shared high-current or VRM 500 mA rails onto a dedicated 5 A–10 A PDH breaker or active 802.3af/at PoE port.</td>
+        <td>Check 16-LED ring &amp; Atlas <em>Overview / Hardware</em> voltage chart; check <em>OS &amp; Slots</em> last boot (CLI: <code>atlas last-boot</code>) for <code>reset: brownout</code>.</td>
+        <td>Confirm supply rail holds <code>≥ 5.0 V</code> under load across whichever inputs are connected (<code>2.5–36 V</code> DC-in, Passive PoE, and/or USB-C).</td>
+        <td>Reseat DC terminal leads, verify Passive PoE injector power (remember Raze uses Passive PoE only), or add a redundant diode-OR power source.</td>
       </tr>
       <tr>
         <td><strong>2. No USB Boot Device Enumerating</strong></td>
-        <td>Run <code>atlas ls</code> and <code>atlas doctor usb --watch 5</code>.</td>
-        <td>Verify ALL other power (PoE + 12 V DC) was unplugged before holding left-side BOOT for 2 full seconds; check for charge-only cable or unpowered hub.</td>
-        <td>Cold-unplug all cables for 3 s, plug a verified data USB-C cable directly into the laptop while holding BOOT for 2 s, and fix any Linux udev permissions printed by <code>atlas doctor usb</code>.</td>
+        <td>Check <em>Bootloaders</em> in Atlas sidebar (CLI: <code>atlas ls</code> and <code>atlas doctor usb --watch 5</code>).</td>
+        <td>Verify ALL power sources (DC-in, Passive PoE, and USB-C) were unplugged before holding left-side BOOT for 2 full seconds; check for charge-only cable or unpowered hub.</td>
+        <td>Cold-unplug all cables for 3 s, plug a verified data USB-C cable directly into the laptop while holding BOOT for 2 s, and apply any Linux udev hint from <code>atlas doctor usb</code>.</td>
       </tr>
       <tr>
         <td><strong>3. No Ethernet / mDNS Link (<code>link_lost</code>)</strong></td>
-        <td>Ring breathes red; check RJ45 link/activity LEDs on robot switch; ping <code>10.TE.AM.11</code> vs <code>raze-front.local</code>.</td>
-        <td>If IP pings work but <code>.local</code> fails, venue mDNS is blocked/congested. If neither responds, plug top USB-C to inspect network config in Atlas.</td>
+        <td>Ring breathes red; check RJ45 link/activity LEDs on robot switch; check board over USB-C in Atlas <em>Orion &amp; NT4</em>.</td>
+        <td>If static IP responds but <code>.local</code> fails, venue mDNS is congested. If neither responds, inspect Ethernet cable and switch port.</td>
         <td>Replace damaged patch cable, verify static IP <code>10.TE.AM.11 / 255.255.255.0</code> and gateway <code>10.TE.AM.1</code>, and point NT4 broker directly to <code>10.TE.AM.2</code>.</td>
       </tr>
       <tr>
         <td><strong>4. Board Stuck in A/B Rollback Loop</strong></td>
-        <td>Run <code>atlas slots &lt;addr&gt; list</code> and <code>atlas last-boot &lt;addr&gt;</code>.</td>
+        <td>Open <em>OS &amp; Slots</em> in Atlas (CLI: <code>atlas slots &lt;addr&gt; list</code> &amp; <code>atlas last-boot</code>).</td>
         <td>Distinguish bad OTA image (<code>failed</code> on standby slot, <code>outcome: rolled-back</code>) from power sag during boot (<code>reset: brownout</code>) or bad <code>/data</code> config.</td>
-        <td>Stay on confirmed <code>default</code> slot for matches; verify image via <code>atlas image</code>; if <code>/data</code> is corrupt, run <code>atlas flash --backup-data</code> followed by <code>--fresh</code>.</td>
+        <td>Stay on confirmed <code>default</code> slot for matches; verify image digest; if <code>/data</code> is corrupt, back up calibrations via <em>Files → Backup</em> and run a fresh flash.</td>
       </tr>
       <tr>
-        <td><strong>5. Thermal Throttling (&gt; 80 °C)</strong></td>
-        <td>Check SoC temperature in Atlas <em>Vitals</em> and pipeline frame time rising above <code>10,000 µs</code>.</td>
-        <td>Inspect left, right, and bottom louvers for foam tape, polycarbonate shields, wire bundles, or blocked airflow; verify outer 4 case screws were never loosened.</td>
-        <td>Restore ≥ 10 mm open airflow clearance around all louvers, lower dashboard MJPEG stream FPS/resolution, or drop heavy redundant CV nodes so CPU stays &lt; 75%.</td>
+        <td><strong>5. Thermal Throttling</strong></td>
+        <td>Check SoC temperature in Atlas <em>Hardware</em> and pipeline frame time in <em>Pipelines</em>.</td>
+        <td>Inspect left, right, and bottom louvers for tape, shields, or wire bundles blocking airflow; verify the 4 outer case assembly screws were never loosened.</td>
+        <td>Clear obstructions around all louvers, lower dashboard MJPEG preview rate, or trim redundant CV nodes to keep CPU headroom comfortable.</td>
       </tr>
       <tr>
         <td><strong>6. Black or Frozen Camera Stream</strong></td>
         <td>Open Atlas <em>Cameras</em>; check exposure value, sensor mode, and frame counter ticking.</td>
-        <td>Check lens cap / debris; verify manual exposure isn't accidentally set to <code>50 µs</code> in a dim pit; check Styx service status in <em>Diagnostics</em>.</td>
-        <td>Remove lens cap, set manual exposure to <code>1500 µs</code> + gain <code>4 dB</code>, re-select <code>1280×800 @ 100 FPS</code> sensor mode, or redeploy <code>apriltag-live</code>.</td>
+        <td>Check lens cap / debris; verify manual exposure isn't accidentally set to <code>50 µs</code> in a dim pit; check Styx status in <em>Logs / Diagnostics</em>.</td>
+        <td>Remove lens cap, set manual exposure to <code>1500 µs</code> + low gain, re-select <code>1280×800</code> global-shutter mode, or redeploy <code>apriltag-live</code>.</td>
       </tr>
     </tbody>
   </table>

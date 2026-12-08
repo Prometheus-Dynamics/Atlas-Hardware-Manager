@@ -36,7 +36,7 @@
   } from "../stores/rig.svelte";
   import { makeTag36h11Canvas } from "./tag36h11";
   import { mountTransform, transformMount, type Transform } from "./calibrationMath";
-  import { directMjpegUrl, filterRealCameras, startCameraStream } from "./cameraStream";
+  import { filterRealCameras, resolveMjpegUrl, startCameraStream } from "./cameraStream";
   import { detectPayloadFrame, verticalFovDegFromIntrinsics } from "./depthMath";
   import ActivePipelinesBar, { type ResultTab } from "./ActivePipelinesBar.svelte";
   import {
@@ -1405,7 +1405,7 @@
     };
   });
 
-  // Stream live 2D camera video when Camera POV is active with Overlay or Split mode.
+  // Stream live 2D camera video when Camera POV is active with Overlay or Split mode (prefers zero-base64 MJPEG).
   $effect(() => {
     const wantVideo =
       workspaceMode === "live" && coordSpace === "pov" && povVideoMode !== "off";
@@ -1416,23 +1416,28 @@
       povLiveFps = 0;
       return;
     }
-    const direct = directMjpegUrl(cam);
-    if (direct) {
-      povLiveSrc = direct;
-      povLiveFps = 0;
-      return;
-    }
-    const stop = startCameraStream(
-      bid,
-      cam,
-      (u) => {
-        if (u.src) povLiveSrc = u.src;
-        povLiveFps = u.fps;
-      },
-      { intervalMs: 33 },
-    );
+    let alive = true;
+    let stopFallback: (() => void) | null = null;
+    void resolveMjpegUrl(bid, cam).then((mjpegUrl) => {
+      if (!alive) return;
+      if (mjpegUrl) {
+        povLiveSrc = mjpegUrl;
+        povLiveFps = 0;
+        return;
+      }
+      stopFallback = startCameraStream(
+        bid,
+        cam,
+        (u) => {
+          if (u.src) povLiveSrc = u.src;
+          povLiveFps = u.fps;
+        },
+        { intervalMs: 33 },
+      );
+    });
     return () => {
-      stop();
+      alive = false;
+      stopFallback?.();
     };
   });
 

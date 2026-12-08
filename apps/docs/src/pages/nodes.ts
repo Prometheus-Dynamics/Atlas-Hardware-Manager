@@ -553,7 +553,7 @@ if piece_locked.refresh().as_bool(False):
     <tbody>
       <tr><td>Phantom tag IDs flash briefly on trussing or alliance signage</td><td><code>hamming_max: 2</code> and low <code>decision_margin_min</code></td><td>Set <code>hamming_max: 1</code>, raise <code>decision_margin_min: 35</code>, and whitelist only valid FRC field tag IDs in <code>multi_tag_pose</code>.</td></tr>
       <tr><td>Tags track reliably at rest but drop when strafing hard</td><td><code>track_pad_px</code> too tight for inter-frame displacement, or exposure blur</td><td>Increase <code>track_pad_px</code> to <code>64</code>, set <code>full_scan_interval: 4</code>, and keep <code>exposure_us &le; 2000</code>.</td></tr>
-      <tr><td>Detections vanish beyond 3.5 m despite sharp focus</td><td><code>decimate: 2.0</code> or <code>min_perimeter_px</code> too large</td><td>Set <code>decimate: 1.0</code> and <code>min_perimeter_px: 40</code>; verify lens focus ring is locked with threadlocker.</td></tr>
+      <tr><td>Detections vanish beyond 3.5 m despite sharp focus</td><td><code>decimate: 2.0</code> or <code>min_perimeter_px</code> too large</td><td>Set <code>decimate: 1.0</code> and <code>min_perimeter_px: 40</code>; verify lens focus ring is locked securely.</td></tr>
     </tbody>
   </table>
 </div>`,
@@ -766,7 +766,7 @@ if piece_locked.refresh().as_bool(False):
       <tr><td><code>lemnos.imu</code></td><td>Out: <code>accel</code>, <code>gyro</code></td><td>Raw 3-axis linear acceleration (m/s²) and angular velocity (rad/s) in FLU.</td></tr>
       <tr><td><code>lemnos.orientation</code></td><td>Out: <code>orientation: Pose</code></td><td>Hardware-fused board quaternion and roll/pitch/yaw heading.</td></tr>
       <tr><td><code>lemnos.magnetometer</code></td><td>Out: <code>mag: Scalar</code></td><td>3-axis magnetic field vector for drift stabilization when far from motor magnets.</td></tr>
-      <tr><td><code>lemnos.power</code></td><td>Out: <code>volts</code>, <code>watts</code></td><td>Live 5–24 V supply bus voltage and board power draw for brownout gating.</td></tr>
+      <tr><td><code>lemnos.power</code></td><td>Out: <code>volts</code>, <code>watts</code></td><td>Live supply bus voltage and board power draw telemetry for brownout monitoring.</td></tr>
       <tr><td><code>lemnos.thermal</code></td><td>Out: <code>temp_c: Scalar</code></td><td>Real-time board temperature in °C.</td></tr>
       <tr><td><code>lemnos.lights</code></td><td>In: <code>trigger: Bool</code></td><td>Triggers Raze's 16-LED ring directly from pipeline detections (e.g., solid green on AprilTag lock).</td></tr>
       <tr><td><code>lemnos.read</code> / <code>lemnos.write</code> / <code>lemnos.catalog</code></td><td>Dynamic scalar/pose/bool</td><td>Generic typed access to any Lemnos sensor, actuator, or hardware inventory channel advertised by the board.</td></tr>

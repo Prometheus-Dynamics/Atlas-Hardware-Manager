@@ -24,6 +24,7 @@ for (const colorScheme of ["light", "dark"] as const) {
       await openBoard(app, bridge, true);
       const restart = app.locator("[data-software-restart]");
       await expect(restart).toBeVisible(SETTLE);
+      await app.locator('[data-ws="system"]').click();
       await app.locator('[data-ws="logs"]').click();
       const logs = app.locator('[data-panel="board-logs"]');
       await expect(logs).toContainText("helios-api: serving on :5800", SETTLE);
@@ -50,6 +51,7 @@ for (const colorScheme of ["light", "dark"] as const) {
       bridge,
     }) => {
       await openBoard(app, bridge, false);
+      await app.locator('[data-ws="system"]').click();
       await app.locator('[data-ws="logs"]').click();
       await expect(app.locator('[data-panel="board-logs"]')).toBeVisible(SETTLE);
       await expect(app.locator("[data-journal-refresh]")).toHaveCount(0);

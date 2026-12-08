@@ -253,9 +253,12 @@ test("Tools -> Docs mounts directly with 1 hierarchical collapsible tree (6 sect
   await razeSub.click();
   await expect(razeSub).toHaveAttribute("aria-expanded", "true");
 
-  // Open Raze Overview & test click-to-zoom lightbox on real 3D render + 5-24 V DC spec
+  // Open Raze Overview & test click-to-zoom lightbox on real 3D render + verified official Raze specs
   await docs.locator('.pd-sidebar [data-nav-page="raze-overview"]').click();
-  await expect(docs.locator(".pd-article")).toContainText("5 V – 24 V DC");
+  await expect(docs.locator(".pd-article")).toContainText("2.5 V – 36 V");
+  await expect(docs.locator(".pd-article")).toContainText("100 Mbps");
+  await expect(docs.locator(".pd-article")).toContainText("Passive PoE");
+  await expect(docs.locator(".pd-article")).toContainText("Color Global Shutter");
   await expectAllImagesLoaded(docs.locator(".pd-article"));
   await docs.locator("[data-zoom-src]").first().click();
   const lb = docs.locator("[data-pd-lightbox]");
@@ -263,18 +266,21 @@ test("Tools -> Docs mounts directly with 1 hierarchical collapsible tree (6 sect
   await docs.locator("[data-lb-close]").click();
   await expect(lb).toBeHidden();
 
-  // Verify 4-side Raze port renders (left BOOT+USB-A, right RJ45, top USB-C, bottom DC+Aux) + inner/outer mounting callouts
+  // Verify 4-side Raze port renders (left BOOT+USB-A, right 100 Mbps RJ45, top Locking USB-C, bottom 2.5-36 V DC+Aux) + inner/outer mounting callouts
   await docs.locator('.pd-sidebar [data-nav-page="raze-ports-wiring"]').click();
   await expectAllImagesLoaded(docs.locator(".pd-article"));
   expect(await docs.locator(".pd-callout-svg").count()).toBeGreaterThanOrEqual(4);
   await expect(docs.locator(".pd-article")).toContainText("Physical BOOT Button");
-  await expect(docs.locator(".pd-article")).toContainText("5–24 V DC Power Input");
+  await expect(docs.locator(".pd-article")).toContainText("2.5–36 V DC Power Input");
+  await expect(docs.locator(".pd-article")).toContainText("100 Mbps Ethernet + Passive PoE");
 
   await docs.locator('.pd-sidebar [data-nav-page="raze-mounting"]').click();
   await expectAllImagesLoaded(docs.locator(".pd-article"));
   expect(await docs.locator(".pd-callout-svg").count()).toBeGreaterThanOrEqual(1);
   expect(await docs.locator(".pd-co-ok").count()).toBeGreaterThanOrEqual(1);
   expect(await docs.locator(".pd-co-warn").count()).toBeGreaterThanOrEqual(1);
+  await expect(docs.locator(".pd-article")).toContainText("#10-32");
+  await expect(docs.locator(".pd-article")).toContainText("38.5 × 23.5 mm");
   await expect(docs.locator(".pd-article")).toContainText("DO NOT REMOVE");
 
   // Verify 15 animated 16-LED rings

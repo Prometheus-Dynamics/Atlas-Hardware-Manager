@@ -10,6 +10,8 @@
   import type { BoardCamera, BoardView } from "../board/types";
   import {
     directMjpegUrl,
+    filterRealCameras,
+    resolveMjpegUrl,
     styxCameraId,
     styxEntryFor,
     styxListEntries,
@@ -66,21 +68,52 @@
   const isPipelinePreviewTarget = $derived(
     (selectedCamId || parsed.camId) === "pipeline.preview",
   );
+  const realCameras = $derived(filterRealCameras(cameras));
   const availableStreams = $derived.by(() => {
     if (parsed.camId === "pipeline.preview" || selectedCamId === "pipeline.preview") {
-      return [PIPELINE_PREVIEW_CAM, ...cameras];
+      return [PIPELINE_PREVIEW_CAM, ...realCameras];
     }
-    return cameras;
+    return realCameras;
   });
 
   const activeCamera = $derived.by((): BoardCamera | null => {
     const wanted = selectedCamId || parsed.camId;
     if (wanted === "pipeline.preview") return PIPELINE_PREVIEW_CAM;
-    return cameras.find((c) => c.id === wanted) ?? cameras[0] ?? null;
+    return realCameras.find((c) => c.id === wanted) ?? realCameras[0] ?? null;
+  });
+
+  let loopbackUrl = $state<string | null>(null);
+  let loopbackKey = $state("");
+  const syncDirectUrl = $derived(
+    !paused && activeCamera ? directMjpegUrl(activeCamera, appUrl) : null,
+  );
+  const lookupKey = $derived(
+    !paused && activeCamera && !syncDirectUrl && activeCamera.kind === "topic" && activeCamera.topic
+      ? `${parsed.boardId}|${activeCamera.id}|${activeCamera.topic}|${activeCamera.field}`
+      : "",
+  );
+  $effect(() => {
+    const key = lookupKey;
+    if (!key) {
+      loopbackUrl = null;
+      loopbackKey = "";
+      return;
+    }
+    const cam = activeCamera;
+    const bid = parsed.boardId;
+    let alive = true;
+    void resolveMjpegUrl(bid, cam).then((url) => {
+      if (!alive) return;
+      loopbackUrl = url;
+      loopbackKey = key;
+    });
+    return () => {
+      alive = false;
+    };
   });
 
   const candidateMjpeg = $derived(
-    !paused && activeCamera ? directMjpegUrl(activeCamera, appUrl) : null,
+    syncDirectUrl ?? (loopbackKey === lookupKey ? loopbackUrl : null),
   );
   const mjpegKey = $derived(
     activeCamera ? `${parsed.boardId}|${activeCamera.id}|${candidateMjpeg ?? ""}` : "",

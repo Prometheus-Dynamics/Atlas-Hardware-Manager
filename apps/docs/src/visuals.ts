@@ -76,19 +76,19 @@ export const VISUALS: Record<VisualId, string> = {
 
   <!-- Left: Vision & Sensors -->
   <rect x="34" y="54" width="218" height="58" rx="2" fill="var(--surface-1)" stroke="var(--info)" />
-  <text x="46" y="75" class="svg-mono" fill="var(--info)">Global-Shutter Optical Sensor</text>
-  <text x="46" y="92" class="svg-tiny">1280×800 up to 120 FPS · Zero rolling</text>
+  <text x="46" y="75" class="svg-mono" fill="var(--info)">Color Global-Shutter Sensor</text>
+  <text x="46" y="92" class="svg-tiny">1280×800 @ 120 FPS · Zero rolling</text>
   <text x="46" y="105" class="svg-tiny">shutter distortion on fast swerve spins</text>
 
   <rect x="34" y="122" width="218" height="58" rx="2" fill="var(--surface-1)" stroke="var(--ok)" />
-  <text x="46" y="143" class="svg-mono" fill="var(--ok)">Integrated 6-Axis IMU + 3-Axis Mag</text>
-  <text x="46" y="160" class="svg-tiny">High-rate gyro/accel + magnetometer</text>
+  <text x="46" y="143" class="svg-mono" fill="var(--ok)">Integrated 9-Axis IMU</text>
+  <text x="46" y="160" class="svg-tiny">Accel + Gyro + Magnetometer</text>
   <text x="46" y="173" class="svg-tiny">On-board orientation → 6-DOF heading</text>
 
   <rect x="34" y="190" width="218" height="68" rx="2" fill="var(--surface-1)" stroke="var(--warn)" />
-  <text x="46" y="211" class="svg-mono" fill="var(--warn)">Wide DC Power + Telemetry</text>
-  <text x="46" y="228" class="svg-tiny">5 V – 24 V DC robot input (12 V nom.)</text>
-  <text x="46" y="242" class="svg-tiny">Built-in voltage, current &amp; watt sensing</text>
+  <text x="46" y="211" class="svg-mono" fill="var(--warn)">3-Source Diode-OR Power</text>
+  <text x="46" y="228" class="svg-tiny">2.5–36 V DC (42 V max) + Passive PoE</text>
+  <text x="46" y="242" class="svg-tiny">+ USB-C failover + power monitor</text>
 
   <!-- Right: I/O & Ring -->
   <rect x="568" y="54" width="218" height="58" rx="2" fill="var(--surface-1)" stroke="var(--accent)" />
@@ -97,20 +97,20 @@ export const VISUALS: Record<VisualId, string> = {
   <text x="580" y="105" class="svg-tiny">LED Studio / PDLib custom animations</text>
 
   <rect x="568" y="122" width="218" height="58" rx="2" fill="var(--surface-1)" stroke="var(--border-strong)" />
-  <text x="580" y="143" class="svg-mono">Gigabit Ethernet + PoE</text>
+  <text x="580" y="143" class="svg-mono">100 Mbps Ethernet + Passive PoE</text>
   <text x="580" y="160" class="svg-tiny">Single-cable FRC radio/switch link</text>
   <text x="580" y="173" class="svg-tiny">Orion :9200 · Web :5800 · MJPEG</text>
 
   <rect x="568" y="190" width="218" height="68" rx="2" fill="var(--surface-1)" stroke="var(--border-strong)" />
-  <text x="580" y="211" class="svg-mono">USB-C (Boot/NCM) + USB Host</text>
-  <text x="580" y="228" class="svg-tiny">Direct laptop tether, USB Boot flash,</text>
-  <text x="580" y="242" class="svg-tiny">&amp; hot-plug UVC / stereo cameras</text>
+  <text x="580" y="211" class="svg-mono">2× Locking USB-C + 1× USB-A</text>
+  <text x="580" y="228" class="svg-tiny">Direct desktop tether, USB Boot,</text>
+  <text x="580" y="242" class="svg-tiny">&amp; multi-cam / external USB cameras</text>
 
   <!-- Bottom thermal strip -->
   <rect x="296" y="202" width="228" height="56" rx="2" fill="var(--surface-2)" stroke="var(--border)" />
-  <text x="312" y="223" class="svg-mono">CNC Anodized Thermal Chassis</text>
-  <text x="312" y="240" class="svg-tiny">Direct chassis heat coupling · rigid</text>
-  <text x="312" y="252" class="svg-tiny">mounting prevents extrinsic drift</text>
+  <text x="312" y="223" class="svg-mono">Anodized CNC Aluminum (PWM Fan)</text>
+  <text x="312" y="240" class="svg-tiny">60.0×45.0×30.7 mm · Active cooling</text>
+  <text x="312" y="252" class="svg-tiny">&amp; #10-32 (38.5×23.5 mm) mounting</text>
 
   <!-- Lines -->
   <line x1="252" y1="83" x2="296" y2="95" stroke="var(--info)" stroke-width="1.5" />

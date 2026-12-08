@@ -1384,177 +1384,202 @@ function makeSystemcoreTopSilkscreenTexture(): { map: THREE.CanvasTexture; rough
   ctx.lineWidth = 4;
   ctx.strokeRect(18, 18, W - 36, H - 36);
 
-  // 2. Top-row dark port recesses & crisp white silkscreen markings (Beta layout)
-  const drawDarkSlot = (x: number, y: number, w: number, h: number, r = 8) => {
+  // 2. Top-row dark port recesses & crisp white silkscreen markings (measured directly from systemcore.glb CAD vertices)
+  const drawDarkSlot = (x: number, y: number, w: number, h: number, r = 6) => {
     ctx.fillStyle = "#101319";
     ctx.beginPath();
     ctx.roundRect(x, y, w, h, r);
     ctx.fill();
-    ctx.strokeStyle = "rgba(255,255,255,0.16)";
-    ctx.lineWidth = 3;
+    ctx.strokeStyle = "rgba(255,255,255,0.14)";
+    ctx.lineWidth = 2.5;
     ctx.stroke();
   };
 
-  // CONF pinhole + PWR/BRIDGE + LINK USB-C + 5 CAN BUS (S0..S4)
+  // CONF pinhole (CAD center u=0.1310, cv=0.1036, inner hole w=0.0376)
   ctx.fillStyle = "#0e1116";
   ctx.beginPath();
-  ctx.arc(W * 0.145, H * 0.115, 22, 0, Math.PI * 2);
-  ctx.fill();
-  drawDarkSlot(W * 0.195, H * 0.045, W * 0.075, H * 0.165, 10);
-  drawDarkSlot(W * 0.305, H * 0.045, W * 0.115, H * 0.145, 20);
-  // Metallic USB-C tongue inside LINK
-  ctx.fillStyle = "#9ca3af";
-  ctx.beginPath();
-  ctx.roundRect(W * 0.326, H * 0.098, W * 0.072, H * 0.036, 12);
+  ctx.arc(W * 0.131, H * 0.1036, 34, 0, Math.PI * 2);
   ctx.fill();
 
-  const canXs = [0.465, 0.558, 0.651, 0.744, 0.837];
-  canXs.forEach((ux, i) => {
-    drawDarkSlot(W * ux, H * 0.048, W * 0.068, H * 0.132, 8);
+  // PWR / BRIDGE (CAD inner recess u=[0.1831..0.2600], cv=[0.0386..0.2280], center u=0.2231)
+  drawDarkSlot(W * 0.184, H * 0.04, W * 0.075, H * 0.188, 6);
+
+  // LINK USB-C (CAD inner recess u=[0.2895..0.3960], cv=[0.0370..0.1800], center u=0.3413)
+  drawDarkSlot(W * 0.29, H * 0.038, W * 0.106, H * 0.142, 22);
+  // Metallic USB-C tongue inside LINK (CAD tongue u=[0.3095..0.3765], cv=[0.0820..0.1255])
+  ctx.fillStyle = "#9ca3af";
+  ctx.beginPath();
+  ctx.roundRect(W * 0.31, H * 0.084, W * 0.066, H * 0.04, 12);
+  ctx.fill();
+
+  // 5 CAN BUS ports S0..S4 (CAD centers u=[0.4638, 0.5649, 0.6660, 0.7671, 0.8682], inner pocket w=0.050, cv=[0.049..0.152])
+  const canCenters = [0.4638, 0.5649, 0.666, 0.7671, 0.8682];
+  canCenters.forEach((uc, i) => {
+    drawDarkSlot(W * (uc - 0.0245), H * 0.05, W * 0.049, H * 0.101, 5);
     // Crisp silver pin highlights inside CAN jack
     ctx.fillStyle = "#cbd5e1";
-    ctx.fillRect(W * (ux + 0.018), H * 0.085, 12, 24);
-    ctx.fillRect(W * (ux + 0.042), H * 0.085, 12, 24);
+    ctx.fillRect(W * (uc - 0.011), H * 0.082, 10, 22);
+    ctx.fillRect(W * (uc + 0.006), H * 0.082, 10, 22);
     ctx.fillStyle = "#e2e8f0";
-    ctx.font = "600 24px 'IBM Plex Sans', system-ui, sans-serif";
+    ctx.font = "600 22px 'IBM Plex Sans', system-ui, sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText(`S${i}`, W * (ux + 0.034), H * 0.215);
+    ctx.fillText(`S${i}`, W * uc, H * 0.197);
   });
 
   // 3. Center recessed glossy OLED bezel + Green PWR, Yellow MODE, Red STATUS LED bars
+  // Exact CAD recess: outer bezel u=[0.2622..0.5174], cv=[0.2972..0.5338]
   ctx.fillStyle = "#07090d";
   ctx.beginPath();
-  ctx.roundRect(W * 0.295, H * 0.31, W * 0.255, H * 0.235, 16);
+  ctx.roundRect(W * 0.2622, H * 0.2972, W * 0.2552, H * 0.2366, 16);
   ctx.fill();
   ctx.strokeStyle = "rgba(255,255,255,0.14)";
   ctx.lineWidth = 3;
   ctx.stroke();
   rctx.fillStyle = "#181818"; // Glossy glass roughness
-  rctx.fillRect(W * 0.295, H * 0.31, W * 0.255, H * 0.235);
+  rctx.fillRect(W * 0.2622, H * 0.2972, W * 0.2552, H * 0.2366);
 
-  // LED indicator bars (PWR green, MODE yellow, STATUS red) cleanly centered inside bezel
-  const leds: [number, string, string][] = [
-    [0.335, "#22c55e", "PWR"],
-    [0.398, "#eab308", "MODE"],
-    [0.461, "#ef4444", "STATUS"],
+  // LED indicator bars aligned to exact CAD recesses: u=[0.2793..0.3189], cv=[0.330..0.373], [0.394..0.437], [0.458..0.502]
+  const leds: [number, number, string, string][] = [
+    [0.33, 0.043, "#22c55e", "PWR"],
+    [0.394, 0.043, "#eab308", "MODE"],
+    [0.458, 0.044, "#ef4444", "STATUS"],
   ];
   ctx.textAlign = "right";
-  ctx.font = "600 22px 'IBM Plex Sans', system-ui, sans-serif";
-  for (const [vy, col, lbl] of leds) {
+  ctx.font = "600 21px 'IBM Plex Sans', system-ui, sans-serif";
+  for (const [vy, vh, col, lbl] of leds) {
     ctx.fillStyle = col;
     ctx.beginPath();
-    ctx.roundRect(W * 0.312, H * vy, W * 0.040, H * 0.036, 5);
+    ctx.roundRect(W * 0.2795, H * vy, W * 0.0392, H * vh, 5);
     ctx.fill();
     ctx.fillStyle = "#cbd5e1";
-    ctx.fillText(lbl, W * 0.282, H * (vy + 0.028));
+    ctx.fillText(lbl, W * 0.25, H * (vy + vh * 0.5 + 0.007));
   }
-  // Subtle recessed OLED viewport glass sheen
-  const oledGrad = ctx.createLinearGradient(W * 0.37, H * 0.33, W * 0.535, H * 0.52);
+  // Subtle recessed OLED viewport glass sheen aligned to exact CAD viewport u=[0.3300..0.5003], cv=[0.3295..0.5015]
+  const oledGrad = ctx.createLinearGradient(W * 0.33, H * 0.33, W * 0.5, H * 0.502);
   oledGrad.addColorStop(0, "#101622");
   oledGrad.addColorStop(0.45, "#05070c");
   oledGrad.addColorStop(1, "#0b111d");
   ctx.fillStyle = oledGrad;
   ctx.beginPath();
-  ctx.roundRect(W * 0.372, H * 0.332, W * 0.162, H * 0.19, 8);
+  ctx.roundRect(W * 0.33, H * 0.3295, W * 0.1703, H * 0.172, 8);
   ctx.fill();
   ctx.strokeStyle = "rgba(148,163,184,0.22)";
   ctx.lineWidth = 2;
   ctx.stroke();
 
-  // 4. Bright brushed stainless-steel RJ45 Gigabit Ethernet jack (far right)
-  const rjX = W * 0.822;
-  const rjY = H * 0.295;
-  const rjW = W * 0.145;
-  const rjH = H * 0.250;
+  // 4. Bright brushed stainless-steel RJ45 Gigabit Ethernet jack (exact CAD bounds u=[0.8050..0.9884], cv=[0.2553..0.5685])
+  const rjX = W * 0.805;
+  const rjY = H * 0.2553;
+  const rjW = W * 0.1834;
+  const rjH = H * 0.3132;
   ctx.fillStyle = "#cbd5e1";
   ctx.beginPath();
   ctx.roundRect(rjX, rjY, rjW, rjH, 10);
   ctx.fill();
   rctx.fillStyle = "#3c3c3c";
   rctx.fillRect(rjX, rjY, rjW, rjH);
-  // Inner Ethernet cavity + gold pins + green/amber link LEDs
+  // Inner Ethernet cavity matching CAD recess u=[0.8188..0.9746], cv=[0.2814..0.5424] + gold pins + green/amber link LEDs
+  const rjInX = W * 0.822;
+  const rjInY = H * 0.284;
+  const rjInW = W * 0.146;
+  const rjInH = H * 0.256;
   ctx.fillStyle = "#181c23";
   ctx.beginPath();
-  ctx.roundRect(rjX + 36, rjY + 34, rjW - 58, rjH - 68, 6);
+  ctx.roundRect(rjInX, rjInY, rjInW, rjInH, 6);
   ctx.fill();
   ctx.fillStyle = "#d97706";
   for (let p = 0; p < 8; p++) {
-    ctx.fillRect(rjX + 52 + p * 22, rjY + 52, 8, 44);
+    ctx.fillRect(rjInX + 26 + p * 26, rjInY + 24, 9, 46);
   }
   ctx.fillStyle = "#22c55e";
-  ctx.fillRect(rjX + rjW - 22, rjY + 26, 12, 26);
+  ctx.fillRect(rjX + rjW - 24, rjY + 28, 13, 28);
   ctx.fillStyle = "#f59e0b";
-  ctx.fillRect(rjX + rjW - 22, rjY + rjH - 52, 12, 26);
+  ctx.fillRect(rjX + rjW - 24, rjY + rjH - 56, 13, 28);
 
-  // 5. Bottom-row RSL + 6 SMART I/O + 4 Blue USB 3.0 Type-A + 2 Brass Inserts + 2 I2C
-  drawDarkSlot(W * 0.055, H * 0.725, W * 0.068, H * 0.155, 8);
-  for (let i = 0; i < 6; i++) {
-    const ux = 0.165 + i * 0.058;
-    drawDarkSlot(W * ux, H * 0.755, W * 0.048, H * 0.185, 6);
+  // 5. Bottom-row RSL + 6 SMART I/O + 4 Blue USB 3.0 Type-A + 2 Brass Inserts + 2 I2C (exact CAD coordinates)
+  // RSL inner pocket u=[0.0347..0.0835], cv=[0.7525..0.8555], center u=0.0591
+  drawDarkSlot(W * 0.035, H * 0.753, W * 0.048, H * 0.102, 5);
+
+  // 6 SMART I/O ports (CAD centers u=[0.1556, 0.2085, 0.2614, 0.3143, 0.3672, 0.4202], inner pocket w=0.0487, cv=[0.8141..0.9551])
+  const smartIoCenters = [0.1556, 0.2085, 0.2614, 0.3143, 0.3672, 0.4202];
+  smartIoCenters.forEach((uc, i) => {
+    drawDarkSlot(W * (uc - 0.021), H * 0.822, W * 0.042, H * 0.124, 5);
     ctx.fillStyle = "#e2e8f0";
-    ctx.font = "600 24px 'IBM Plex Sans', system-ui, sans-serif";
+    ctx.font = "600 23px 'IBM Plex Sans', system-ui, sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText(String(i), W * (ux + 0.024), H * 0.735);
-  }
+    ctx.fillText(String(i), W * uc, H * 0.762);
+  });
 
-  // Raised USB 3.0 quad housing + royal blue USB 3.0 tongues
+  // Raised USB 3.0 quad housing (CAD outer bezel u=[0.5259..0.8463], cv=[0.7086..0.9505], center u=0.6861)
   ctx.fillStyle = "#23272f";
   ctx.beginPath();
-  ctx.roundRect(W * 0.565, H * 0.695, W * 0.285, H * 0.245, 14);
+  ctx.roundRect(W * 0.5259, H * 0.7086, W * 0.3204, H * 0.2419, 14);
   ctx.fill();
-  ctx.strokeStyle = "rgba(255,255,255,0.16)";
+  ctx.strokeStyle = "rgba(255,255,255,0.14)";
   ctx.lineWidth = 3;
   ctx.stroke();
-  for (let i = 0; i < 4; i++) {
-    const ux = 0.588 + i * 0.066;
-    drawDarkSlot(W * ux, H * 0.728, W * 0.046, H * 0.185, 5);
-    // Authentic royal-blue USB 3.0 tongue
+
+  // 4 USB 3.0 Type-A slots (CAD openings u_center=[0.5625, 0.6449, 0.7273, 0.8097], w=0.0422, cv=[0.7379..0.9211])
+  const usbCenters = [0.5625, 0.6449, 0.7273, 0.8097];
+  usbCenters.forEach((uc, i) => {
+    const sx = W * (uc - 0.0211);
+    const sy = H * 0.7379;
+    const sw = W * 0.0422;
+    const sh = H * 0.1832;
+    drawDarkSlot(sx, sy, sw, sh, 4);
+    // Authentic royal-blue USB 3.0 tongue aligned strictly inside each CAD slot
     ctx.fillStyle = "#2563eb";
-    ctx.fillRect(W * (ux + 0.008), H * 0.745, W * 0.014, H * 0.15);
+    ctx.fillRect(W * (uc - 0.0165), H * 0.75, W * 0.013, H * 0.159);
     // Silver shell rim
     ctx.strokeStyle = "#cbd5e1";
     ctx.lineWidth = 4;
-    ctx.strokeRect(W * ux, H * 0.728, W * 0.046, H * 0.185);
+    ctx.strokeRect(sx, sy, sw, sh);
     ctx.fillStyle = "#e2e8f0";
-    ctx.font = "600 24px 'IBM Plex Sans', system-ui, sans-serif";
+    ctx.font = "600 23px 'IBM Plex Sans', system-ui, sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText(String(i), W * (ux + 0.023), H * 0.672);
-  }
+    ctx.fillText(String(i), W * uc, H * 0.634);
+  });
 
-  // 2 Brass/Gold heat-set inserts flanking the USB-A bank (matching Beta hardware)
-  for (const bx of [0.542, 0.872]) {
+  // 2 Brass/Gold heat-set inserts flanking the USB-A bank (exact CAD hole centers u=[0.4979, 0.8742], cv=0.9274)
+  for (const bx of [0.4979, 0.8742]) {
     ctx.fillStyle = "#d4a017";
     ctx.beginPath();
-    ctx.arc(W * bx, H * 0.885, 22, 0, Math.PI * 2);
+    ctx.arc(W * bx, H * 0.9274, 29, 0, Math.PI * 2);
     ctx.fill();
+    rctx.fillStyle = "#484848";
+    rctx.beginPath();
+    rctx.arc(W * bx, H * 0.9274, 29, 0, Math.PI * 2);
+    rctx.fill();
     ctx.fillStyle = "#111318";
     ctx.beginPath();
-    ctx.arc(W * bx, H * 0.885, 11, 0, Math.PI * 2);
+    ctx.arc(W * bx, H * 0.9274, 15, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // 2 I2C ports (bottom right)
-  for (let i = 0; i < 2; i++) {
-    const ux = 0.865 + i * 0.048;
-    drawDarkSlot(W * ux, H * 0.675, W * 0.040, H * 0.175, 6);
+  // 2 I2C ports (exact CAD centers u=[0.8858, 0.9387], inner pockets w=0.0487, cv=[0.6766..0.8531])
+  const i2cCenters = [0.8858, 0.9387];
+  i2cCenters.forEach((uc, i) => {
+    drawDarkSlot(W * (uc - 0.021), H * 0.685, W * 0.042, H * 0.158, 5);
     ctx.fillStyle = "#e2e8f0";
     ctx.font = "600 22px 'IBM Plex Sans', system-ui, sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText(String(i), W * (ux + 0.02), H * 0.652);
-  }
+    ctx.fillText(String(i), W * uc, H * 0.642);
+  });
 
-  // 6. Crisp white port silkscreen labels (let the real 3D debossed CAD FIRST & LIMELIGHT SYSTEMCORE relief shine cleanly without double-vision)
+  // 6. Crisp white port silkscreen labels centered directly on each measured port bank
   ctx.fillStyle = "#f1f5f9";
   ctx.textAlign = "center";
-  ctx.font = "700 24px 'IBM Plex Sans', system-ui, sans-serif";
-  ctx.fillText("CONF", W * 0.145, H * 0.198);
-  ctx.fillText("PWR / BRIDGE", W * 0.232, H * 0.256);
-  ctx.fillText("LINK", W * 0.362, H * 0.232);
-  ctx.fillText("CAN BUS", W * 0.651, H * 0.264);
-  ctx.fillText("RSL", W * 0.089, H * 0.695);
-  ctx.fillText("SMART I/O", W * 0.34, H * 0.675);
-  ctx.fillText("USB", W * 0.708, H * 0.625);
-  ctx.fillText("I²C", W * 0.908, H * 0.608);
+  ctx.font = "700 22px 'IBM Plex Sans', system-ui, sans-serif";
+  ctx.fillText("CONF", W * 0.131, H * 0.188);
+  ctx.font = "700 20px 'IBM Plex Sans', system-ui, sans-serif";
+  ctx.fillText("PWR / BRIDGE", W * 0.2231, H * 0.281);
+  ctx.font = "700 23px 'IBM Plex Sans', system-ui, sans-serif";
+  ctx.fillText("LINK", W * 0.3413, H * 0.236);
+  ctx.fillText("CAN BUS", W * 0.666, H * 0.248);
+  ctx.fillText("RSL", W * 0.0591, H * 0.71);
+  ctx.fillText("SMART I/O", W * 0.2879, H * 0.712);
+  ctx.fillText("USB", W * 0.6861, H * 0.592);
+  ctx.fillText("I²C", W * 0.9123, H * 0.602);
 
   const map = new THREE.CanvasTexture(c);
   map.colorSpace = THREE.SRGBColorSpace;
@@ -1680,15 +1705,21 @@ function buildSystemcoreMultiMaterialGeometry(src: THREE.BufferGeometry): THREE.
     let matIdx = 6; // Default matte charcoal anodized walls
     if (nz < -0.72 && zn < 0.25) {
       matIdx = 5; // Machined satin aluminum backplate
-    } else if (u >= 0.81 && u <= 0.97 && v >= 0.45 && v <= 0.74 && zn > 0.45) {
-      matIdx = nz > 0.75 && zn > 0.88 ? 0 : 1; // Stainless RJ45 cage walls + textured top
-    } else if (u >= 0.36 && u <= 0.55 && v >= 0.46 && v <= 0.69 && zn > 0.45 && zn < 0.84) {
-      matIdx = 2; // Glossy recessed OLED glass
-    } else if (u >= 0.57 && u <= 0.85 && v >= 0.06 && v <= 0.30 && zn > 0.32 && zn < 0.72) {
-      matIdx = 3; // Royal-blue USB 3.0 recessed tongues only (keeps outer quad bezel clean charcoal)
+    } else if (u >= 0.802 && u <= 0.992 && v >= 0.428 && v <= 0.748 && zn > 0.35) {
+      if (nz > 0.75 && zn > 0.92) {
+        matIdx = 0; // Brushed stainless RJ45 top faceplate + gold pins + link LEDs
+      } else if (u >= 0.818 && u <= 0.975 && v >= 0.456 && v <= 0.720) {
+        matIdx = 4; // Uniform dark recessed RJ45 Ethernet jack cavity & inner walls
+      } else {
+        matIdx = 1; // Gleaming brushed stainless RJ45 outer cage walls
+      }
+    } else if (u >= 0.329 && u <= 0.502 && v >= 0.497 && v <= 0.672 && zn > 0.70 && zn < 0.809) {
+      matIdx = 2; // Glossy recessed OLED display glass (leaves 3 CAD LED bars on textured topFace)
+    } else if (u >= 0.535 && u <= 0.838 && v >= 0.068 && v <= 0.273 && nz <= 0.68 && zn > 0.32 && zn < 0.98) {
+      matIdx = 4; // Dark recessed USB 3.0 inner slot walls (royal-blue tongues sit crisply on topFace)
     } else if (nz > 0.68 && zn > 0.58) {
       matIdx = 0; // Top face with high-DPI planar-UV silkscreen
-    } else if (zn > 0.25 && zn < 0.82 && (v > 0.78 || v < 0.28)) {
+    } else if (zn > 0.25 && zn < 0.82 && (v > 0.74 || v < 0.30)) {
       matIdx = 4; // Recessed top/bottom connector interiors
     }
     buckets[matIdx]!.push(t);

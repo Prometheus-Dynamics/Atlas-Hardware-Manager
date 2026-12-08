@@ -687,7 +687,8 @@
   }
 
   // ── Layout, Floating Preview Window & Resizable Splitter State ──────────────
-  let viewMode = $state<"graph" | "simple">("graph");
+  // Default to the dynamic graph-I/O Simple view; users can toggle to the underlying Graph editor anytime.
+  let viewMode = $state<"graph" | "simple">("simple");
   let showLeftPanel = $state(typeof window !== "undefined" ? window.innerWidth >= 1120 : true);
   let leftTab = $state<"graphs" | "palette">("graphs");
   let showInspector = $state(typeof window !== "undefined" ? window.innerWidth >= 1040 : true);
@@ -2151,22 +2152,35 @@
     return realCameras[0] ?? null;
   });
 
-  // Strict per-camera / per-pipeline overlay match guards:
-  // - Never draw AprilTag boxes on ML/Depth previews or on a non-matching camera
-  // - Never draw ML HUD on a non-matching camera
+  // Strict per-pipeline modality & per-camera overlay match guards:
+  // - AprilTag / fiducial pipeline -> AprilTag SVG only (NEVER ML HUD)
+  // - ML pipeline -> ML overlay only (NEVER AprilTag boxes)
+  // - Stereo / Depth pipeline -> stereo preview only (NEVER AprilTag boxes or ML HUD)
   const tagsMatchActivePreview = $derived.by(() => {
     if (isSelectedMlPipe || isSelectedDepthPipe) return false;
     if (!apriltagSourceCamera || !activeCamera) return true;
     return cameraMatchesTarget(activeCamera, apriltagSourceCamera);
   });
   const mlMatchesActivePreview = $derived.by(() => {
-    if (isSelectedDepthPipe) return false;
+    if (!isSelectedMlPipe) return false;
     if (!liveMlPayload) return false;
     if (liveMlPayload.camera && activeCamera) {
       return cameraMatchesTarget(activeCamera, liveMlPayload.camera);
     }
     return true;
   });
+
+  // Dynamic graph I/O descriptors for the first-class Simple view
+  const graphInputNodes = $derived(
+    activePipe.nodes.filter(
+      (n) => isSingleCamNode(n.catalogId) || isStereoCamNode(n.catalogId) || isDynamicLemnosNode(n.catalogId),
+    ),
+  );
+  const graphOutputNodes = $derived(
+    activePipe.nodes.filter(
+      (n) => n.outputs.length === 0 || /(?:publish|sink|export|nt4|orion|preview)/i.test(n.catalogId),
+    ),
+  );
 
   // The preview topic of the board's first Styx camera, as `styx.list` names it (`preview_topic`): used when the
   // board lists no camera topic to pick. The name is the image's to set, so it is read, never formed.
@@ -3380,17 +3394,18 @@
     {/if}
 
     {#if viewMode === "simple"}
-      <!-- Pipeline-First Simple View with Resizable Splitters, Expand/Restore, Pop-out & Live Annotated Stream -->
+      <!-- Pipeline-First Simple View (Default) built dynamically from the active graph's I/O & exposed parameters -->
       <div
         class="simple-grid"
         class:expanded={previewExpanded}
+        data-pipeline-simple-view
         style={!previewExpanded ? `grid-template-columns: minmax(0, 1fr) 6px ${simpleTuneWidth}px` : undefined}
       >
         <div class="simple-stage-col">
           <div class="simple-cam-bar">
             <span class="faint">Camera:</span>
-            {#if cameras.length > 0}
-              {#each cameras as cam (cam.id)}
+            {#if realCameras.length > 0}
+              {#each realCameras as cam (cam.id)}
                 <button
                   type="button"
                   class="btn sm {activePipe.cameraIds.includes(cam.id) || activeCamera?.id === cam.id ? 'pri' : 'quiet'}"
@@ -3411,18 +3426,12 @@
               <Icon name={showOverlay ? "eye" : "eyeOff"} />
               {showOverlay ? "Overlay" : "Raw"}
             </button>
-            <span class="chip {previewStreamLive || camStatus === 'live' ? 'ok' : 'neu'} mono">
-              {#if previewStreamLive}
-                pipeline.preview · live
-              {:else if camStatus === "live"}
-                Live · {streamFps} fps
-              {:else}
-                {estFps} fps est
-              {/if}
+            <span
+              class="chip {previewStreamLive || camStatus === 'live' ? 'ok' : 'neu'} mono"
+              data-pipeline-rates
+            >
+              {camStatus === "live" && streamFps > 0 ? `camera ${streamFps} fps` : `${estFps} fps est`}{resultRateText ? ` · ${resultRateText}` : ""}
             </span>
-            {#if resultRateText}
-              <span class="chip {missedResults > 0 ? 'warn' : 'ok'} mono" data-pipeline-result-rate>{resultRateText}</span>
-            {/if}
             <button
               type="button"
               class="btn sm quiet"
@@ -3442,7 +3451,7 @@
             </button>
           </div>
 
-          <div class="simple-video" data-pipeline-preview>
+          <div class="simple-video" data-pipeline-preview data-pipeline-preview-pane>
             {#if activePreviewSrc}
               <img
                 class="simple-img"
@@ -3485,19 +3494,25 @@
                 {#if previewStreamLive}
                   PIPELINE.PREVIEW · LIVE
                 {:else if isActiveRunning}
-                  ANNOTATED · RUNNING
+                  {isSelectedMlPipe ? "AI ML · RUNNING" : isSelectedDepthPipe ? "STEREO DEPTH · RUNNING" : "ANNOTATED · RUNNING"}
                 {:else}
                   PREVIEW · STORED
                 {/if}
               </span>
               <span class="hud-pill neu">
-                {`${pipelineKind === "fiducial" ? activeTagFamily : "HSV / Contour"} · ${liveDetections.length} locked`}
+                {#if isSelectedMlPipe}
+                  {liveMlPayload?.classes?.length ? `${liveMlPayload.classes.length} classes` : liveMlPayload?.detections?.length ? `${liveMlPayload.detections.length} objects` : "Awaiting inference"}
+                {:else if isSelectedDepthPipe}
+                  Depth &amp; 3D Map stream
+                {:else}
+                  {`${pipelineKind === "fiducial" ? activeTagFamily : "HSV / Contour"} · ${liveDetections.length} ${liveDetections.length === 1 ? "tag" : "tags"}`}
+                {/if}
               </span>
             </div>
           </div>
 
           {#if !previewExpanded}
-            <!-- Pointer-Captured Horizontal Splitter between Video Preview & Live Detections -->
+            <!-- Pointer-Captured Horizontal Splitter between Video Preview & Live Results -->
             <div
               class="split-bar-h"
               class:dragging={activeSplitDrag === "simple-h"}
@@ -3512,46 +3527,114 @@
               <span class="split-grip-h"></span>
             </div>
 
-            <!-- Live Detections Table -->
+            <!-- Modality-Aware Live Results Card -->
             <div class="det-card" style="height:{simpleDetHeight}px">
-              <div class="det-head">
-                <b>Live Detections</b>
-                <span class="chip {isDetectionsLive ? 'ok' : 'neu'} mono">
-                  {liveDetections.length} {liveDetections.length === 1 ? "target" : "targets"}{isDetectionsLive ? " · live" : ""}
-                </span>
-                <span class="sp"></span>
-                <span class="faint mono" style="font-size:10.5px">
-                  Frame time: {totalMs.toFixed(2)} ms ({totalUs} µs)
-                </span>
-              </div>
-              <div class="det-tbl mono">
-                <div class="det-row det-h">
-                  <span>Target</span><span>Family</span><span>Pose (X, Y, Z)</span><span>Yaw</span><span>Ham / Margin</span>
+              {#if isSelectedMlPipe}
+                <div class="det-head">
+                  <b>Live AI Output</b>
+                  <span class="chip {liveMlPayload ? 'ok' : 'neu'} mono">
+                    {liveMlPayload ? `${(liveMlPayload.fps ?? 0).toFixed(0)} fps · ${(liveMlPayload.accelerator ?? "CPU").toUpperCase()}` : "Standby"}
+                  </span>
+                  <span class="sp"></span>
+                  <button type="button" class="btn sm quiet" onclick={openModelsModal}>
+                    <Icon name="chip" />Models
+                  </button>
+                  <span class="faint mono" style="font-size:10.5px">
+                    Frame time: {totalMs.toFixed(2)} ms ({totalUs} µs)
+                  </span>
                 </div>
-                {#if liveDetections.length === 0}
-                  <div class="faint" style="padding:10px 0;font-size:11px">
-                    No fiducial targets currently detected in view.
-                  </div>
-                {:else}
-                  {#each liveDetections as d (d.id)}
-                    <div class="det-row">
-                      <b>{d.label}</b>
-                      <span>{d.family}</span>
-                      <span>{d.poseX.toFixed(2)}, {d.poseY.toFixed(2)}, {d.poseZ.toFixed(2)} m</span>
-                      <span>{d.yawDeg.toFixed(1)}°</span>
-                      <span class="ok-txt">
-                        {d.hamming !== undefined ? `h:${d.hamming} · ` : ""}{d.margin.toFixed(1)}
-                      </span>
+                <div class="det-tbl mono">
+                  {#if liveMlPayload?.classes && liveMlPayload.classes.length > 0}
+                    <div class="det-row det-h">
+                      <span>Class</span><span>Confidence</span><span>Accel</span><span>Stage Timing</span><span>Camera</span>
                     </div>
-                  {/each}
-                {/if}
-              </div>
+                    {#each liveMlPayload.classes.slice(0, 5) as cls, idx (idx)}
+                      <div class="det-row">
+                        <b>{cls.label ?? `class ${cls.class_id ?? idx}`}</b>
+                        <span class="ok-txt">{Math.round((cls.confidence ?? 0) * 100)}%</span>
+                        <span>{(liveMlPayload.accelerator ?? "cpu").toUpperCase()}</span>
+                        <span>{liveMlPayload.timing_us?.infer ? `${(liveMlPayload.timing_us.infer / 1000).toFixed(1)} ms infer` : "—"}</span>
+                        <span class="faint ell">{liveMlPayload.camera ?? activeCamera?.name ?? "—"}</span>
+                      </div>
+                    {/each}
+                  {:else if liveMlPayload?.detections && liveMlPayload.detections.length > 0}
+                    <div class="det-row det-h">
+                      <span>Object</span><span>Confidence</span><span>Box (x1, y1, x2, y2)</span><span>Accel</span><span>Camera</span>
+                    </div>
+                    {#each liveMlPayload.detections.slice(0, 5) as d, idx (idx)}
+                      <div class="det-row">
+                        <b>{d.label ?? `class ${d.class_id ?? idx}`}</b>
+                        <span class="ok-txt">{Math.round((d.confidence ?? 0) * 100)}%</span>
+                        <span>{Array.isArray(d.bbox) ? d.bbox.map((v) => Math.round(Number(v))).join(", ") : "—"}</span>
+                        <span>{(liveMlPayload.accelerator ?? "cpu").toUpperCase()}</span>
+                        <span class="faint ell">{liveMlPayload.camera ?? activeCamera?.name ?? "—"}</span>
+                      </div>
+                    {/each}
+                  {:else}
+                    <div class="faint" style="padding:10px 0;font-size:11px">
+                      {isActiveRunning ? "Waiting for live AI inference output from board…" : "Activate this AI pipeline to stream live classifications or bounding boxes."}
+                    </div>
+                  {/if}
+                </div>
+              {:else if isSelectedDepthPipe}
+                <div class="det-head">
+                  <b>Live Depth &amp; 3D Output</b>
+                  <span class="chip {isActiveRunning ? 'ok' : 'neu'} mono">
+                    {isActiveRunning ? "Streaming" : "Stored"}
+                  </span>
+                  <span class="sp"></span>
+                  {#if onNavigate}
+                    <button type="button" class="btn sm pri" onclick={() => onNavigate("depth3d")}>
+                      <Icon name="cube" />Open Depth Overlay →
+                    </button>
+                  {/if}
+                  <span class="faint mono" style="font-size:10.5px">
+                    Frame time: {totalMs.toFixed(2)} ms ({totalUs} µs)
+                  </span>
+                </div>
+                <div class="faint mono" style="padding:10px 12px;font-size:11px;line-height:1.5">
+                  Stereo depth grids &amp; 3D point clouds publish over Orion to the <b>3D &amp; Depth</b> workspace. Source camera: <b>{depthSourceCamera ?? activeCamera?.name ?? activePipe.cameraIds.join(", ")}</b>.
+                </div>
+              {:else}
+                <div class="det-head">
+                  <b>Live Detections</b>
+                  <span class="chip {isDetectionsLive ? 'ok' : 'neu'} mono">
+                    {liveDetections.length} {liveDetections.length === 1 ? "tag" : "tags"}{isDetectionsLive ? " · live" : ""}
+                  </span>
+                  <span class="sp"></span>
+                  <span class="faint mono" style="font-size:10.5px">
+                    Frame time: {totalMs.toFixed(2)} ms ({totalUs} µs)
+                  </span>
+                </div>
+                <div class="det-tbl mono">
+                  <div class="det-row det-h">
+                    <span>Target</span><span>Family</span><span>Pose (X, Y, Z)</span><span>Yaw</span><span>Ham / Margin</span>
+                  </div>
+                  {#if liveDetections.length === 0}
+                    <div class="faint" style="padding:10px 0;font-size:11px">
+                      No fiducial targets currently detected in view.
+                    </div>
+                  {:else}
+                    {#each liveDetections as d (d.id)}
+                      <div class="det-row">
+                        <b>{d.label}</b>
+                        <span>{d.family}</span>
+                        <span>{d.poseX.toFixed(2)}, {d.poseY.toFixed(2)}, {d.poseZ.toFixed(2)} m</span>
+                        <span>{d.yawDeg.toFixed(1)}°</span>
+                        <span class="ok-txt">
+                          {d.hamming !== undefined ? `h:${d.hamming} · ` : ""}{d.margin.toFixed(1)}
+                        </span>
+                      </div>
+                    {/each}
+                  {/if}
+                </div>
+              {/if}
             </div>
           {/if}
         </div>
 
         {#if !previewExpanded}
-          <!-- Pointer-Captured Vertical Splitter between Preview Stage & Parameters -->
+          <!-- Pointer-Captured Vertical Splitter between Preview Stage & Graph I/O Parameters -->
           <div
             class="split-bar-v"
             class:dragging={activeSplitDrag === "simple-v"}
@@ -3566,13 +3649,116 @@
             <span class="split-grip-v"></span>
           </div>
 
-          <!-- Simple Tuning Parameters (auto-surfaced from pipeline nodes, live-patched via board.pipeline.patch!) -->
-          <aside class="simple-tune">
+          <!-- Dynamic Graph I/O & Parameters Panel (Inputs -> Node Params -> Outputs + Open Graph Editor) -->
+          <aside class="simple-tune" data-pipeline-simple-io>
             <div class="tune-head">
-              <b>Pipeline Parameters</b>
-              <HelpTip text="Tunable parameters surfaced directly from the nodes in this pipeline. Changes patch live on board." />
+              <b>Pipeline Controls &amp; I/O</b>
+              <span class="sp"></span>
+              <button
+                type="button"
+                class="btn sm quiet"
+                title="Open underlying node graph editor"
+                onclick={() => (viewMode = "graph")}
+              >
+                <Icon name="layers" />Edit Graph
+              </button>
             </div>
             <div class="tune-scroll">
+              <!-- Graph Inputs (dynamically surfaced from camera/sensor source nodes) -->
+              {#if graphInputNodes.length > 0}
+                <div class="tune-group" style="border-left:3px solid #38bdf8">
+                  <div class="tune-g-title">
+                    <span>Inputs</span>
+                    <span class="src-pill src-styx">SOURCE</span>
+                  </div>
+                  <div class="tune-params">
+                    {#each graphInputNodes as srcNode (srcNode.uid)}
+                      {#if isSingleCamNode(srcNode.catalogId)}
+                        <label class="ie-field">
+                          <span class="ie-lbl">{srcNode.name} · Camera</span>
+                          <select
+                            class="sel mono"
+                            value={nodeStringParam(srcNode, "camera", liveCameraOptions[0]?.id ?? "cam0")}
+                            onchange={(e) =>
+                              setNodeBindingParam(
+                                srcNode,
+                                "camera",
+                                "Camera Source",
+                                (e.currentTarget as HTMLSelectElement).value,
+                                liveCameraOptions.map((c) => c.id),
+                              )}
+                          >
+                            {#each liveCameraOptions as opt (opt.id)}
+                              <option value={opt.id}>{opt.label}</option>
+                            {/each}
+                          </select>
+                        </label>
+                      {:else if isStereoCamNode(srcNode.catalogId)}
+                        <label class="ie-field">
+                          <span class="ie-lbl">{srcNode.name} · Left Camera</span>
+                          <select
+                            class="sel mono"
+                            value={nodeStringParam(srcNode, "left_camera", liveCameraOptions[0]?.id ?? "cam0")}
+                            onchange={(e) =>
+                              setNodeBindingParam(
+                                srcNode,
+                                "left_camera",
+                                "Left Camera",
+                                (e.currentTarget as HTMLSelectElement).value,
+                                liveCameraOptions.map((c) => c.id),
+                              )}
+                          >
+                            {#each liveCameraOptions as opt (opt.id)}
+                              <option value={opt.id}>{opt.label}</option>
+                            {/each}
+                          </select>
+                        </label>
+                        <label class="ie-field">
+                          <span class="ie-lbl">{srcNode.name} · Right Camera</span>
+                          <select
+                            class="sel mono"
+                            value={nodeStringParam(srcNode, "right_camera", liveCameraOptions[1]?.id ?? liveCameraOptions[0]?.id ?? "cam1")}
+                            onchange={(e) =>
+                              setNodeBindingParam(
+                                srcNode,
+                                "right_camera",
+                                "Right Camera",
+                                (e.currentTarget as HTMLSelectElement).value,
+                                liveCameraOptions.map((c) => c.id),
+                              )}
+                          >
+                            {#each liveCameraOptions as opt (opt.id)}
+                              <option value={opt.id}>{opt.label}</option>
+                            {/each}
+                          </select>
+                        </label>
+                      {:else if isDynamicLemnosNode(srcNode.catalogId)}
+                        <label class="ie-field">
+                          <span class="ie-lbl">{srcNode.name} · Sensor</span>
+                          <select
+                            class="sel mono"
+                            value={nodeStringParam(srcNode, "device", liveSensorOptions[0]?.id ?? "lemnos.imu")}
+                            onchange={(e) =>
+                              setNodeBindingParam(
+                                srcNode,
+                                "device",
+                                "Sensor Device",
+                                (e.currentTarget as HTMLSelectElement).value,
+                                liveSensorOptions.map((s) => s.id),
+                              )}
+                          >
+                            {#each liveSensorOptions as opt (opt.id)}
+                              <option value={opt.id}>{opt.label}</option>
+                            {/each}
+                          </select>
+                        </label>
+                      {/if}
+                    {/each}
+                  </div>
+                </div>
+              {/if}
+
+              <!-- Graph Exposed Parameters (dynamically surfaced from every node in activePipe.nodes) -->
               {#each activePipe.nodes.filter((n) => n.params.length > 0) as n (n.uid)}
                 {@const catCol = CATEGORY_COLOR[n.category] ?? "#64748b"}
                 <div class="tune-group" style="border-left:3px solid {catCol}">
@@ -3581,12 +3767,47 @@
                     <span class="src-pill src-{n.source.toLowerCase()}">{n.source}</span>
                   </div>
                   <div class="tune-params">
-                    {#each n.params as param (param.key)}
+                    {#each n.params.filter((p) => p.key !== "camera" && p.key !== "left_camera" && p.key !== "right_camera" && p.key !== "device") as param (param.key)}
                       {@render paramEditor(n, param)}
                     {/each}
                   </div>
                 </div>
               {/each}
+
+              <!-- Graph Outputs (dynamically surfaced from sink/export nodes) -->
+              {#if graphOutputNodes.length > 0}
+                <div class="tune-group" style="border-left:3px solid #10b981">
+                  <div class="tune-g-title">
+                    <span>Outputs</span>
+                    <span class="src-pill src-daedalus">PUBLISH</span>
+                  </div>
+                  <div class="tune-params">
+                    {#each graphOutputNodes as outNode (outNode.uid)}
+                      <div class="io-out-row mono">
+                        <span class="ell">{outNode.name}</span>
+                        <span class="faint">{outNode.inputs.map((i) => i.name).join(", ") || "stream"}</span>
+                      </div>
+                    {/each}
+                    {#if onNavigate}
+                      <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:4px">
+                        {#if isSelectedDepthPipe}
+                          <button type="button" class="btn sm pri" onclick={() => onNavigate("depth3d")}>
+                            <Icon name="cube" />Open 3D &amp; Depth →
+                          </button>
+                        {:else if isSelectedMlPipe}
+                          <button type="button" class="btn sm quiet" onclick={openModelsModal}>
+                            <Icon name="chip" />Manage AI Models
+                          </button>
+                        {:else}
+                          <button type="button" class="btn sm quiet" onclick={() => onNavigate("field")}>
+                            <Icon name="locate" />Open 3D Field →
+                          </button>
+                        {/if}
+                      </div>
+                    {/if}
+                  </div>
+                </div>
+              {/if}
             </div>
           </aside>
         {/if}
@@ -5832,6 +6053,17 @@
   }
   .float-ov-btn {
     padding: 0 7px;
+  }
+  .io-out-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11px;
+    padding: 4px 6px;
+    border-radius: var(--r-sm);
+    background: var(--inset);
+    border: 1px solid var(--hairline);
   }
   .float-prev-hdr.draggable {
     cursor: move;

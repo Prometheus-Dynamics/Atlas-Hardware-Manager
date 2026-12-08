@@ -119,6 +119,7 @@ test("Dedicated Depth & 3D Map workspace defaults to Depth Overlay, supports Spl
   await demoSettled(app);
   await app.locator("aside.side").getByText(DEMO.running.name).click();
 
+  await app.locator('[data-ws="spatial"]').click();
   const tab = app.locator('[data-ws="depth3d"]');
   await expect(tab).toBeVisible();
   await expect(tab).toContainText("Depth & 3D Map");
@@ -208,6 +209,7 @@ test("Localization supports optional Environment layers (FRC Field, Open World G
 
   await demoSettled(app);
   await app.locator("aside.side").getByText(DEMO.running.name).click();
+  await app.locator('[data-ws="spatial"]').click();
   await app.locator('[data-ws="field"]').click();
 
   const ws = app.locator('[data-workspace="field"]');
@@ -308,13 +310,25 @@ test("Concurrent multi-pipeline strip runs AprilTag + AI + Stereo Depth simultan
   await expect(bar.locator('[data-active-run="apriltag-live"]')).toBeVisible(SETTLE);
   await expect(bar.locator('[data-active-run="ml-classify-live"]')).toBeVisible(SETTLE);
 
-  // Verify left Graphs sidebar marks BOTH concurrent pipelines as ACTIVE and clicking `ml-classify-live`
-  // renders a real ML topology (never a fake hardcoded AprilTag graph) + unclipped PiP Overlay button
+  // Verify Pipelines opens in Simple view by default (built dynamically from Graph I/O)
+  await expect(app.locator("[data-pipeline-simple-view]")).toBeVisible(SETTLE);
+
+  // Verify left Graphs sidebar marks BOTH concurrent pipelines as ACTIVE,
+  // selecting `apriltag-live` NEVER leaks AI ML overlay on top of AprilTag (strict per-pipeline modality!),
+  // and selecting `ml-classify-live` shows AI overlay in Simple view + real ML topology in Graph view
   const pipeList = app.locator(".pipe-list");
-  await expect(pipeList.locator(".pipe-wrap", { hasText: "apriltag-live" }).locator(".state-pill.running")).toBeVisible(SETTLE);
+  const atRow = pipeList.locator(".pipe-wrap", { hasText: "apriltag-live" });
+  await expect(atRow.locator(".state-pill.running")).toBeVisible(SETTLE);
+  await atRow.locator(".pipe-item").click();
+  await expect(app.locator("[data-ml-overlay]")).toHaveCount(0, SETTLE);
+
   const mlRow = pipeList.locator(".pipe-wrap", { hasText: "ml-classify-live" });
   await expect(mlRow.locator(".state-pill.running")).toBeVisible(SETTLE);
   await mlRow.locator(".pipe-item").click();
+  await expect(app.locator("[data-ml-overlay]")).toBeVisible(SETTLE);
+
+  // Toggle into Graph view -> verify real ML graph nodes (never fake AprilTag) + unclipped PiP Overlay button
+  await app.locator('[data-pipe-mode="graph"]').click();
   await expect(app.locator(".graph-canvas")).not.toContainText("Tracked AprilTag Detector", SETTLE);
   const pipOvBtn = app.locator("[data-pipeline-preview-pane] .float-ov-btn");
   if ((await pipOvBtn.count()) > 0) {

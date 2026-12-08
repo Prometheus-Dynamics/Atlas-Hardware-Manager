@@ -28,7 +28,7 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(picker.locator("option")).toHaveText([/^lemnos:cam0/, /^lemnos:cam1/], SETTLE);
       await expect(picker).toHaveValue("topic:styx.lemnos:cam0.preview:preview");
       const img = app.locator(".cam-stage img.cam-img");
-      await expect(img).toHaveAttribute("src", /^data:image\/jpeg;base64,/, SETTLE);
+      await expect(img).toHaveAttribute("src", /^(?:http:\/\/127\.0\.0\.1:\d+\/mjpeg|data:image\/jpeg;base64,)/, SETTLE);
       await expect(picker.locator("option").first()).toHaveText("lemnos:cam0 · 160×120", SETTLE);
       // Latency from the preview's capture time (SPV1 v2).
       await expect(app.locator("[data-stream-latency]")).toHaveText(/^\d+ ms$/, SETTLE);

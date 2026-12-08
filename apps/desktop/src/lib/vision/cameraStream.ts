@@ -38,6 +38,57 @@ export function directMjpegUrl(cam: BoardCamera | null, _appUrl?: string | null)
   return null;
 }
 
+export type LoopbackStreamStats = {
+  fps: number;
+  bytes: number;
+  bytes_per_sec: number;
+  width: number;
+  height: number;
+  latency_ms: number | null;
+  active: boolean;
+};
+
+/**
+ * Resolves a zero-base64 native browser MJPEG `<img src>` URL:
+ * - HTTP cameras: direct camera URL
+ * - Web Mode (`:5800`): same-origin `/stream?topic=...`
+ * - Atlas Desktop: local loopback MJPEG proxy (`http://127.0.0.1:<port>/mjpeg?...`) fed directly
+ *   from the board's Orion preview subscription with zero base64/JSON/IPC overhead.
+ */
+export async function resolveMjpegUrl(boardId: string, cam: BoardCamera | null): Promise<string | null> {
+  if (!cam) return null;
+  const direct = directMjpegUrl(cam);
+  if (direct) return direct;
+  if (!boardId || cam.kind !== "topic" || !cam.topic) return null;
+  try {
+    const res = await call<{ url?: string | null } | null>("board.camera.stream_url", {
+      id: boardId,
+      topic: cam.topic,
+      field: cam.field || "frame",
+    });
+    return typeof res?.url === "string" && res.url.length > 0 ? res.url : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchLoopbackStreamStats(
+  boardId: string,
+  cam: BoardCamera,
+): Promise<LoopbackStreamStats | null> {
+  if (!boardId || cam.kind !== "topic" || !cam.topic) return null;
+  try {
+    const res = await call<LoopbackStreamStats | null>("board.camera.stream_stats", {
+      id: boardId,
+      topic: cam.topic,
+      field: cam.field || "frame",
+    });
+    return res && typeof res === "object" ? res : null;
+  } catch {
+    return null;
+  }
+}
+
 export function startCameraStream(
   boardId: string,
   cam: BoardCamera,

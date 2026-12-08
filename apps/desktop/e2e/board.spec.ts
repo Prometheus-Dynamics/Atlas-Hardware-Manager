@@ -54,6 +54,7 @@ test("top bar, uncluttered vitals, Open Web UI, and Reboot transition work clean
 
 test("Dedicated Board Logs tab shows live logs with unit & severity filters, and OS & Slots holds Last Boots", async ({ app, bridge }) => {
   await openBoard(app, bridge);
+  await app.locator('[data-ws="system"]').click();
   await app.locator('[data-ws="logs"]').click();
   await expect(app.locator('[data-panel="board-logs"]')).toBeVisible();
   await simNode(bridge, { log: "lemnosd: camera frame loop started" });
@@ -63,7 +64,7 @@ test("Dedicated Board Logs tab shows live logs with unit & severity filters, and
   await expect(lines.first()).toContainText("2 frames dropped");
   await expect(lines.first().locator(".lv-warn")).toHaveText("warn");
 
-  // OS & Slots tab holds A/B slots and Last Boots disclosure.
+  // OS & Slots sub-tab inside System holds A/B slots and Last Boots disclosure.
   await app.locator('[data-ws="slots"]').click();
   const boots = app.locator("[data-boots]");
   await expect(boots).toBeVisible();
@@ -78,6 +79,7 @@ test("Dedicated Board Logs tab shows live logs with unit & severity filters, and
 
 test("Hardware workspace displays unified interactive Canvas charts, controls, and 3D CAD IMU viewer", async ({ app, bridge }) => {
   await openBoard(app, bridge);
+  await app.locator('[data-ws="system"]').click();
   await app.locator('[data-ws="hardware"]').click();
   await expect(app.locator("[data-panel-hardware]")).toBeVisible();
   await expect(app.locator("[data-hw-controls]")).toBeVisible();
@@ -87,11 +89,13 @@ test("Hardware workspace displays unified interactive Canvas charts, controls, a
   await expect(app.locator("[data-imu-viewer]")).toContainText("Pitch");
 });
 
-test("Workbench bar switches cleanly across Pipelines, Cameras, Localization, Calibration, Hardware, Logs, OS & Slots, and Orion & NT4", async ({ app, bridge }) => {
+test("Workbench bar switches cleanly across Pipelines, Cameras, 3D & Depth, Calibration, and System sub-tabs", async ({ app, bridge }) => {
   await openBoard(app, bridge);
   await app.locator('[data-ws="pipelines"]').click();
   await expect(app.locator('[data-workspace="pipelines"]')).toBeVisible();
-  await expect(app.locator('[data-pipe-mode="simple"]')).toBeVisible();
+  // Pipelines defaults to Simple view built dynamically from Graph I/O
+  await expect(app.locator("[data-pipeline-simple-view]")).toBeVisible();
+  await expect(app.locator("[data-pipeline-simple-io]")).toBeVisible();
   await app.locator('[data-pipe-mode="graph"]').click();
   await app.locator('[data-workspace="pipelines"]').getByRole("tab", { name: /Nodes/i }).click();
   await expect(app.locator('[data-node-library]')).toContainText("Sensors");
@@ -102,6 +106,7 @@ test("Workbench bar switches cleanly across Pipelines, Cameras, Localization, Ca
   await app.locator('[data-ws="cameras"]').click();
   await expect(app.locator('[data-workspace="cameras"]')).toBeVisible();
 
+  await app.locator('[data-ws="spatial"]').click();
   await app.locator('[data-ws="field"]').click();
   await expect(app.locator('[data-workspace="field"]')).toBeVisible();
   // Localization never fabricates poses, detections, map points, or depth points when idle.
@@ -131,6 +136,7 @@ test("Workbench bar switches cleanly across Pipelines, Cameras, Localization, Ca
   await expect(app.getByRole("dialog", { name: /Print calibration target/i })).toContainText("Print 100%");
   await app.getByRole("dialog", { name: /Print calibration target/i }).getByRole("button", { name: /Close/i }).click();
 
+  await app.locator('[data-ws="system"]').click();
   await app.locator('[data-ws="hardware"]').click();
   await expect(app.locator("[data-imu-viewer]")).toBeVisible();
 
@@ -155,6 +161,7 @@ test("Workbench bar switches cleanly across Pipelines, Cameras, Localization, Ca
 test("Files tab renders two-column tree and file inspector", async ({ app, bridge }) => {
   await openBoard(app, bridge);
   await bridge.call("sim.enable_file_roots", {});
+  await app.locator('[data-ws="system"]').click();
   await app.locator('[data-ws="files"]').click();
   await expect(app.locator("[data-panel-files]")).toBeVisible();
   const cfg = app.locator('[data-file-entry="config.toml"]');
@@ -178,6 +185,7 @@ test("Files tab renders two-column tree and file inspector", async ({ app, bridg
 
 test("Terminal tab handles Orion shell open/refusal and standalone Pop-out Window route", async ({ app, bridge }) => {
   await openBoard(app, bridge);
+  await app.locator('[data-ws="system"]').click();
   await app.locator('[data-ws="terminal"]').click();
   await expect(app.locator('[data-term="closed"]')).toBeVisible();
   await expect(app.locator("[data-term-popout]")).toBeVisible();
@@ -194,6 +202,7 @@ test("Terminal tab handles Orion shell open/refusal and standalone Pop-out Windo
 
 test("Slots favorite, unfavorite, set default, and Install / Update routes to unified Flash & Update page", async ({ app, bridge }) => {
   await openBoard(app, bridge);
+  await app.locator('[data-ws="system"]').click();
   await app.locator('[data-ws="slots"]').click();
   await expect(app.locator("[data-slot]")).toHaveCount(4);
   await slotCall(app, bridge, "slot-3", "Favorite", "board.slots.pin");
@@ -210,6 +219,10 @@ for (const size of SIZES) {
     await app.setViewportSize(size);
     await openBoard(app, bridge);
     await expectNoOverflow(app);
+    // Top-level workbench bar fits on one row with zero horizontal scrollbar at every standard size (incl. 1024x680)
+    const barOverflow = await app.locator("[data-workspace-bar]").evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+    expect(barOverflow).toBe(false);
+    await app.locator('[data-ws="system"]').click();
     await app.locator('[data-ws="hardware"]').click();
     await expect(app.locator("[data-imu-viewer]")).toBeVisible();
     await expectNoOverflow(app);

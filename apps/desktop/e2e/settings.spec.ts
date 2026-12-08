@@ -91,6 +91,7 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(app.locator("main, body")).not.toContainText(/6390|10\.63\.90/);
       await app.locator("aside.side").getByText("All devices").click();
       await app.locator(`.tr.dev[data-device="${DEMO.running.id}"]`).click();
+      await app.locator('[data-ws="system"]').click();
       await app.locator('[data-ws="orion"]').click();
       await expect(app.locator('[data-workspace="orion"], main').first()).toBeVisible();
       await expect(app.locator("main, body")).not.toContainText(/6390|10\.63\.90/);

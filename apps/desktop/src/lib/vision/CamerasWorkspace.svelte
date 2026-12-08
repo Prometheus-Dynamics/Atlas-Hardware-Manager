@@ -18,8 +18,10 @@
   import type { BoardAction, BoardCamera } from "../board/types";
   import {
     directMjpegUrl,
+    fetchLoopbackStreamStats,
     filterRealCameras,
     openPopoutStream,
+    resolveMjpegUrl,
     styxListEntries,
     startCameraStream,
   } from "./cameraStream";
@@ -42,6 +44,7 @@
 
   let selectedCamId = $state("");
   let paused = $state(false);
+  let showMlOverlay = $state(true);
   let camSrc = $state<string | null>(null);
   let frozenSrc = $state<string | null>(null);
   let camImgEl = $state<HTMLImageElement | null>(null);
@@ -347,8 +350,43 @@
   const hasStyxPreview = $derived(previewActionName.length > 0 && activeCamera !== null);
   const hasStyxRecord = $derived(isStyxTopic);
 
-  const candidateMjpeg = $derived(
+  let resolvedLoopbackUrl = $state<string | null>(null);
+  let resolvedLoopbackKey = $state("");
+
+  const syncDirectUrl = $derived(
     !paused && online && activeCamera ? directMjpegUrl(activeCamera, appUrl) : null,
+  );
+  const loopbackLookupKey = $derived(
+    !paused && online && activeCamera && !syncDirectUrl && activeCamera.kind === "topic" && activeCamera.topic
+      ? `${boardId}|${activeCamera.id}|${activeCamera.topic}|${activeCamera.field}`
+      : "",
+  );
+
+  $effect(() => {
+    const key = loopbackLookupKey;
+    if (!key) {
+      resolvedLoopbackUrl = null;
+      resolvedLoopbackKey = "";
+      return;
+    }
+    const cam = untrack(() => activeCamera);
+    const bid = untrack(() => boardId);
+    let alive = true;
+    void resolveMjpegUrl(bid, cam).then((url) => {
+      if (!alive) return;
+      resolvedLoopbackUrl = url;
+      resolvedLoopbackKey = key;
+    });
+    return () => {
+      alive = false;
+    };
+  });
+
+  const candidateMjpeg = $derived(
+    syncDirectUrl ?? (resolvedLoopbackKey === loopbackLookupKey ? resolvedLoopbackUrl : null),
+  );
+  const awaitingLoopbackResolve = $derived(
+    Boolean(loopbackLookupKey) && resolvedLoopbackKey !== loopbackLookupKey,
   );
   const mjpegKey = $derived(
     activeCamera ? `${boardId}|${activeCamera.id}|${candidateMjpeg ?? ""}` : "",
@@ -356,6 +394,36 @@
   const useDirectNow = $derived(
     Boolean(candidateMjpeg) && directFailedFor !== mjpegKey && previewFpsCap === 0,
   );
+  const isLoopbackMjpeg = $derived(
+    Boolean(usingDirectMjpeg && candidateMjpeg?.startsWith("http://127.0.0.1:")),
+  );
+
+  // Poll lightweight zero-image stats (2 Hz) while streaming over local loopback MJPEG so live FPS,
+  // SPV1 capture latency, bandwidth, and dynamic rotation dimensions stay updated without base64 IPC.
+  $effect(() => {
+    const active = isLoopbackMjpeg && !paused && online;
+    const cam = activeCamera;
+    const bid = boardId;
+    if (!active || !cam || !bid) return;
+    let alive = true;
+    const pollStats = () => {
+      void fetchLoopbackStreamStats(bid, cam).then((st) => {
+        if (!alive || !st) return;
+        if (st.fps > 0) streamFps = Math.round(st.fps);
+        if (st.bytes > 0) frameBytes = st.bytes;
+        if (st.bytes_per_sec > 0) bytesPerSec = st.bytes_per_sec;
+        if (st.latency_ms !== null && Number.isFinite(st.latency_ms)) latencyMs = st.latency_ms;
+        if (st.width > 0 && st.height > 0) naturalRes = `${st.width}×${st.height}`;
+        if (st.active) camStatus = "live";
+      });
+    };
+    pollStats();
+    const timer = window.setInterval(pollStats, 500);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  });
 
   const activeCamKey = $derived(
     activeCamera
@@ -473,7 +541,8 @@
     const direct = useDirectNow;
     const directUrl = candidateMjpeg;
     const cap = previewFpsCap;
-    if (!isOnline || !key || isPaused) {
+    const waitingResolve = awaitingLoopbackResolve && cap === 0;
+    if (!isOnline || !key || isPaused || waitingResolve) {
       usingDirectMjpeg = false;
       if (isPaused) {
         // Detach live MJPEG URL immediately so the browser closes the TCP stream on Pause.
@@ -1615,8 +1684,18 @@
           {/if}
         </div>
 
-        <!-- Group 3: Pause | Snapshot | Pop-out | Rec -->
+        <!-- Group 3: Overlay | Pause | Snapshot | Pop-out | Rec -->
         <div class="cam-ph-group cam-ph-acts">
+          <button
+            type="button"
+            class="btn sm {showMlOverlay ? 'quiet' : 'quiet'}"
+            disabled={!activeCamera}
+            title={showMlOverlay ? "Hide AI/pipeline overlay on camera feed" : "Show AI/pipeline overlay for this camera"}
+            data-camera-overlay-toggle
+            onclick={() => (showMlOverlay = !showMlOverlay)}
+          >
+            <Icon name={showMlOverlay ? "eye" : "eyeOff"} />{showMlOverlay ? "Overlay" : "Raw"}
+          </button>
           <button
             type="button"
             class="btn sm {paused ? 'pri' : 'quiet'}"
@@ -1691,7 +1770,7 @@
             }
           }}
         />
-        <MlOverlay {boardId} camera={activeCamera} />
+        <MlOverlay {boardId} camera={activeCamera} enabled={showMlOverlay} />
       {:else if paused}
         <div class="empty-box" data-stream-paused-box>
           <Icon name="pause" sm={false} />

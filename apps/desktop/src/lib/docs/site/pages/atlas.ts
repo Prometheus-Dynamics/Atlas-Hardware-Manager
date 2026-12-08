@@ -32,15 +32,41 @@ export const ATLAS_PAGES: DocPage[] = [
     sections: [
       {
         id: "desktop-vs-web",
-        heading: "Desktop App vs. On-Board Web Mode (:5800)",
+        heading: "Board Workspaces, Desktop App & On-Board Web Mode (:5800)",
         html: `
-<p>Atlas Desktop and the on-board HeliOS Web UI are compiled from the exact same Svelte 5 frontend bundle (<code>apps/desktop/dist-web/</code>). Every workspace — Cameras, Calibration Studio, Visual Pipeline Studio, 3D Localization, Depth &amp; 3D Map, Pro LED Studio, and Diagnostics — behaves identically whether opened natively on a driver station laptop or from a tablet browser pointed at <code>http://&lt;board&gt;.local:5800</code>.</p>
+<p>Atlas Desktop and the on-board HeliOS Web UI are compiled from the exact same Svelte 5 frontend bundle (<code>apps/desktop/dist-web/</code>). Click any discovered board in the left rail (or open <code>http://&lt;board&gt;.local:5800</code> from a laptop or tablet browser) to move across six focused workspaces:</p>
+<div class="pd-grid">
+  <div class="pd-card">
+    <h4>Overview <span class="pd-tag">Vitals</span></h4>
+    <p>Live board vitals (CPU, temperature, memory, supply voltage, FPS), 3D IMU orientation viewer, and quick board status.</p>
+  </div>
+  <div class="pd-card">
+    <h4>Pipelines <span class="pd-tag">Simple / Graph</span></h4>
+    <p>Defaults to <strong>Simple</strong> view (live annotated preview beside dynamically surfaced I/O parameters), with a 1-click toggle to the <strong>Graph</strong> node editor and live microsecond heatmap.</p>
+  </div>
+  <div class="pd-card">
+    <h4>Cameras <span class="pd-tag">Styx ISP</span></h4>
+    <p>Live Styx video streams, sensor mode switching, manual exposure &amp; gain tuning, pop-out Stream Windows, and synchronized MCAP recording.</p>
+  </div>
+  <div class="pd-card">
+    <h4>3D &amp; Depth <span class="pd-tag">3D Studio</span></h4>
+    <p>Unified 3D visualization combining <strong>Localization</strong> (Field / World Space, Robot Space, Tag Space, Camera POV) and <strong>Depth &amp; 3D Map</strong> (live depth overlay, split view, point cloud, <code>.ply</code> export).</p>
+  </div>
+  <div class="pd-card">
+    <h4>Calibration <span class="pd-tag">ChArUco</span></h4>
+    <p>Guided ChArUco intrinsic calibration with live corner overlays, 9-zone spatial coverage heatmap, per-frame RMS triage, and 1-click push to board.</p>
+  </div>
+  <div class="pd-card">
+    <h4>System <span class="pd-tag">Admin</span></h4>
+    <p>Consolidated board management: <strong>Hardware</strong> (telemetry charts + Pro LED Studio), <strong>OS &amp; Slots</strong> (A/B OTA updates &amp; rollback), <strong>Orion &amp; NT4</strong>, <strong>Files</strong>, <strong>Terminal</strong>, and <strong>Logs</strong>.</p>
+  </div>
+</div>
 <div class="pd-table-wrap">
   <table class="pd-table">
     <thead><tr><th>Capability</th><th>Atlas Desktop (Native)</th><th>On-Board Web UI (<code>:5800</code>)</th></tr></thead>
     <tbody>
-      <tr><td><strong>Live Cameras, Calibration, Pipelines, 3D &amp; LED Studio</strong></td><td>Full simultaneous access across every board on Ethernet, Wi-Fi, and USB-C</td><td>Full access to the board serving <code>:5800</code> and its Orion peers via HTTP/WebSocket bridge</td></tr>
-      <tr><td><strong>OTA A/B Slot Updates &amp; Rollback</strong></td><td>Yes — single board or staged fleet rollout with local SHA-256 verification and resume</td><td>Yes — stream <code>.img.xz</code> directly from any browser over HTTP</td></tr>
+      <tr><td><strong>Overview, Pipelines, Cameras, 3D &amp; Depth, Calibration &amp; System</strong></td><td>Full simultaneous access across every board on Ethernet, Wi-Fi, and USB-C</td><td>Full access to the board serving <code>:5800</code> and its Orion peers via HTTP/WebSocket bridge</td></tr>
+      <tr><td><strong>OTA A/B Slot Updates &amp; Rollback (<code>System → OS &amp; Slots</code>)</strong></td><td>Yes — single board or staged fleet rollout with local SHA-256 verification and resume</td><td>Yes — stream <code>.img.xz</code> directly from any browser over HTTP</td></tr>
       <tr><td><strong>USB Bootloader Recovery Flashing</strong></td><td>Yes — native USB bootloader protocol + SHA-256 verification + <code>/data</code> backup</td><td>Not applicable (requires USB host connection from PC)</td></tr>
       <tr><td><strong>WPILib SystemCore Package Management</strong></td><td>Yes — install, upgrade, pin, and remove HeliOS services &amp; Prometheus PhotonVision</td><td>Inspect status and edit service configuration</td></tr>
       <tr><td><strong>Diagnostic Bundle Export (<code>.zip</code>)</strong></td><td>Full multi-board fleet bundle including host Atlas logs, Orion state, and device journals</td><td>Single-board diagnostic archive directly from the board's HTTP endpoint</td></tr>
@@ -64,8 +90,8 @@ export const ATLAS_PAGES: DocPage[] = [
     <p>All board commands, telemetry streams, pipeline controls, and file transfers run over Orion. Nodes announce signed capabilities and stream typed topics with automatic reconnect backoff capped at 5–10 s.</p>
   </div>
   <div class="pd-card">
-    <h4>mDNS &amp; Robot LAN <span class="pd-tag">Gigabit / PoE</span></h4>
-    <p>Boards announce <code>&lt;hostname&gt;.local</code> and Orion service records on the robot switch (<code>10.TE.AM.x</code> or DHCP). Works identically over wired Ethernet, PoE switches, and competition radio links.</p>
+    <h4>mDNS &amp; Robot LAN <span class="pd-tag">100 Mbps / Passive PoE</span></h4>
+    <p>Boards announce <code>&lt;hostname&gt;.local</code> and Orion service records on the robot switch (<code>10.TE.AM.x</code> or DHCP). Works identically over wired Ethernet, Passive PoE injectors/switches, and competition radio links.</p>
   </div>
   <div class="pd-card">
     <h4>USB-C NCM Tether <span class="pd-tag">Plug &amp; Play</span></h4>
@@ -75,20 +101,20 @@ export const ATLAS_PAGES: DocPage[] = [
 <h3>Deterministic Device Keying</h3>
 <p>Because DHCP leases and USB port order change between pit and field, Atlas never keys persistent settings (like camera mount extrinsics, favorite pipelines, or UI layout) on IP addresses:</p>
 <ul>
-  <li><strong>HeliOS / Lemnos Boards:</strong> Keyed deterministically on <code>family:serial</code> (for example, <code>raze:0041a8c9</code>). Moving a Raze from USB-C to PoE Ethernet or swapping switch ports preserves its identity, logs, and workspace state seamlessly.</li>
+  <li><strong>HeliOS / Lemnos Boards:</strong> Keyed deterministically on <code>family:serial</code> (for example, <code>raze:0041a8c9</code>). Moving a Raze between USB-C, Passive PoE Ethernet, and DC power — or plugging USB-C in while robot power is live (Raze supports simultaneous USB-C + Passive PoE + DC-in with diode OR-ing) — preserves its identity, logs, and workspace state seamlessly.</li>
   <li><strong>Standard Orion Nodes without Lemnos:</strong> A driver station PC, coprocessor running a third-party OS, or controller prior to package installation is a first-class Orion peer. Atlas displays it normally keyed on its cryptographic <strong>Orion key fingerprint</strong> and exposes every action, topic, and file transfer that node advertises.</li>
-  <li><strong>USB Bootloader Devices:</strong> Boards booted with the physical BOOT button held (or rebooted via <code>atlas usb-boot</code>) appear automatically in the Devices list with a <strong>Recovery / Bootloader</strong> badge ready for 1-click verified flashing.</li>
+  <li><strong>USB Bootloader Devices:</strong> Boards booted with the physical BOOT button held (or put into bootloader mode from <strong>System → OS &amp; Slots</strong> / CLI <code>atlas usb-boot</code>) appear automatically in the Devices list with a <strong>Recovery / Bootloader</strong> badge ready for 1-click verified flashing.</li>
 </ul>`,
       },
       {
         id: "navigation-ergonomics",
         heading: "Collapsible Sidebar, Hover Flyouts & Command Palette",
         html: `
-<p>Atlas is engineered for both 4K pit monitors and compact <code>1024×680</code> driver-station laptops — every panel adapts without horizontal overflow or clipped controls:</p>
+<p>Atlas is engineered for both 4K pit monitors and compact <code>960×700</code> / <code>1024×680</code> driver-station laptops — every panel adapts without horizontal overflow or clipped controls:</p>
 <ul>
   <li><strong>Collapsible Left Rail (<code>72 px</code>):</strong> Click the sidebar toggle beside the top-left Prometheus flame (or <em>Collapse</em> / <em>Expand</em> at the bottom of the rail) to shrink the sidebar into a <code>72 px</code> stacked icon rail. Each collapsed board icon displays a disambiguated micro-label, live corner health indicator (green online, amber degraded/reconnecting, red fault/brownout), and a rich hover flyout card showing full hostname, active IP, transport badge, A/B slot, temperature, and supply voltage.</li>
-  <li><strong>Command Palette (<code>Ctrl+K</code> / <code>⌘K</code>):</strong> Fuzzy-search across every discovered board, workspace tab, running pipeline, LED preset, and maintenance action (e.g., typing <code>cal front</code> jumps straight to <code>raze-front → Calibration Studio</code>; typing <code>diag</code> opens the Diagnostics Bundle Export modal).</li>
-  <li><strong>No Confirmation on Reversible Actions:</strong> Switching cameras, toggling pipeline overlays, changing colormaps, or adjusting exposure sliders executes immediately without modal nag dialogs. Destructive actions (such as <code>--wipe</code> flashing or deleting a saved pipeline) remain explicitly guarded.</li>
+  <li><strong>Command Palette (<code>Ctrl+K</code> / <code>⌘K</code>):</strong> Fuzzy-search across every discovered board, workspace tab, running pipeline, LED preset, and maintenance action (e.g., typing <code>cal front</code> jumps straight to <code>raze-front → Calibration</code>; typing <code>diag</code> opens the Diagnostics Bundle Export modal).</li>
+  <li><strong>No Confirmation on Reversible Actions:</strong> Switching cameras, toggling pipeline overlays, changing colormaps, or adjusting exposure sliders executes immediately without modal nag dialogs. Destructive actions (such as wipe flashing or deleting a saved pipeline) remain explicitly guarded.</li>
   <li><strong>Persistent Failure Recovery:</strong> If a board loses power mid-session during pit wiring, Atlas never gives up or auto-disconnects permanently — it enters bounded exponential retry (capped at 5–10 s) and automatically restores live video, heatmap, and topic subscriptions the moment the board comes back online.</li>
 </ul>`,
       },
@@ -124,6 +150,18 @@ export const ATLAS_PAGES: DocPage[] = [
       caption: "Atlas Cameras workspace displaying live Styx video feeds, sensor mode switching, exposure/gain sliders, and stream diagnostics.",
     },
     sections: [
+      {
+        id: "cameras-ui-walkthrough",
+        heading: "Tuning Cameras & Recording in Atlas UI",
+        html: `
+<p>Open any board in Atlas and click the <strong>Cameras</strong> tab to configure Styx capture modes, lock manual exposure and analog gain, and record match video without touching a terminal:</p>
+<ol class="pd-steps">
+  <li><strong>Select Your Sensor &amp; Styx Mode:</strong> Pick the connected CSI or USB camera from the camera selector and choose its operating mode (e.g., <code>1280×800 @ 100–120 FPS</code> for long-range AprilTags, <code>640×400 @ 120 FPS</code> for high-speed intake/multi-pipeline work, or side-by-side stereo).</li>
+  <li><strong>Lock Manual Exposure &amp; Dial Analog Gain:</strong> Toggle <strong>Exposure Mode → Manual</strong>, set exposure into the competition sweet spot (typically <code>0.8 ms – 1.5 ms</code>), and raise <strong>Analog Gain</strong> (<code>2 – 8 dB</code>) until white AprilTag squares read bright and clean without clipping. Every adjustment applies live with zero confirmation dialogs and persists automatically across boots.</li>
+  <li><strong>Inspect Streams &amp; Pop-Out Windows:</strong> Watch live FPS, frame timestamps, and optional active pipeline overlays right in the viewport, or click <strong>Pop Out</strong> to float a resizable Stream Window while tuning another workspace.</li>
+  <li><strong>Capture Synchronized MCAP Recordings:</strong> Click <strong>Record MCAP</strong> in the Cameras toolbar to save synchronized camera frames, calibration metadata, IMU samples, and Daedalus detections to <code>/data/recordings/</code>, then pull recordings from <strong>System → Files</strong> for deterministic offline replay.</li>
+</ol>`,
+      },
       {
         id: "blur-budget",
         heading: "Global-Shutter Exposure Math & Motion-Blur Budget",
@@ -252,13 +290,13 @@ export const ATLAS_PAGES: DocPage[] = [
   </table>
 </div>
 <h3>Offline Deterministic MCAP Capture &amp; Replay Workflow</h3>
-<p>Debugging an autonomous vision miss during a 5-minute pit turnaround is nearly impossible if you have to re-drive the robot every time you tweak a threshold. Use <code>styx-record</code> (from the Atlas Cameras toolbar or SSH/CLI) to record synchronized <strong>MCAP</strong> bags containing raw lossless or MJPEG frames, camera calibration metadata, 6-axis IMU samples, and Daedalus AprilTag/ML outputs — then replay the exact match run through modified graphs offline:</p>`,
+<p>Debugging an autonomous vision miss during a 5-minute pit turnaround is nearly impossible if you have to re-drive the robot every time you tweak a threshold. Start and stop recordings directly from the <strong>Record MCAP</strong> button in <strong>Cameras</strong> (and download them via <strong>System → Files</strong>) to capture synchronized <strong>MCAP</strong> bags containing raw lossless or MJPEG frames, camera calibration metadata, 9-axis IMU samples, and Daedalus AprilTag/ML outputs — or use the CLI equivalent below for scripted capture and deterministic offline replay:</p>`,
         code: {
-          title: "MCAP Capture, Inspection & Deterministic Offline Replay",
+          title: "CLI Equivalent: Headless MCAP Capture & Deterministic Offline Replay",
           tabs: [
             {
               lang: "bash",
-              label: "Record Match MCAP",
+              label: "CLI: Record Match MCAP",
               code: `# 1. Capture lossless grayscale frames + IMU + detections for 30 seconds to /data/recordings
 styx-record \\
   --camera cam0 \\
@@ -277,8 +315,8 @@ styx-record \\
             },
             {
               lang: "bash",
-              label: "Deterministic Offline Replay",
-              code: `# Pull MCAP recording to your pit laptop via Orion file transfer or scp
+              label: "CLI: Offline Replay",
+              code: `# Pull MCAP recording to your pit laptop via System -> Files or Orion CLI
 atlas ls --json
 
 # Replay the recorded frames through a candidate Daedalus pipeline graph at full speed
@@ -327,45 +365,17 @@ styx-record replay \\
     },
     sections: [
       {
-        id: "pinhole-brown-conrady",
-        heading: "Pinhole Camera Model & Brown-Conrady Distortion Equations",
-        html: `
-<p>Every 3D AprilTag PnP solve and stereo rectification map relies on inverting the optical projection from 3D camera coordinates <code>(X_c, Y_c, Z_c)</code> to 2D sensor pixels <code>(u, v)</code>. Atlas Calibration Studio solves the 9-parameter <strong>Pinhole + Brown-Conrady</strong> model via Zhang's homography initialization followed by non-linear Levenberg-Marquardt bundle adjustment:</p>
-<div class="pd-callout info">
-  <div class="pd-callout-title">Projection &amp; Distortion Equations</div>
-  <p style="margin-bottom:6px"><strong>1. Normalized Camera Plane Coordinates:</strong><br/>
-  <code>x_n = X_c / Z_c</code>,&nbsp;&nbsp;<code>y_n = Y_c / Z_c</code>,&nbsp;&nbsp;<code>r² = x_n² + y_n²</code></p>
-  <p style="margin-bottom:6px"><strong>2. Brown-Conrady Radial (<code>k1, k2, k3</code>) &amp; Tangential (<code>p1, p2</code>) Distortion:</strong><br/>
-  <code>radial = 1 + k1·r² + k2·r⁴ + k3·r⁶</code><br/>
-  <code>x_d = x_n · radial + 2·p1·x_n·y_n + p2·(r² + 2·x_n²)</code><br/>
-  <code>y_d = y_n · radial + p1·(r² + 2·y_n²) + 2·p2·x_n·y_n</code></p>
-  <p style="margin-bottom:0"><strong>3. Intrinsic Camera Matrix <code>K</code> to Sensor Pixels:</strong><br/>
-  <code>u = fx · x_d + cx</code>,&nbsp;&nbsp;<code>v = fy · y_d + cy</code></p>
-</div>
-<div class="pd-table-wrap">
-  <table class="pd-table">
-    <thead><tr><th>Parameter</th><th>Physical Meaning</th><th>Healthy Sanity Check (Raze <code>1280×800</code>, ~90° HFOV)</th></tr></thead>
-    <tbody>
-      <tr><td><code>fx, fy</code></td><td>Horizontal &amp; vertical focal length in pixels (<code>f_mm / pixel_pitch_mm</code>)</td><td><code>fx ≈ fy</code> within <strong>0.5%</strong> (square pixels). Divergence &gt;1.5% signals poor tilt diversity or wrong square size.</td></tr>
-      <tr><td><code>cx, cy</code></td><td>Optical principal point (where the optical axis hits the sensor)</td><td>Within <code>±5%</code> of geometric image center (<code>640 ± 32 px</code>, <code>400 ± 20 px</code>). Larger offsets indicate decentered lens mount.</td></tr>
-      <tr><td><code>k1, k2, k3</code></td><td>Even-order radial barrel (<code>k1 &lt; 0</code>) or pincushion (<code>k1 &gt; 0</code>) distortion</td><td>Wide-angle M12 lenses typically show <code>k1 ∈ [-0.35, -0.08]</code>, <code>k2 ∈ [0.02, 0.25]</code>, and small <code>|k3| &lt; 0.1</code>.</td></tr>
-      <tr><td><code>p1, p2</code></td><td>Tangential (decentering) distortion from lens elements not perfectly parallel to sensor</td><td>Typically tiny: <code>|p1|, |p2| &lt; 0.005</code>. Large values indicate a tilted/cross-threaded M12 lens barrel.</td></tr>
-    </tbody>
-  </table>
-</div>`,
-      },
-      {
         id: "coverage-rules",
-        heading: "How to Capture a Sub-0.35 px Calibration (Board Spec & Spatial Heatmap)",
+        heading: "Calibrating a Camera in Atlas UI (ChArUco Workflow)",
         html: `
-<p>Calibration accuracy is limited more by physical target preparation and pose geometry than by software. Why ChArUco instead of a plain chessboard? Each white square contains a unique ArUco marker ID, allowing Atlas to extract valid subpixel saddle corners even when the board is <strong>partially cropped at the extreme image corners</strong> — exactly where radial distortion (<code>r⁴, r⁶</code>) is strongest.</p>
+<p>Open any board in Atlas and click the <strong>Calibration</strong> tab. Atlas walks you through a live ChArUco intrinsic calibration with real-time corner detection overlays, a 9-zone spatial coverage heatmap, and per-frame reprojection RMS bars. Why ChArUco instead of a plain chessboard? Each white square contains a unique ArUco marker ID, allowing Atlas to extract valid subpixel saddle corners even when the board is <strong>partially cropped at the extreme image corners</strong> — exactly where radial distortion (<code>r⁴, r⁶</code>) is strongest.</p>
 <ol class="pd-steps">
-  <li><strong>Lock Focus First at Competition Distance:</strong> Focus your M12 lens sharply on an AprilTag at <code>2.0 m – 2.5 m</code> (hyperfocal sweet spot so both <code>0.6 m</code> and <code>6.0 m</code> remain crisp), then tighten the M12 locknut or apply a tiny drop of removable threadlocker. <em>Any focus ring turn after calibration shifts <code>fx, fy</code> and invalidates the calibration.</em></li>
-  <li><strong>Build a Rigid, Flat, Measured ChArUco Target:</strong> Laser-print on <strong>matte</strong> heavy cardstock at exact <code>100%</code> scale (disable "Fit to Page" / "Shrink to Printable Area") and glue flat onto 3–6 mm aluminum plate, polycarbonate, or rigid acrylic. Never use flexible foam posterboard or clipboard paper — a 2 mm bow across a 30 cm board injects <code>0.4–0.9 px</code> of irreducible systematic error. Verify the printed pitch with digital calipers across 5 contiguous squares (<code>square_size_m = L_5 / 5</code>, e.g., <code>150.2 mm / 5 = 0.03004 m</code>) and confirm the marker-to-square ratio (typically <code>0.75</code>) matches Atlas's board configuration.</li>
-  <li><strong>Hold Still &amp; Maximize SNR:</strong> Set exposure to <code>3.0 – 6.0 ms</code> and gain to <code>0 – 2 dB</code> so frames have minimal sensor noise and zero hand-shake blur. Pause 0.5 s at each pose before capturing (or use Atlas's motion-gated auto-capture).</li>
-  <li><strong>Fill All 9 Heatmap Zones + Extreme Corners:</strong> Watch the live Coverage Heatmap in Calibration Studio. Capture <strong>25–40 frames</strong> spanning the center, all 4 edges, and all 4 extreme image corners. Without observations near <code>r_max</code>, the <code>k2</code> and <code>k3</code> polynomial terms are unconstrained and can diverge catastrophically at image borders.</li>
-  <li><strong>Vary Tilt (±25°–40°) &amp; Depth (0.5 m, 1.0 m, 1.8 m):</strong> If every frame is held parallel to the camera sensor, Zhang's homography equations suffer a mathematical rank degeneracy between focal length <code>f</code> and board distance <code>Z</code>. Include strongly pitched (top/bottom tilted) and yawed (left/right tilted) views at near, mid, and far distances so perspective foreshortening locks <code>fx</code> and <code>fy</code> tightly.</li>
-  <li><strong>Inspect Outliers, Solve &amp; Push:</strong> Review per-frame reprojection error bars; discard any 1–2 frames with hand-shake spikes (&gt;0.6 px), then click <strong>Solve &amp; Push to Board</strong>. Styx persists the calibration JSON under <code>/data</code> and hot-reloads every running Daedalus pipeline.</li>
+  <li><strong>Select Camera, Mode &amp; Target Spec in Atlas:</strong> In <strong>Calibration</strong>, choose the sensor and match resolution (e.g., <code>1280×800</code>) and enter your ChArUco board parameters (dictionary, columns/rows, caliper-measured <code>square_size_m</code>, and marker-to-square ratio, typically <code>0.75</code>).</li>
+  <li><strong>Lock Focus First at Competition Distance:</strong> Focus your lens sharply on an AprilTag at <code>2.0 m – 2.5 m</code> (hyperfocal sweet spot so both <code>0.6 m</code> and <code>6.0 m</code> remain crisp), then secure the lens focus lock ring so focus cannot shift under vibration. <em>Any focus turn after calibration shifts <code>fx, fy</code> and invalidates the calibration.</em></li>
+  <li><strong>Use a Rigid, Flat, Measured ChArUco Target:</strong> Laser-print on <strong>matte</strong> heavy cardstock at exact <code>100%</code> scale (disable "Fit to Page" / "Shrink to Printable Area") and mount flat onto a rigid backing plate (aluminum, polycarbonate, or acrylic). Never use flexible foam posterboard or loose paper — a 2 mm bow across a 30 cm board injects <code>0.4–0.9 px</code> of irreducible systematic error. Verify the printed pitch with digital calipers across 5 contiguous squares (<code>square_size_m = L_5 / 5</code>, e.g., <code>150.2 mm / 5 = 0.03004 m</code>).</li>
+  <li><strong>Set Stationary Calibration Exposure:</strong> Right inside the Calibration toolbar (or <strong>Cameras</strong>), set exposure to <code>3.0 – 6.0 ms</code> and gain to <code>0 – 2 dB</code> so frames have minimal sensor noise and zero hand-shake blur. Pause 0.5 s at each pose before clicking <strong>Capture</strong> (or enable Atlas's motion-gated auto-capture).</li>
+  <li><strong>Fill All 9 Heatmap Zones + Extreme Corners:</strong> Watch the live Coverage Heatmap turn green across the center, all 4 edges, and all 4 extreme image corners while capturing <strong>25–40 frames</strong>. Vary tilt (<strong>±25°–40°</strong> pitch and yaw) and depth (<code>0.5 m, 1.0 m, 1.8 m</code>) so perspective foreshortening locks <code>fx</code> and <code>fy</code> tightly and constrains <code>k2, k3</code> out to <code>r_max</code>.</li>
+  <li><strong>Prune Outliers, Solve &amp; Push to Board:</strong> Inspect the per-frame reprojection error bars in the capture strip, discard any 1–2 frames with hand-shake spikes (&gt;0.6 px), and click <strong>Solve &amp; Push to Board</strong>. Styx persists the calibration JSON under <code>/data/calibration/</code> and hot-reloads every running Daedalus pipeline immediately.</li>
 </ol>`,
         visual: {
           id: "calibrationCoverage",
@@ -407,6 +417,34 @@ styx-record replay \\
             },
           ],
         },
+      },
+      {
+        id: "pinhole-brown-conrady",
+        heading: "Pinhole Camera Model & Brown-Conrady Distortion Equations",
+        html: `
+<p>Every 3D AprilTag PnP solve and stereo rectification map relies on inverting the optical projection from 3D camera coordinates <code>(X_c, Y_c, Z_c)</code> to 2D sensor pixels <code>(u, v)</code>. Atlas Calibration Studio solves the 9-parameter <strong>Pinhole + Brown-Conrady</strong> model via Zhang's homography initialization followed by non-linear Levenberg-Marquardt bundle adjustment:</p>
+<div class="pd-callout info">
+  <div class="pd-callout-title">Projection &amp; Distortion Equations</div>
+  <p style="margin-bottom:6px"><strong>1. Normalized Camera Plane Coordinates:</strong><br/>
+  <code>x_n = X_c / Z_c</code>,&nbsp;&nbsp;<code>y_n = Y_c / Z_c</code>,&nbsp;&nbsp;<code>r² = x_n² + y_n²</code></p>
+  <p style="margin-bottom:6px"><strong>2. Brown-Conrady Radial (<code>k1, k2, k3</code>) &amp; Tangential (<code>p1, p2</code>) Distortion:</strong><br/>
+  <code>radial = 1 + k1·r² + k2·r⁴ + k3·r⁶</code><br/>
+  <code>x_d = x_n · radial + 2·p1·x_n·y_n + p2·(r² + 2·x_n²)</code><br/>
+  <code>y_d = y_n · radial + p1·(r² + 2·y_n²) + 2·p2·x_n·y_n</code></p>
+  <p style="margin-bottom:0"><strong>3. Intrinsic Camera Matrix <code>K</code> to Sensor Pixels:</strong><br/>
+  <code>u = fx · x_d + cx</code>,&nbsp;&nbsp;<code>v = fy · y_d + cy</code></p>
+</div>
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Parameter</th><th>Physical Meaning</th><th>Healthy Sanity Check (Raze <code>1280×800</code>, ~90° HFOV)</th></tr></thead>
+    <tbody>
+      <tr><td><code>fx, fy</code></td><td>Horizontal &amp; vertical focal length in pixels (<code>f_mm / pixel_pitch_mm</code>)</td><td><code>fx ≈ fy</code> within <strong>0.5%</strong> (square pixels). Divergence &gt;1.5% signals poor tilt diversity or wrong square size.</td></tr>
+      <tr><td><code>cx, cy</code></td><td>Optical principal point (where the optical axis hits the sensor)</td><td>Within <code>±5%</code> of geometric image center (<code>640 ± 32 px</code>, <code>400 ± 20 px</code>). Larger offsets indicate a decentered lens mount.</td></tr>
+      <tr><td><code>k1, k2, k3</code></td><td>Even-order radial barrel (<code>k1 &lt; 0</code>) or pincushion (<code>k1 &gt; 0</code>) distortion</td><td>Wide-angle M12 lenses typically show <code>k1 ∈ [-0.35, -0.08]</code>, <code>k2 ∈ [0.02, 0.25]</code>, and small <code>|k3| &lt; 0.1</code>.</td></tr>
+      <tr><td><code>p1, p2</code></td><td>Tangential (decentering) distortion from lens elements not perfectly parallel to sensor</td><td>Typically tiny: <code>|p1|, |p2| &lt; 0.005</code>. Large values indicate a tilted lens barrel.</td></tr>
+    </tbody>
+  </table>
+</div>`,
       },
       {
         id: "rms-guide",
@@ -466,21 +504,21 @@ styx-record replay \\
     sections: [
       {
         id: "cad-vs-solve",
-        heading: "CAD Entry vs. 1-Click Optical Mount Solve & Sensitivity Budget",
+        heading: "Setting Mount Extrinsics in Atlas UI: CAD Seed & 1-Click Optical Mount Solve",
         html: `
-<p>Even with a perfect <code>0.20 px</code> lens calibration, a small error in your camera's mounted angle projects directly onto the arena floor via the lever arm <code>Z · tan(Δθ)</code>. Bracket flex, 3D-printed gusset warp, and tilted polycarbonate belly pans routinely introduce <code>1.5° – 4.0°</code> of unmodeled pitch or yaw error relative to CAD:</p>
+<p>Open <strong>3D &amp; Depth → Localization</strong> and switch to <strong>Robot Space</strong> to configure each camera's <code>T_robot_camera</code> transform in <strong>WPILib FLU</strong> coordinates (<code>+X forward, +Y left, +Z up</code>, origin at drivetrain center on the carpet plane <code>z = 0</code>). Even with a <code>0.20 px</code> lens calibration, a small unmodeled error in camera mount angle projects onto the arena floor via the lever arm <code>Z · tan(Δθ)</code>:</p>
 <div class="pd-table-wrap">
   <table class="pd-table">
     <thead><tr><th>Mount Angle Error <code>Δθ</code></th><th>Field Pose Error @ 2.0 m</th><th>Field Pose Error @ 4.0 m</th><th>Field Pose Error @ 6.0 m</th></tr></thead>
     <tbody>
       <tr><td><code>0.5°</code> (Optical Mount Solve)</td><td><code>1.7 cm</code></td><td><code>3.5 cm</code></td><td><code>5.2 cm</code></td></tr>
-      <tr><td><code>1.0°</code> (Careful CNC Bracket)</td><td><code>3.5 cm</code></td><td><code>7.0 cm</code></td><td><code>10.5 cm</code></td></tr>
+      <tr><td><code>1.0°</code> (Precision Bracket)</td><td><code>3.5 cm</code></td><td><code>7.0 cm</code></td><td><code>10.5 cm</code></td></tr>
       <tr><td><code>2.0°</code> (Typical Unverified CAD)</td><td><code>7.0 cm</code></td><td><code>14.0 cm</code></td><td><code>21.0 cm</code></td></tr>
-      <tr><td><code>5.0°</code> (Flexed Polycarb Mount)</td><td><code>17.5 cm</code></td><td><code>35.0 cm</code></td><td><code>52.5 cm</code></td></tr>
+      <tr><td><code>5.0°</code> (Misaligned Mount)</td><td><code>17.5 cm</code></td><td><code>35.0 cm</code></td><td><code>52.5 cm</code></td></tr>
     </tbody>
   </table>
 </div>
-<p>Atlas provides two complementary workflows to lock down <code>T_robot_camera</code> in <strong>WPILib FLU</strong> coordinates (<code>+X forward, +Y left, +Z up</code>, origin at drivetrain center on the carpet plane <code>z = 0</code>):</p>
+<p>Atlas provides two complementary workflows inside the Mount Extrinsics drawer:</p>
 <ul>
   <li><strong>CAD Extrinsics (Initial Seed):</strong> Enter <code>tx, ty, tz</code> (meters from robot floor origin to optical center) and <code>roll, pitch, yaw</code> (degrees, intrinsic Z-Y-X / WPILib <code>Rotation3d</code> convention). Follow the right-hand rule around each FLU axis:
     <ul>
@@ -491,7 +529,7 @@ styx-record replay \\
   </li>
   <li><strong>1-Click Optical Mount Solve (True As-Built Calibration):</strong> Place the robot squarely on a flat floor facing a known reference AprilTag whose exact 6-DOF pose relative to the robot floor origin (<code>T_robot_tag</code>) is measured with a tape measure/laser. Click <strong>Solve Camera Mount</strong>. Atlas captures 30 stationary frames, averages the SE(3) tag observations in camera space (<code>T_cam_tag</code>) using quaternion Markley averaging, and solves the exact rigid-body chain:
   <br/><code>T_robot_cam = T_robot_tag × (T_cam_tag)⁻¹</code>
-  <br/>This automatically absorbs bracket deflection, fastener slop, and sensor-to-housing mechanical tolerances.</li>
+  <br/>This automatically absorbs real-world bracket mounting tolerances and optical alignment offsets.</li>
 </ul>`,
         code: {
           title: "Persisted Robot-to-Camera Extrinsic Transform (WPILib FLU)",
@@ -526,7 +564,7 @@ styx-record replay \\
         html: `
 <p>Always run this physical sanity check right after saving extrinsics before driving onto the field:</p>
 <ol class="pd-steps">
-  <li><strong>Check in Robot Space:</strong> Open <strong>Localization → Robot Space</strong> and hold a calibration AprilTag vertically at <code>1.00 m</code> straight ahead of your front bumper at a known height (e.g., <code>0.50 m</code> off the carpet).</li>
+  <li><strong>Check in Robot Space:</strong> Open <strong>3D &amp; Depth → Localization → Robot Space</strong> and hold a calibration AprilTag vertically at <code>1.00 m</code> straight ahead of your front bumper at a known height (e.g., <code>0.50 m</code> off the carpet).</li>
   <li><strong>Verify Sign Conventions:</strong>
     <ul>
       <li>Tag appears pitched toward the ceiling or diving into the floor → flip the sign of camera <code>pitch</code> (remember upward camera tilt is <strong>negative</strong>!).</li>
@@ -543,9 +581,11 @@ styx-record replay \\
     id: "atlas-pipelines",
     section: "atlas",
     title: "Visual Pipeline Studio & Profiling",
-    lead: "Author Daedalus GraphDoc JSON pipelines, run concurrent multi-pipeline workloads without stopping active vision, inspect microsecond percentile heatmaps and zero-copy transfer plans, and deploy quantized AI models with live stage instrumentation.",
+    lead: "Tune live vision pipelines immediately in Simple view (dynamically built from the active graph's exposed I/O parameters beside a live preview), switch to the Graph node editor when authoring custom Daedalus DAGs, run concurrent pipelines, and inspect microsecond heatmaps & AI stage timing.",
     keywords: [
       "pipelines",
+      "simple view",
+      "graph editor",
       "daedalus",
       "eidos",
       "graphdoc",
@@ -575,29 +615,22 @@ styx-record replay \\
     ],
     heroMedia: {
       file: "ui-pipelines.webp",
-      alt: "Atlas Visual Pipeline Studio graph editor with live telemetry and node inspector",
+      alt: "Atlas Pipelines workspace with live annotated preview, parameter controls, and Graph node editor",
       badge: "Live Atlas UI",
-      caption: "Atlas Pipelines workspace with typed node ports, live parameter sliders, execution heatmap, and one-click hot deploy.",
+      caption: "Atlas Pipelines workspace featuring Simple view (live preview + auto-surfaced I/O controls), toggleable Graph node editor, microsecond heatmap, and atomic hot deploy.",
     },
     sections: [
       {
         id: "workflow",
-        heading: "Editing, Concurrent Multi-Pipeline Execution & Hot-Deploying Graphs",
+        heading: "Simple View (Default), Graph Editor & Concurrent Multi-Pipeline Execution",
         html: `
-<p>Atlas's Visual Pipeline Studio is a live editor and profiler for <strong>Daedalus</strong> — HeliOS's deterministic, strongly-typed dataflow execution engine built around <strong>Eidos</strong> vision operators, <strong>Styx</strong> camera streams, and <strong>Lemnos</strong> hardware peripherals.</p>
+<p>Open any board in Atlas and click the <strong>Pipelines</strong> tab to run, tune, and author <strong>Daedalus</strong> vision pipelines — HeliOS's deterministic, strongly-typed dataflow engine built around <strong>Eidos</strong> vision operators, <strong>Styx</strong> camera streams, and <strong>Lemnos</strong> hardware peripherals.</p>
 <ol class="pd-steps">
-  <li><strong>Start from a Turnkey Preset or Blank Canvas:</strong> Launch <code>apriltag-live</code>, <code>stereo-depth-live</code>, <code>stereo-mapping-3d-live</code>, <code>ml-detect-live</code>, or <code>ml-classify-live</code>, or drag individual operators from the live board catalog (queried dynamically via <code>board.pipeline.catalog</code>).</li>
-  <li><strong>Typed Port Wiring &amp; Auto-Adapters:</strong> Every port is color-coded by payload schema (<code>Frame</code>, <code>Gray</code>, <code>Mask</code>, <code>Detections</code>, <code>Pose</code>, <code>DepthGrid</code>, <code>Scalar</code>, <code>Bool</code>). Incompatible wires are rejected before deployment; compatible format conversions and memory transfers are inserted automatically by the Daedalus planner rather than requiring manual converter clutter.</li>
-  <li><strong>Live Parameter Patching (Zero Downtime):</strong> Dragging thresholds, AprilTag decimation (<code>pyramid_level</code>), <code>tag_size_m</code>, morphology kernel sizes, or confidence cutoffs dispatches <code>board.pipeline.patch</code> directly to the running graph without dropping frames or resetting Orion / NT4 subscriptions.</li>
-  <li><strong>Atomic Hot Deploy:</strong> Clicking <strong>Deploy / Activate</strong> compiles, validates, and swaps the active Daedalus plan cleanly without rebooting the board.</li>
-</ol>
-<h3>Concurrent Multi-Pipeline Execution (<code>ActivePipelinesBar</code> &amp; <code>additive: true</code>)</h3>
-<p>Modern FRC robots rarely do just one vision task per camera. A single Raze or stereo-equipped coprocessor can run <strong>AprilTag 3D localization + Stereo Depth + an AI Game-Piece Detector/Classifier simultaneously</strong>:</p>
-<ul>
-  <li><strong><code>ActivePipelinesBar</code> Strip:</strong> Pinned across the top of Pipelines, Cameras, Localization, and Depth &amp; 3D Map, this unified bar displays every active run from <code>board.pipeline.list</code> (<code>active_runs[]</code>) as a live chip showing the pipeline name, live execution frequency (<code>rate_hz</code>), active accelerator badge (<code>NEON</code> / <code>CORAL TPU</code>), a 1-click jump straight to its primary result workspace (<code>View 3D</code>, <code>View Depth</code>, or <code>View AI Feed</code>), and an independent per-run <strong>Stop</strong> button.</li>
-  <li><strong>Additive Activation:</strong> Clicking <strong>+ Add Pipeline</strong> in the bar calls <code>board.pipeline.activate</code> with <code>"additive": true</code>. Instead of tearing down your running AprilTag pipeline, Daedalus attaches the new graph to the shared Styx zero-copy frame ring buffer so both pipelines consume the same camera frames in parallel.</li>
-  <li><strong>Independent Shutdown:</strong> Stopping one chip calls <code>board.pipeline.stop</code> scoped to that specific <code>name</code>, leaving all sibling pipelines running uninterrupted.</li>
-</ul>`,
+  <li><strong>Start in <code>Simple</code> View (Default):</strong> Pipelines opens in <strong>Simple</strong> view by default, pairing a <strong>live annotated camera preview</strong> (AprilTag quads, 3D pose axes, contours, or AI bounding boxes &amp; Top-K bars) side-by-side with a clean control panel <strong>built dynamically from the active graph's exposed I/O parameters</strong> (such as Tag Family, <code>tag_size_m</code>, <code>pyramid_level</code>, HSV bounds, or ML confidence threshold). Dragging any control dispatches a live patch straight to the running graph with zero dropped frames or Orion/NT4 disconnects — ideal for fast pit tuning without touching a single wire.</li>
+  <li><strong>Pick a Turnkey Preset or Create a New Pipeline:</strong> Use the pipeline switcher (or click <strong>+ New Pipeline</strong>) to activate validated presets — <code>apriltag-live</code>, <code>stereo-depth-live</code>, <code>stereo-mapping-3d-live</code>, <code>ml-detect-live</code>, or <code>ml-classify-live</code> — or clone an existing graph from any board in your fleet.</li>
+  <li><strong>Toggle to <code>Graph</code> View Whenever You Want Full Node Authoring:</strong> Click the <strong>Simple / Graph</strong> toggle in the top toolbar to open the full visual node editor. Drag operators from the live board catalog (queried dynamically via <code>board.pipeline.catalog</code>), wire color-coded typed ports (<code>Frame</code>, <code>Gray</code>, <code>Mask</code>, <code>Detections</code>, <code>Pose</code>, <code>DepthGrid</code>, <code>Scalar</code>, <code>Bool</code> — incompatible wires are rejected before deploy and compatible format adapters are inserted automatically), and click <strong>Deploy / Activate</strong> to compile and atomically hot-swap the active plan without rebooting.</li>
+  <li><strong>Run Concurrent Pipelines via <code>ActivePipelinesBar</code>:</strong> Pinned across the top of <strong>Pipelines</strong>, <strong>Cameras</strong>, and <strong>3D &amp; Depth</strong>, the <code>ActivePipelinesBar</code> shows every running graph as a live chip with its execution rate (<code>rate_hz</code>), active accelerator badge (<code>NEON</code> / <code>CORAL TPU</code>), a 1-click jump to its primary result workspace (<code>View 3D</code>, <code>View Depth</code>, or <code>View AI Feed</code>), and an independent <strong>Stop</strong> button. Click <strong>+ Add Pipeline</strong> to attach a second graph (<code>additive: true</code>) to the shared Styx zero-copy frame ring buffer — letting a single board run AprilTag 3D localization + Stereo Depth + AI game-piece detection in parallel.</li>
+</ol>`,
       },
       {
         id: "graphdoc-anatomy",
@@ -716,7 +749,7 @@ styx-record replay \\
         id: "microsecond-heatmap",
         heading: "Per-Node Microsecond Heatmaps & plan_explain Zero-Copy Inspection",
         html: `
-<p>Real-time robotics fails on <strong>tail latency</strong>, not averages. Atlas polls <code>board.pipeline.heatmap</code> at 1 Hz and stamps every canvas node and inspector card with five rolling microsecond statistics — strictly <code>avg / p50 / p90 / p99 / max</code> (never <code>min</code>, which hides jitter spikes):</p>
+<p>Real-time robotics fails on <strong>tail latency</strong>, not averages. Switch <strong>Pipelines</strong> to <strong>Graph</strong> view and enable <strong>Heatmap</strong> in the canvas toolbar: Atlas polls <code>board.pipeline.heatmap</code> at 1 Hz and stamps every canvas node and inspector card with five rolling microsecond statistics — strictly <code>avg / p50 / p90 / p99 / max</code> (never <code>min</code>, which hides jitter spikes):</p>
 <div class="pd-table-wrap">
   <table class="pd-table">
     <thead><tr><th>Metric</th><th>What It Measures</th><th>How to Diagnose with It</th></tr></thead>
@@ -743,23 +776,17 @@ styx-record replay \\
       },
       {
         id: "ai-models-manager",
-        heading: "AI & Models Manager: INT8 Quantization, 1-Click Deploy & Stage Instrumentation",
+        heading: "AI & Models Manager: 1-Click Deploy, Stage Instrumentation & INT8 Quantization",
         html: `
 <p>Atlas includes a complete on-board neural inference workflow for FRC game-piece detection, coral/algae classification, and obstacle segmentation without writing custom C++ inference boilerplate.</p>
-<h3>1. TFLite INT8 / UINT8 Full-Integer Quantization Workflow</h3>
-<p>Floating-point FP32 models waste 4× memory bandwidth and cannot execute on integer-only Edge TPU delegates. Always export <strong>full-integer INT8 or UINT8</strong> <code>.tflite</code> graphs:</p>
+<h3>1. Uploading &amp; 1-Click "Run on Camera" in Atlas UI</h3>
+<p>Open <strong>Pipelines</strong> and click <strong>Models</strong> in the toolbar to manage on-board models stored under <code>/data/models/</code> (up to <code>64 MiB</code> per model):</p>
 <ol class="pd-steps">
-  <li><strong>Curate a Representative Calibration Dataset:</strong> Export 200–500 real frames captured on your robot camera (via <code>styx-record</code>) spanning bright gym overhead lights, shadows under the Reef, motion blur, and empty-floor negatives. Poor calibration data clips activation dynamic range and tanks mAP by 10–25%.</li>
-  <li><strong>Match Input Tensor Normalization &amp; Layout:</strong> Verify whether your model expects <code>UINT8 [0, 255]</code> (standard for quantized MobileNet / Edge TPU models) or <code>INT8 [-128, 127]</code> with exact <code>scale</code> and <code>zero_point</code> quantization parameters in the TFLite flatbuffer. Daedalus inspects input tensor metadata automatically during preprocessing.</li>
-  <li><strong>Provide a 0-Indexed <code>labels.txt</code> File:</strong> One class name per line matching training class indices (line 0 = class 0, e.g., <code>coral</code>, <code>algae</code>, <code>robot</code>). Atlas pairs <code>&lt;model&gt;_labels.txt</code> or any selected label file automatically to render human-readable colored pill badges.</li>
+  <li><strong>Upload Model &amp; Labels:</strong> Click <strong>Upload</strong> and select your quantized <code>.tflite</code> (or <code>.onnx</code>) file along with a 0-indexed <code>labels.txt</code> file (one class name per line, e.g., <code>coral</code>, <code>algae</code>, <code>robot</code>). Atlas pairs <code>&lt;model&gt;_labels.txt</code> or any selected label file automatically.</li>
+  <li><strong>Click <em>Run on Camera</em>:</strong> Atlas generates, wires, and hot-deploys either a 2D object detection graph (<code>ml-detect-live</code>) or Top-K classifier graph (<code>ml-classify-live</code>) immediately — displaying color-coded 2D bounding boxes (<code>label 92%</code>) and live Top-K probability bars in <strong>Simple</strong> view, <strong>Cameras</strong>, and pop-out Stream Windows.</li>
+  <li><strong>Tune Confidence &amp; NMS Live:</strong> Adjust confidence cutoffs, NMS IoU, or target class filters directly in <strong>Simple</strong> view while watching the live stage timing strip below.</li>
 </ol>
-<h3>2. Uploading &amp; 1-Click "Run on Camera"</h3>
-<p>Click <strong>Models</strong> in the Pipelines toolbar to manage on-board models stored under <code>/data/models/</code> via <code>GET / PUT / DELETE /api/models</code> (up to <code>64 MiB</code> per model):</p>
-<ul>
-  <li>Upload your quantized <code>.tflite</code> (or <code>.onnx</code>) file and matching <code>labels.txt</code> directly from the browser or desktop app.</li>
-  <li>Click <strong>Run on Camera</strong> next to any model. Atlas automatically generates, wires, and hot-deploys either a 2D object detection graph (<code>ml-detect-live</code>) or Top-K classifier graph (<code>ml-classify-live</code>) with <code>MlOverlay</code> rendering color-coded 2D bounding boxes (<code>label 92%</code>) and live Top-K probability bars directly over the camera feed.</li>
-</ul>
-<h3>3. Reading the Live ML Stage Instrumentation Strip</h3>
+<h3>2. Reading the Live ML Stage Instrumentation Strip</h3>
 <p>Whenever an AI pipeline publishes <code>detections.ml.timing_us</code>, Atlas renders a live 5-stage microsecond breakdown directly inside the camera HUD: <strong><code>Prep | H2D | Infer | D2H | Post</code></strong> (displayed in milliseconds alongside total FPS and the active accelerator badge: <code>CORAL TPU</code>, <code>NEON</code>, or <code>CPU</code>):</p>
 <div class="pd-table-wrap">
   <table class="pd-table">
@@ -773,14 +800,14 @@ styx-record replay \\
     </tbody>
   </table>
 </div>
-<h3>4. ARM NEON Multi-Threaded Performance &amp; Coral Edge TPU Readiness</h3>
-<p>With <code>accelerator = "auto"</code>, Daedalus automatically selects the fastest available backend:</p>
+<h3>3. TFLite INT8 / UINT8 Full-Integer Quantization &amp; Accelerator Selection</h3>
+<p>Floating-point FP32 models waste 4× memory bandwidth and cannot execute on integer-only Edge TPU delegates. Always export <strong>full-integer INT8 or UINT8</strong> <code>.tflite</code> graphs calibrated on 200–500 real frames captured from your robot camera (spanning bright overhead lights, shadows, motion blur, and empty-floor negatives) with matching <code>UINT8 [0, 255]</code> or <code>INT8 [-128, 127]</code> tensor metadata. With <code>accelerator = "auto"</code>, Daedalus automatically selects the fastest available backend:</p>
 <ul>
   <li><strong>ARM NEON Multi-Threaded SIMD (Built-in on Raze):</strong> Uses XNNPACK INT8/FP16 NEON kernels across Raze's quad-core 64-bit ARM cores with zero external hardware — achieving <strong>104 FPS</strong> on quantized <code>MobileNetV1 INT8 (224×224)</code> (~9.6 ms end-to-end) and real-time <strong>25–45 FPS</strong> on <code>YOLOv8n INT8 (320×320)</code> while leaving cores free for concurrent AprilTag tracking.</li>
   <li><strong>Coral Edge TPU Accelerator (USB / M.2):</strong> Plugging in a Coral Edge TPU switches the HUD badge to <code>CORAL TPU</code> automatically for <code>*_edgetpu.tflite</code> compiled graphs. Always inspect <code>edgetpu_compiler</code> logs during export to ensure <strong>&gt;95% of ops map to the TPU</strong> — a single unsupported op early in the graph splits execution into multiple <code>H2D / D2H</code> round trips that run slower than pure NEON.</li>
 </ul>`,
         code: {
-          title: "Full-Integer INT8 TFLite Export & Model Upload CLI",
+          title: "CLI & Export Equivalent: Full-Integer INT8 TFLite Export & HTTP Model Upload",
           tabs: [
             {
               lang: "python",
@@ -813,7 +840,7 @@ print(f"Exported {len(tflite_bytes) / 1024:.1f} KiB full-integer UINT8 TFLite mo
             },
             {
               lang: "bash",
-              label: "Upload & Verify via HTTP API",
+              label: "CLI Equivalent: HTTP Upload",
               code: `# Upload quantized model and labels straight to Raze's /data/models/ store
 curl -X PUT --data-binary @gamepiece_320_int8.tflite \\
   "http://raze-front.local:5800/api/models?name=gamepiece_320_int8.tflite"
@@ -832,8 +859,8 @@ curl -s http://raze-front.local:5800/api/models | jq .`,
   {
     id: "atlas-localization",
     section: "atlas",
-    title: "3D Localization, Camera POV & Depth 3D Studio",
-    lead: "WPILib FLU vs. optical coordinate geometry, multi-tag PnP & IMU heading fusion, dynamic SwerveDrivePoseEstimator std-dev formulas, Per-Camera POV verification, stereo depth physics, SBS eye alignment, and ASCII PLY export.",
+    title: "3D & Depth: Localization, Camera POV & Depth Studio",
+    lead: "Verify 6-DOF poses and metric stereo point clouds inside Atlas's 3D & Depth workspace (Localization + Depth & 3D Map), backed by WPILib FLU geometry, multi-tag PnP & IMU fusion, dynamic pose-estimator std-devs, stereo depth physics, and ASCII PLY export.",
     keywords: [
       "localization",
       "3d",
@@ -875,9 +902,9 @@ curl -s http://raze-front.local:5800/api/models | jq .`,
     sections: [
       {
         id: "optional-environment",
-        heading: "Optional Environment Layers, Viewing Modes & Per-Camera POV",
+        heading: "Using 3D & Depth in Atlas UI: Localization, Environment Layers & Camera POV",
         html: `
-<p>The FRC field is an <strong>optional environment layer</strong> rather than a hardcoded assumption. Switch environments in one click from the Localization header depending on whether you are tuning on a competition carpet, running indoor stereo SLAM, or testing a custom bench rig:</p>
+<p>Open any board in Atlas and select the <strong>3D &amp; Depth</strong> workspace to move cleanly between <strong>Localization</strong> (6-DOF AprilTag &amp; fleet pose verification) and <strong>Depth &amp; 3D Map</strong> (live metric depth overlays and 3D point clouds). Inside <strong>Localization</strong>, the FRC field is an <strong>optional environment layer</strong> rather than a hardcoded assumption — switch environments in one click from the viewport header:</p>
 <ul>
   <li><strong>FRC Field (2026):</strong> Full competition arena geometry, alliance walls, and official AprilTag layout anchored to the Blue alliance right-hand corner origin.</li>
   <li><strong>Open World Grid:</strong> Clean infinite metric studio grid with RGB origin axes and zero FRC field geometry — purpose-built for indoor SLAM, stereo visual odometry, and custom non-FRC robotics.</li>
@@ -943,7 +970,7 @@ curl -s http://raze-front.local:5800/api/models | jq .`,
   <li><strong>Multi-Tag PnP (<code>eidos:geometry.pnp_multitag</code>):</strong> When two or more field tags are visible simultaneously, their corners form a non-coplanar (or wide-baseline) 3D constellation solved jointly via SQPnP + Levenberg-Marquardt. Planar flip ambiguity collapses to zero and translation noise drops roughly as <code>1 / √N_tags</code>, extending reliable range to <code>5.5–6.5 m</code>.</li>
 </ul>
 <h3>2. IMU Heading Fusion (Yaw-Constrained Solve)</h3>
-<p>When only a single AprilTag is visible at <code>2.5 – 5.0 m</code>, supplying your robot's trusted gyro heading (from SystemCore / Pigeon / Raze's onboard 6-axis IMU) constrains the camera's world yaw before solving translation — the same geometric principle behind <strong>MegaTag2</strong>:</p>
+<p>When only a single AprilTag is visible at <code>2.5 – 5.0 m</code>, supplying your robot's trusted gyro heading (from SystemCore / Pigeon / Raze's onboard 9-axis IMU) constrains the camera's world yaw before solving translation — the same geometric principle behind <strong>MegaTag2</strong>:</p>
 <ul>
   <li>Locking world yaw (and roll/pitch ≈ 0° on flat carpet) eliminates the mirror-flip solution entirely, collapsing a fragile 6-DOF problem into a rock-solid 3-DOF translation solve <code>(x, y, z)</code>.</li>
   <li><strong>Timestamp Alignment Requirement:</strong> Always pair the vision measurement with the gyro heading sampled at the frame's exact capture timestamp (<code>timestamp_ns</code> minus network latency), not "now" — a <code>25 ms</code> mismatch during a <code>180°/s</code> spin injects <code>4.5°</code> of heading error (31 cm at 4 m!).</li>
@@ -1034,9 +1061,9 @@ public final class VisionFusion {
       },
       {
         id: "depth-3d-studio",
-        heading: "Dedicated Depth & 3D Map Studio: Stereo Physics, SBS Alignment & PLY Export",
+        heading: "Depth & 3D Map Studio: Live UI Overlay, Stereo Physics, SBS Alignment & PLY Export",
         html: `
-<p>Stereo depth, monocular depth, and 3D feature reconstruction live on their own dedicated <strong>Depth &amp; 3D Map</strong> board tab beside Localization, consuming Eidos <code>export.depth_json</code> (dense <code>depth.grid_b64</code> + sparse 3D points) and <code>export.map_json</code> payloads.</p>
+<p>Switch to <strong>3D &amp; Depth → Depth &amp; 3D Map</strong> to inspect stereo depth, monocular depth, and 3D feature reconstruction live from Eidos <code>export.depth_json</code> (dense <code>depth.grid_b64</code> + sparse 3D points) and <code>export.map_json</code> payloads. Depth &amp; 3D Map opens in <strong>Depth Overlay</strong> by default — hover over any pixel for an instant metric distance reading, drag the <strong>Overlay Blend</strong> slider (default <code>55%</code>), switch colormaps (<strong>Turbo / Inferno / Magma / Grayscale</strong>), toggle <strong>Split View</strong> or <strong>3D Point Cloud</strong>, and click <strong>Export .PLY</strong> to download a colorized metric point cloud.</p>
 <h3>1. Stereo Epipolar Geometry &amp; Depth Error Sensitivity</h3>
 <p>In a rectified horizontal stereo rig with focal length <code>f</code> (pixels) and optical baseline separation <code>B</code> (meters), a 3D point at depth <code>Z</code> shifts horizontally by disparity <code>d = u_left - u_right</code> pixels between the two eyes:</p>
 <div class="pd-callout info">
@@ -1145,45 +1172,45 @@ end_header
     sections: [
       {
         id: "studio-features",
-        heading: "LED Studio Capabilities, Zones & Priority Arbitration",
+        heading: "Choreographing LEDs in Atlas UI (System → Hardware → Pro LED Studio)",
         html: `
-<p>Pro LED Studio talks directly to <code>lemnos.lights</code> over Orion, letting you choreograph high-visibility driver feedback without recompiling robot code:</p>
+<p>Open <strong>System → Hardware</strong> on any board to launch <strong>Pro LED Studio</strong>. It talks directly to <code>lemnos.lights</code> over Orion, letting you choreograph high-visibility driver feedback live without recompiling robot code:</p>
 <ul>
   <li><strong>Topology Templates:</strong> Preview and configure Raze's built-in <code>16-LED RGBW Ring</code> with diffuser, or auxiliary <code>Linear Strip</code>, <code>Dual-Rail</code>, and <code>2D Matrix</code> fixtures.</li>
   <li><strong>Multi-Zone Layering:</strong> Partition the 16-LED ring (or auxiliary strip) into independent logical zones — for example, pixels <code>0–7</code> (upper arc) driven by AprilTag target lock, pixels <code>8–11</code> showing alliance color, and pixels <code>12–15</code> acting as a live battery voltage / intake sensor indicator.</li>
   <li><strong>15 Hardware-Smooth Effects:</strong> Solid, Breathe, Chase, Comet, Rainbow, Larson Scanner, Sparkle, Fire, Ocean, Alliance Pulse, Target Lock, Strobe, Progress Bar, VU Meter, and Twinkle — with real-time speed, intensity, direction, and global brightness sliders.</li>
   <li><strong>Pixel Painter &amp; Timeline Sequencer:</strong> Paint individual pixels with exact RGB/W values, sequence multi-step animations with duration and fade curves, and click <strong>Bake &amp; Push</strong> to persist the show into Lemnos or copy ready-to-paste Java/C++/Python code for PDLib <code>LedRing</code>.</li>
 </ul>
-<h3>Lemnos LED Priority Stack &amp; Power Budgeting</h3>
-<p>Custom LED shows never mask critical safety or recovery states. Lemnos arbitrates the ring through a deterministic priority stack (highest wins): <strong>1. Fault / Brownout / Thermal Alert</strong> → <strong>2. Boot / OTA / Watchdog Status</strong> → <strong>3. Camera Lamp / Dark Override</strong> (e.g., <code>atlas leds &lt;addr&gt; dark</code>) → <strong>4. Active PDLib / Robot Telemetry Show</strong> → <strong>5. Idle Ready Heartbeat</strong>.</p>
+<h3>Lemnos LED Priority Stack &amp; Calibration Dark Mode</h3>
+<p>Custom LED shows never mask critical safety or recovery states. Lemnos arbitrates the ring through a deterministic priority stack (highest wins): <strong>1. Fault / Brownout / Thermal Alert</strong> → <strong>2. Boot / OTA / Watchdog Status</strong> → <strong>3. Camera Lamp / Dark Override</strong> (toggle <strong>Dark</strong> in Pro LED Studio, or CLI <code>atlas leds &lt;addr&gt; dark</code>) → <strong>4. Active PDLib / Robot Telemetry Show</strong> → <strong>5. Idle Ready Heartbeat</strong>.</p>
 <div class="pd-callout warn">
   <div class="pd-callout-title">Inspection &amp; Reflection Tip</div>
-  Running Raze's 16-LED ring at 100% white brightness in front of glossy polycarbonate bumpers can cause internal glare back into wide-angle M12 lenses. Keep match brightness at <code>25% – 50%</code> (plenty visible from the driver station) or run <code>atlas leds &lt;board&gt; dark</code> during dark-field lens calibration.
+  Running Raze's 16-LED ring at 100% white brightness in front of glossy polycarbonate bumpers can cause internal glare back into wide-angle lenses. Keep match brightness at <code>25% – 50%</code> (plenty visible from the driver station) or toggle <strong>Dark</strong> in Pro LED Studio during dark-field lens calibration.
 </div>`,
         code: {
-          title: "Triggering Baked LED Studio Shows from Robot Code (PDLib)",
+          title: "PDLib Robot Code & CLI Equivalent for LED Ring Control",
           tabs: [
             {
               lang: "java",
-              label: "LedFeedback.java",
-              code: `import com.prometheus.pdlib.LedRing;
-import com.prometheus.pdlib.RazeCamera;
+              label: "Java (PDLib LedRing)",
+              code: `import ca.pd.lib.LedRing;
+import ca.pd.lib.Raze;
 
-RazeCamera frontCam = new RazeCamera("raze-front");
-LedRing ring = frontCam.getLedRing();
+Raze frontRaze = new Raze("raze-front");
+LedRing ring = frontRaze.leds();
 
-// Switch between baked Atlas LED Studio scenes based on vision lock
-if (frontCam.getTargetCount() >= 2) {
-  ring.setEffect("target-lock", 0x10B981, 0.45); // Emerald lock at 45% brightness
-} else if (frontCam.getTargetCount() == 1) {
-  ring.setEffect("breathe", 0xF59E0B, 0.35);     // Amber single-tag caution
+// Switch LED ring patterns cleanly on vision lock transitions
+if (tagCount >= 2) {
+  ring.setSolid(0, 255, 80);                   // Emerald lock
+} else if (tagCount == 1) {
+  ring.setPattern("breathe", 245, 158, 11, 1.0); // Amber single-tag caution
 } else {
-  ring.setEffect("alliance-pulse", 0xE5484D, 0.30);
+  ring.setPattern("larson", 229, 72, 77, 1.0);   // Crimson searching scan
 }`,
             },
             {
               lang: "bash",
-              label: "CLI Dark / Diagnostic Override",
+              label: "CLI Equivalent: Dark Mode",
               code: `# Immediately blank the LED ring during optical calibration or pit inspection
 atlas leds raze-front dark`,
             },
@@ -1216,7 +1243,7 @@ atlas leds raze-front dark`,
         id: "camerapublisher",
         heading: "Zero-Config /CameraPublisher Discovery & FMS 4 Mbps Bandwidth Budget",
         html: `
-<p>When NT4 bridging is enabled in Atlas Settings (pointed at your team number or controller IP), HeliOS automatically publishes every active camera and annotated pipeline preview under standard WPILib <code>/CameraPublisher/&lt;board-camera&gt;/streams</code>:</p>
+<p>Open <strong>System → Orion &amp; NT4</strong> on any board in Atlas, enable NetworkTables 4 bridging, and enter your FRC team number (or controller IP). HeliOS immediately publishes every active camera and annotated pipeline preview under standard WPILib <code>/CameraPublisher/&lt;board-camera&gt;/streams</code>:</p>
 <ul>
   <li><strong>Elastic &amp; Shuffleboard:</strong> Drag the camera widget straight from the NetworkTables tree — no manual IP addresses or port numbers required.</li>
   <li><strong>Decoupled Stream Rate vs. Pipeline Rate:</strong> Throttling the dashboard MJPEG preview has <strong>zero impact</strong> on your on-board AprilTag or AI frame rate. Styx runs the Daedalus CV graph at full <code>100–120 FPS</code> while downsampling/throttling the separate HTTP MJPEG preview encoder for the driver station.</li>
@@ -1292,9 +1319,14 @@ atlas leds raze-front dark`,
     sections: [
       {
         id: "one-click-bundle",
-        heading: "Selective Diagnostics Bundle (.zip) — Exact Archive Contents",
+        heading: "Live Diagnostics in Atlas UI (System → Logs & Hardware) & Selective Bundle Export",
         html: `
-<p>Before swapping a board or filing a support report in the pits, open <strong>Export Diagnostics</strong> (available from Diagnostics, App Logs, Board Vitals, or <code>Ctrl+K → Export Diagnostics</code>). Atlas opens the 6-section selective export modal where you can target either a <strong>single board</strong> or the <strong>Entire Fleet</strong>. Atlas builds the archive strictly locally — it <strong>never uploads diagnostics automatically</strong>.</p>
+<p>Before swapping a board or filing a support report in the pits, inspect live health right inside Atlas's <strong>System</strong> workspace:</p>
+<ol class="pd-steps">
+  <li><strong>Inspect Live Telemetry (<code>System → Hardware</code>):</strong> Check real-time supply rail voltage, board temperature, CPU load, memory headroom, and enumerated cameras.</li>
+  <li><strong>Stream Service Journals (<code>System → Logs</code>):</strong> Filter live <code>journalctl</code> output by unit (<code>lemnosd</code>, <code>styx</code>, <code>daedalusd</code>, <code>oriond</code>) to spot frame drops, watchdog rollbacks, or network link resets immediately — or open <strong>System → OS &amp; Slots</strong>, <strong>Orion &amp; NT4</strong>, <strong>Files</strong>, or <strong>Terminal</strong> for deeper administration.</li>
+  <li><strong>Export a Local Diagnostics Bundle (<code>.zip</code>):</strong> Click <strong>Export Diagnostics</strong> (from <strong>Overview</strong>, <strong>System → Logs</strong>, App Logs, or <code>Ctrl+K → Export Diagnostics</code>). Atlas opens the 6-section selective export modal where you can target either a <strong>single board</strong> or the <strong>Entire Fleet</strong>. Atlas builds the archive strictly locally — it <strong>never uploads diagnostics automatically</strong>.</li>
+</ol>
 <div class="pd-table-wrap">
   <table class="pd-table">
     <thead><tr><th>Archive Path inside <code>atlas-diagnostics-&lt;scope&gt;-&lt;ts&gt;.zip</code></th><th>Modal Toggle</th><th>Exact Contents &amp; Diagnostic Value</th></tr></thead>
@@ -1318,23 +1350,23 @@ atlas leds raze-front dark`,
         id: "offline-triage-and-sharing",
         heading: "Offline Pit Triage Checklist & Sharing Bundles for Support",
         html: `
-<p>Every file inside the ZIP is plain UTF-8 text or pretty-printed JSON so your software lead can inspect it completely offline in the pits with any editor or <code>jq</code>:</p>
+<p>Every file inside the ZIP is plain UTF-8 text or pretty-printed JSON so your software lead can inspect it completely offline in the pits with any editor or the CLI equivalent below:</p>
 <ol class="pd-steps">
-  <li><strong>Check Power &amp; Brownouts First (<code>hardware/&lt;board&gt;-hardware.json</code>):</strong> Look at the <code>health</code> and <code>hardware</code> supply voltage readings. Any dip below <strong><code>5.0 V</code></strong> on a bench USB-C supply or loose 12 V terminal under drivetrain acceleration explains sudden reboots and camera drops immediately.</li>
-  <li><strong>Check A/B Slot &amp; Watchdog Reason:</strong> Inspect <code>slots</code> and <code>units</code>. If <code>last_boot</code> shows a watchdog rollback or a failed systemd unit (anything other than <code>active</code>), the board automatically reverted to protect your match — check <code>device-logs/&lt;board&gt;-logs.txt</code> around the prior boot boundary.</li>
-  <li><strong>Check Thermals &amp; Frame Drops:</strong> Verify SoC temperature stayed below thermal-throttle onset (<code>&lt; 80 °C</code>) and grep <code>device-logs</code> for <code>styx</code> frame-drop warnings or USB bandwidth resets (often caused by unshielded USB cables routed beside brushless motor phase wires).</li>
+  <li><strong>Check Power &amp; Brownouts First (<code>System → Hardware</code> / <code>hardware/&lt;board&gt;-hardware.json</code>):</strong> Look at the <code>health</code> and <code>hardware</code> supply voltage readings. Any supply dip below <strong><code>5.0 V</code></strong> during heavy drivetrain current draw or an intermittent power connection explains sudden reboots and camera drops immediately.</li>
+  <li><strong>Check A/B Slot &amp; Watchdog Reason (<code>System → OS &amp; Slots</code>):</strong> Inspect <code>slots</code> and <code>units</code>. If <code>last_boot</code> shows a watchdog rollback or a failed systemd unit (anything other than <code>active</code>), the board automatically reverted to protect your match — check <code>device-logs/&lt;board&gt;-logs.txt</code> around the prior boot boundary.</li>
+  <li><strong>Check Thermals &amp; Frame Drops (<code>System → Logs</code>):</strong> Verify board temperature stays clear of thermal throttling and scan <code>device-logs</code> for <code>styx</code> frame-drop warnings or USB bandwidth resets.</li>
   <li><strong>Verify Calibration &amp; Pipeline Drift:</strong> Diff <code>calibration/calibration.json</code> and <code>pipelines/pipelines.json</code> against your known-good pit backup to catch accidental exposure changes, wrong <code>tag_size_m</code>, or swapped camera IDs.</li>
 </ol>
 <div class="pd-callout info">
   <div class="pd-callout-title">How to Share a Bundle for Fast Engineering Support</div>
-  Attach the unmodified <code>atlas-diagnostics-&lt;scope&gt;-&lt;ts&gt;.zip</code> file along with four lines of context: <strong>(1)</strong> exact wall-clock time or match number of the incident, <strong>(2)</strong> which board(s) and transport (PoE, 12 V + Ethernet, or USB-C) were in use, <strong>(3)</strong> what changed right before it happened (OTA update, lens swap, new pipeline), and <strong>(4)</strong> the observed LED ring color/pattern if the board stopped responding.
+  Attach the unmodified <code>atlas-diagnostics-&lt;scope&gt;-&lt;ts&gt;.zip</code> file along with four lines of context: <strong>(1)</strong> exact wall-clock time or match number of the incident, <strong>(2)</strong> which board(s) and transport (Passive PoE, DC-in + Ethernet, USB-C, or simultaneous multi-source) were in use, <strong>(3)</strong> what changed right before it happened (OTA update, lens swap, new pipeline), and <strong>(4)</strong> the observed LED ring color/pattern if the board stopped responding.
 </div>`,
         code: {
-          title: "Quick Offline CLI Triage on an Exported Diagnostics Bundle",
+          title: "CLI Equivalent: Quick Offline Triage on an Exported Diagnostics Bundle",
           tabs: [
             {
               lang: "bash",
-              label: "Inspect ZIP Offline",
+              label: "CLI: Inspect ZIP Offline",
               code: `# Unzip the local support archive into a working folder
 unzip atlas-diagnostics-raze-front-1739218400000.zip -d ./triage-q42
 
@@ -1480,10 +1512,10 @@ atlas tunnel 10.42.19.11 --listen 127.0.0.1:9210`,
   <table class="pd-table">
     <thead><tr><th>Symptom</th><th>Most Likely Cause</th><th>Immediate Pit Fix</th></tr></thead>
     <tbody>
-      <tr><td><strong>Board missing from <code>atlas ls</code></strong></td><td>Host firewall blocking UDP mDNS/Orion, wrong VLAN, or unpowered Ethernet without PoE</td><td>Check LED ring power state; tether directly over USB-C (<code>10.99.x.x</code>) or run <code>atlas doctor</code> to inspect host interfaces and permissions.</td></tr>
-      <tr><td><strong>Random reboots under swerve acceleration</strong></td><td>5–24 V DC feed dipping below 5.0 V during battery sag, or loose push-lock terminal crimp</td><td>Inspect <code>hardware.json</code> / Diagnostics supply voltage graph; wire Raze to a dedicated 5–10 A regulated 12 V / PoE port using ferrule-crimped 18–20 AWG wire.</td></tr>
-      <tr><td><strong>OTA update won't boot after mid-flash power loss</strong></td><td>Interrupted write or corrupted trial rootfs</td><td>Power-cycle twice; HeliOS hardware watchdog automatically reverts to the last confirmed A/B slot. If both slots are damaged, hold the recessed left-side <strong>BOOT</strong> button while connecting USB-C and run <code>atlas flash</code>.</td></tr>
-      <tr><td><strong>PDLib returns <code>STALE</code> or throws <code>SignalException</code></strong></td><td>Board rebooting, hostname mismatch, or pipeline stopped</td><td>Check <code>signal.getStatus()</code>; verify hostname matches Atlas (e.g., <code>raze-front</code>), confirm solid Ethernet link LED, and check <code>ActivePipelinesBar</code> shows the expected graph running.</td></tr>
+      <tr><td><strong>Board missing from Atlas Devices list</strong></td><td>Host firewall blocking UDP mDNS/Orion, wrong VLAN, or unpowered Ethernet without Passive PoE / DC / USB-C power</td><td>Check LED ring power state; plug in directly over USB-C (<code>10.99.x.x</code>) to inspect in Atlas immediately (Raze supports simultaneous USB-C + Passive PoE + DC-in via diode OR-ing), or run CLI <code>atlas doctor</code> to check host interfaces.</td></tr>
+      <tr><td><strong>Random reboots under swerve acceleration</strong></td><td>Supply voltage dipping below <code>5.0 V</code> during heavy drivetrain current draw, or an intermittent power connection</td><td>Open <strong>System → Hardware</strong> (or check <code>hardware/&lt;board&gt;-hardware.json</code> in an exported Diagnostics bundle) to inspect the supply voltage history and confirm your DC-in, Passive PoE, or USB-C supply stays cleanly regulated at or above <code>5.0 V</code> under load.</td></tr>
+      <tr><td><strong>OTA update won't boot after mid-flash power loss</strong></td><td>Interrupted write or corrupted trial rootfs</td><td>Power-cycle twice; HeliOS hardware watchdog automatically reverts to the last confirmed A/B slot (check status in <strong>System → OS &amp; Slots</strong>). If both slots are damaged, hold the left-side <strong>BOOT</strong> button while connecting USB-C and flash from Atlas Desktop's <strong>Recovery / Bootloader</strong> card (or CLI <code>atlas flash</code>).</td></tr>
+      <tr><td><strong>PDLib returns <code>STALE</code> or throws <code>SignalException</code></strong></td><td>Board rebooting, hostname mismatch, or pipeline stopped</td><td>Check <code>signal.getStatus()</code>; verify hostname matches Atlas (e.g., <code>raze-front</code>), confirm solid Ethernet link LED, and check <code>ActivePipelinesBar</code> in <strong>Pipelines</strong> shows the expected graph running.</td></tr>
     </tbody>
   </table>
 </div>
@@ -1492,12 +1524,12 @@ atlas tunnel 10.42.19.11 --listen 127.0.0.1:9210`,
   <table class="pd-table">
     <thead><tr><th>Symptom</th><th>Most Likely Cause</th><th>Immediate Pit Fix</th></tr></thead>
     <tbody>
-      <tr><td><strong>AprilTags drop whenever robot strafes or rotates</strong></td><td>Exposure too long (&gt;2.5 ms) causing &gt;2 px motion blur, or auto-exposure oscillating under arena LEDs</td><td>Lock <strong>Manual Exposure</strong> to <code>0.8 – 1.5 ms</code> and raise analog gain to <code>4 – 8 dB</code> in Atlas Cameras; verify blur formula <code>v·t_exp·f/Z &lt; 1.5 px</code>.</td></tr>
-      <tr><td><strong>3D pose drifts 10–25 cm as robot drives away from tag</strong></td><td>Scale error in ChArUco <code>square_size_m</code>, focus ring bumped after calibration, or 2°+ mount pitch/yaw error</td><td>Verify printed ChArUco size with calipers, re-calibrate (&lt;0.35 px RMS), run <strong>1-Click Optical Mount Solve</strong>, and confirm in <strong>Camera POV</strong> video overlay.</td></tr>
+      <tr><td><strong>AprilTags drop whenever robot strafes or rotates</strong></td><td>Exposure too long (&gt;2.5 ms) causing &gt;2 px motion blur, or auto-exposure oscillating under arena LEDs</td><td>Open <strong>Cameras</strong>, lock <strong>Manual Exposure</strong> to <code>0.8 – 1.5 ms</code>, and raise <strong>Analog Gain</strong> to <code>4 – 8 dB</code>; verify blur formula <code>v·t_exp·f/Z &lt; 1.5 px</code>.</td></tr>
+      <tr><td><strong>3D pose drifts 10–25 cm as robot drives away from tag</strong></td><td>Scale error in ChArUco <code>square_size_m</code>, focus ring bumped after calibration, or 2°+ mount pitch/yaw error</td><td>Verify printed ChArUco size with calipers, re-calibrate in <strong>Calibration</strong> (&lt;0.35 px RMS), run <strong>1-Click Optical Mount Solve</strong> in <strong>3D &amp; Depth → Localization</strong>, and confirm in <strong>Camera POV</strong> video overlay.</td></tr>
       <tr><td><strong>Single-tag pose flips 180° or teleports 1 m on field</strong></td><td>Unfiltered single-tag IPPE planar ambiguity (<code>e1/e2 &gt; 0.20</code>)</td><td>Reject single-tag updates with <code>ambiguity &gt; 0.20</code> or distance <code>&gt; 3.8 m</code>, enable IMU yaw-constrained fusion, and use distance-squared <code>xyStdDev</code> scaling.</td></tr>
-      <tr><td><strong>Depth Overlay looks stretched 2× or misaligned with objects</strong></td><td>Side-by-side (SBS) stereo camera swapped left/right eye or forced to Full mode</td><td>Check the Depth Overlay HUD badge shows <code>SBS Left</code> (or click <strong>Swap Eye</strong> to switch to <code>SBS Right</code>); verify stereo camera outputs a <code>&gt; 2.1:1</code> SBS mode in Cameras.</td></tr>
-      <tr><td><strong>AI detector runs &lt;10 FPS or <code>Infer</code> dominates ML timing bar</strong></td><td>FP32 model instead of INT8, oversized 640×640 input, or unsupported op breaking Coral Edge TPU delegation</td><td>Quantize to full-integer <code>UINT8/INT8</code> at <code>320×320</code>; inspect the <strong>Prep / H2D / Infer / D2H / Post</strong> HUD strip to isolate CPU preprocessing vs. delegate inference.</td></tr>
-      <tr><td><strong>Dashboard video lags or causes NT4 telemetry stalls on FMS</strong></td><td>Uncapped high-res MJPEG stream exceeding the 4.0 Mbps FMS radio limit</td><td>Cap dashboard stream to <code>?width=480&amp;fps=15&amp;quality=60</code> (~1 Mbps); on-board CV continues at full 100 FPS unaffected.</td></tr>
+      <tr><td><strong>Depth Overlay looks stretched 2× or misaligned with objects</strong></td><td>Side-by-side (SBS) stereo camera swapped left/right eye or forced to Full mode</td><td>Open <strong>3D &amp; Depth → Depth &amp; 3D Map</strong> and verify the HUD badge shows <code>SBS Left</code> (or click <strong>Swap Eye</strong> to switch to <code>SBS Right</code>); verify the stereo camera uses a <code>&gt; 2.1:1</code> SBS mode in <strong>Cameras</strong>.</td></tr>
+      <tr><td><strong>AI detector runs &lt;10 FPS or <code>Infer</code> dominates ML timing bar</strong></td><td>FP32 model instead of INT8, oversized 640×640 input, or unsupported op breaking Coral Edge TPU delegation</td><td>Quantize to full-integer <code>UINT8/INT8</code> at <code>320×320</code>, upload via <strong>Pipelines → Models</strong>, and inspect the <strong>Prep / H2D / Infer / D2H / Post</strong> HUD strip to isolate CPU preprocessing vs. delegate inference.</td></tr>
+      <tr><td><strong>Dashboard video lags or causes NT4 telemetry stalls on FMS</strong></td><td>Uncapped high-res MJPEG stream exceeding the 4.0 Mbps FMS radio limit</td><td>Open <strong>System → Orion &amp; NT4</strong> and cap dashboard stream to <code>?width=480&amp;fps=15&amp;quality=60</code> (~1 Mbps); on-board CV continues at full 100 FPS unaffected.</td></tr>
     </tbody>
   </table>
 </div>`,
