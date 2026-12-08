@@ -60,7 +60,6 @@
   let displayQuat: Quat = caseOrientation([1, 0, 0, 0]);
   let yawZero: Quat = [1, 0, 0, 0];
   let rawQuat: Quat = [1, 0, 0, 0];
-  let latestGyro: [number, number, number] | null = null;
   let lastSamplePerfMs = 0;
   let lastSampleMs = 0;
   let fastStreamActive = false;
@@ -78,32 +77,19 @@
   /** Where the view's goal was (IMU frame) when the newest sample came, and the goal it last drew. */
   let glideFrom: Quat | null = null;
   let shownRaw: Quat | null = null;
-  /** A source slower than this (s between samples) is shown sample to sample, never ahead of its newest one. */
+  /** A source slower than this (s between samples) uses a wider smoothing tail (45 ms). */
   const GLIDE_ABOVE_S = 0.05;
 
   /** The view's smoothing time constant, in seconds: crisp stop response without overshoot. */
   const SMOOTH_S = 0.008;
 
   /** The source's sample period in seconds: the median gap between its last samples' own stamps (0.033 before
-   *  there are two). Ahead of the newest sample the view is carried by the gyro for at most this long, so it never
-   *  runs past where the next sample will put it; and a step a new sample still makes is spread over a share of it. */
+   *  there are two). The view glides sample-to-sample over one period so it never runs past a sample or snaps
+   *  backward when packet intervals jitter under load. */
   function samplePeriod(): number {
     if (sampleTimes.length < 3) return 0.033;
     const gaps = sampleTimes.slice(1).map((t, i) => (t - (sampleTimes[i] ?? t)) / 1000).sort((a, b) => a - b);
     return Math.min(MAX_DT, Math.max(0.005, gaps[Math.floor(gaps.length / 2)] ?? 0.033));
-  }
-
-  function predictQuat(base: Quat, gyro: [number, number, number] | null, ageSec: number, period: number): Quat {
-    if (!gyro || ageSec <= 0) return base;
-    // Up to when the next sample is due, never past it: a lookahead longer than the sample period (it was a fixed
-    // 180 ms) ran ahead of each 4 Hz sample and then snapped back to it.
-    const dt = Math.min(period, ageSec);
-    const [gx, gy, gz] = gyro;
-    const speedSq = gx * gx + gy * gy + gz * gz;
-    if (speedSq < 1e-5) return base;
-    const half = 0.5 * dt;
-    const dq: Quat = normalize([1, gx * half, gy * half, gz * half]);
-    return normalize(multiply(base, dq));
   }
 
   function ingestImu(imu: FastTelemetry["imu"], tsMs: number) {
@@ -156,35 +142,11 @@
       Math.abs(next[2] - rawQuat[2]) > 1e-5 ||
       Math.abs(next[3] - rawQuat[3]) > 1e-5;
 
-    if (imu.gyro) {
-      if (sourceKind === "mahony") {
-        latestGyro = mahonyState.stationary
-          ? [0, 0, 0]
-          : [
-              imu.gyro[0] - mahonyState.bias[0],
-              imu.gyro[1] - mahonyState.bias[1],
-              imu.gyro[2] - mahonyState.bias[2],
-            ];
-      } else {
-        latestGyro = imu.gyro;
-      }
-    }
-
     if (!changed) {
-      // Board stopped moving: clear any residual gyro extrapolation so the 3D view halts immediately.
-      latestGyro = [0, 0, 0];
       return;
     }
 
-    // If the angular step between consecutive samples is tiny on a fast fused stream, zero gyro lookahead
-    // so coming to rest feels immediate with no trailing glide.
-    const dotStep = Math.min(1, Math.abs(dotPrev));
-    const stepRad = 2 * Math.acos(dotStep);
-    if (sourceKind !== "mahony" && stepRad < 0.002) {
-      latestGyro = [0, 0, 0];
-    }
-
-    // A slow source's view glides from where it is now to this sample over one sample period (see `stepLoop`).
+    // Glide from where the view was when this sample arrived to `next` over one sample period (see `stepLoop`).
     glideFrom = shownRaw ?? next;
     rawQuat = next;
     // Apply hardware CASE_IN_IMU transform (case frame -> IMU frame -> world frame), then user yaw zero.
@@ -264,7 +226,6 @@
     lastSampleMs = 0;
     lastGyroIn = null;
     lastInput = "";
-    latestGyro = null;
     sampleTimes = [];
     return subscribeFast(boardId, (frame) => {
       if (frame.imu.quat || frame.imu.euler || frame.imu.accel) {
@@ -468,27 +429,19 @@
           // eliminates visible stepping on both 4 Hz and 30 Hz boards.
           const ageSec = lastSamplePerfMs > 0 ? Math.max(0, (now - lastSamplePerfMs) / 1000) : 0;
           const period = samplePeriod();
-          // A slow source (4 Hz) is shown gliding from where the view was when its newest sample came to that
-          // sample, over one sample period: it lags a period but never runs past a sample and snaps back, which a
-          // gyro lookahead on a 250 ms old rate does whenever the turn slows or reverses (the user, 2026-12-05:
-          // the SystemCore IMU "bounces between a few positions"). A fast source is carried by the gyro up to its
-          // next sample, as before.
-          const predictedRaw =
-            period > GLIDE_ABOVE_S && glideFrom
-              ? slerp(glideFrom, rawQuat, Math.min(1, ageSec / period))
-              : predictQuat(rawQuat, latestGyro, ageSec, period);
+          // Glide monotonically from where the view was when the newest sample arrived to `rawQuat` over
+          // one sample period (never extrapolating ahead of a sample, which previously overshot by ~0.2 deg
+          // and snapped backward on 50 Hz streams whenever sample intervals jittered under load).
+          const predictedRaw = glideFrom
+            ? slerp(glideFrom, rawQuat, Math.min(1, ageSec / period))
+            : rawQuat;
           shownRaw = predictedRaw;
           const predictedWorld = isRaze ? caseOrientation(predictedRaw) : predictedRaw;
           const goal = hasLiveSignal ? multiply(yawZero, predictedWorld) : targetQuat;
-          // Smoothing under one source period (a 30 Hz board: 33 ms): the gyro prediction carries the
-          // view between samples, so the smoothing only hides the small step a new sample makes. It
-          // was 45 ms (1/22 s), most of the viewer's lag (the user, 2026-12-05: "super laggy").
-          // On a slow source (4 Hz) what a sample still changes (the accelerometer's pull) is spread over a share of
-          // its period; with no gyro to carry the view, over half of it, so it glides from sample to sample.
           const tau =
             period > GLIDE_ABOVE_S
               ? 0.045
-              : Math.max(SMOOTH_S, (latestGyro || sourceKind !== "mahony" ? 0.12 : 0.35) * period);
+              : Math.max(SMOOTH_S, 0.35 * period);
           const alpha = 1 - Math.exp(-dt / tau);
           displayQuat = slerp(displayQuat, goal, alpha);
           qThree.set(displayQuat[1], displayQuat[2], displayQuat[3], displayQuat[0]);

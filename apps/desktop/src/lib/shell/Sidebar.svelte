@@ -57,23 +57,29 @@
       })
     );
   });
-  const soloSections = $derived.by((): { id: string; label: string; short: string; icon: IconName }[] => {
-    const out: { id: string; label: string; short: string; icon: IconName }[] = [
-      { id: "overview", label: "Overview", short: "Overview", icon: "grid" },
+  // Match Desktop Board.svelte's clean 6-tab top-level grouping so On-Board :5800 never scrolls vertically
+  // in windowed mode; Spatial (`field` / `depth3d`) and System (`hardware` / `files` / `terminal` / `logs` / `slots` / `orion`)
+  // show their clean sub-tab bar inside Board.svelte.
+  type SoloSection = { id: string; label: string; short: string; icon: IconName; matches: string[] };
+  const soloSections = $derived.by((): SoloSection[] => {
+    const out: SoloSection[] = [
+      { id: "overview", label: "Overview", short: "Overview", icon: "grid", matches: ["overview"] },
     ];
-    if (soloHasVision) out.push({ id: "pipelines", label: "Pipelines", short: "Pipes", icon: "bolt" });
-    out.push({ id: "cameras", label: "Cameras", short: "Cams", icon: "camera" });
     if (soloHasVision) {
-      out.push({ id: "field", label: "Localization", short: "3D Loc", icon: "locate" });
-      out.push({ id: "depth3d", label: "Depth & 3D Map", short: "Depth", icon: "cube" });
-      out.push({ id: "calibration", label: "Calibration", short: "Calib", icon: "gear" });
+      out.push({ id: "pipelines", label: "Pipelines", short: "Pipes", icon: "bolt", matches: ["pipelines"] });
     }
-    out.push({ id: "hardware", label: "Hardware", short: "HW", icon: "activity" });
-    out.push({ id: "files", label: "Files", short: "Files", icon: "folder" });
-    out.push({ id: "terminal", label: "Terminal", short: "Term", icon: "terminal" });
-    out.push({ id: "logs", label: "Logs", short: "Logs", icon: "log" });
-    out.push({ id: "slots", label: "OS & Slots", short: "Slots", icon: "drive" });
-    out.push({ id: "orion", label: "Orion & NT4", short: "Orion", icon: "link" });
+    out.push({ id: "cameras", label: "Cameras", short: "Cams", icon: "camera", matches: ["cameras"] });
+    if (soloHasVision) {
+      out.push({ id: "field", label: "3D & Depth", short: "3D & Depth", icon: "cube", matches: ["field", "depth3d"] });
+      out.push({ id: "calibration", label: "Calibration", short: "Calib", icon: "gear", matches: ["calibration"] });
+    }
+    out.push({
+      id: "hardware",
+      label: "System",
+      short: "System",
+      icon: "activity",
+      matches: ["hardware", "files", "terminal", "logs", "slots", "orion"],
+    });
     return out;
   });
 
@@ -87,11 +93,11 @@
   ];
 
   const on = (page: string, arg = "") => route.page === page && (arg === "" || route.arg === arg);
-  const onSoloTab = (tab: string) =>
+  const onSoloTab = (sec: SoloSection) =>
     soloBoard !== null &&
     route.page === "board" &&
     route.arg === soloBoard.id &&
-    (route.tab || "overview") === tab;
+    sec.matches.includes(route.tab || "overview");
 
   function shortOf(d: Device): string {
     return collapsedLabels.get(d.id) ?? nameOf(d).slice(0, 7);
@@ -236,7 +242,7 @@
         <a
           class="nav"
           class:rail-item={sidebarState.collapsed}
-          class:on={onSoloTab(sec.id)}
+          class:on={onSoloTab(sec)}
           href={href("board", soloBoard.id, sec.id)}
           data-solo-nav={sec.id}
           onmouseenter={(e) => showToolFlyout(e, sec.label)}

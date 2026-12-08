@@ -1467,34 +1467,9 @@ function makeSystemcoreTopSilkscreenTexture(): { map: THREE.CanvasTexture; rough
   ctx.lineWidth = 2;
   ctx.stroke();
 
-  // 4. Bright brushed stainless-steel RJ45 Gigabit Ethernet jack (exact CAD bounds u=[0.8050..0.9884], cv=[0.2553..0.5685])
-  const rjX = W * 0.805;
-  const rjY = H * 0.2553;
-  const rjW = W * 0.1834;
-  const rjH = H * 0.3132;
-  ctx.fillStyle = "#cbd5e1";
-  ctx.beginPath();
-  ctx.roundRect(rjX, rjY, rjW, rjH, 10);
-  ctx.fill();
-  rctx.fillStyle = "#3c3c3c";
-  rctx.fillRect(rjX, rjY, rjW, rjH);
-  // Inner Ethernet cavity matching CAD recess u=[0.8188..0.9746], cv=[0.2814..0.5424] + gold pins + green/amber link LEDs
-  const rjInX = W * 0.822;
-  const rjInY = H * 0.284;
-  const rjInW = W * 0.146;
-  const rjInH = H * 0.256;
-  ctx.fillStyle = "#181c23";
-  ctx.beginPath();
-  ctx.roundRect(rjInX, rjInY, rjInW, rjInH, 6);
-  ctx.fill();
-  ctx.fillStyle = "#d97706";
-  for (let p = 0; p < 8; p++) {
-    ctx.fillRect(rjInX + 26 + p * 26, rjInY + 24, 9, 46);
-  }
-  ctx.fillStyle = "#22c55e";
-  ctx.fillRect(rjX + rjW - 24, rjY + 28, 13, 28);
-  ctx.fillStyle = "#f59e0b";
-  ctx.fillRect(rjX + rjW - 24, rjY + rjH - 56, 13, 28);
+  // 4. RJ45 Ethernet jack uses real 3D CAD shroud + recessed cavity geometry (`matIdx = 1` satin stainless steel
+  //    outer bezel & `matIdx = 4` dark interior recess + 3D gold contact pins in `addSystemcoreRj45Details`).
+  //    Keep the underlying planar top-face UV region dark charcoal so no fake 2D bars or white paint bleed onto the rim.
 
   // 5. Bottom-row RSL + 6 SMART I/O + 4 Blue USB 3.0 Type-A + 2 Brass Inserts + 2 I2C (exact CAD coordinates)
   // RSL inner pocket u=[0.0347..0.0835], cv=[0.7525..0.8555], center u=0.0591
@@ -1616,10 +1591,10 @@ function getSystemcoreMaterials(): SharedSystemcoreMats {
     );
     const rj45Metal = markShared(
       new THREE.MeshStandardMaterial({
-        color: 0xd8e0ea,
-        roughness: 0.24,
-        metalness: 0.84,
-        envMapIntensity: 1.15,
+        color: 0x8f98a3,
+        roughness: 0.34,
+        metalness: 0.78,
+        envMapIntensity: 0.92,
       }),
     );
     const oledGlass = markShared(
@@ -1706,12 +1681,12 @@ function buildSystemcoreMultiMaterialGeometry(src: THREE.BufferGeometry): THREE.
     if (nz < -0.72 && zn < 0.25) {
       matIdx = 5; // Machined satin aluminum backplate
     } else if (u >= 0.802 && u <= 0.992 && v >= 0.428 && v <= 0.748 && zn > 0.35) {
-      if (nz > 0.75 && zn > 0.92) {
-        matIdx = 0; // Brushed stainless RJ45 top faceplate + gold pins + link LEDs
+      if (zn > 0.992 && u >= 0.818 && u <= 0.975 && v >= 0.456 && v <= 0.720) {
+        matIdx = 1; // Inner square-cornered satin brushed stainless RJ45 MagJack shield (zn = 1.000)
       } else if (u >= 0.818 && u <= 0.975 && v >= 0.456 && v <= 0.720) {
-        matIdx = 4; // Uniform dark recessed RJ45 Ethernet jack cavity & inner walls
+        matIdx = 4; // Deep dark recessed RJ45 T-slot walls, latch ledge, cavity floor & bezel seam
       } else {
-        matIdx = 1; // Gleaming brushed stainless RJ45 outer cage walls
+        matIdx = 6; // Outer rounded anodized charcoal housing bezel (matches USB collar & case body)
       }
     } else if (u >= 0.329 && u <= 0.502 && v >= 0.497 && v <= 0.672 && zn > 0.70 && zn < 0.809) {
       matIdx = 2; // Glossy recessed OLED display glass (leaves 3 CAD LED bars on textured topFace)
@@ -1792,6 +1767,72 @@ function getSystemcoreTemplate(): Promise<{ group: THREE.Group; edges: Map<strin
   return systemcoreGlbTemplatePromise;
 }
 
+let cachedRj45DetailAssets: {
+  pinGeo: THREE.BoxGeometry;
+  pinMat: THREE.MeshStandardMaterial;
+  ledGeo: THREE.BoxGeometry;
+  ledGreenMat: THREE.MeshStandardMaterial;
+  ledAmberMat: THREE.MeshStandardMaterial;
+} | null = null;
+
+function addSystemcoreRj45Details(parent: THREE.Object3D): void {
+  if (!cachedRj45DetailAssets) {
+    cachedRj45DetailAssets = {
+      pinGeo: markShared(new THREE.BoxGeometry(0.0036, 0.00042, 0.00034)),
+      pinMat: markShared(
+        new THREE.MeshStandardMaterial({
+          color: 0xd4a442,
+          metalness: 0.88,
+          roughness: 0.22,
+          envMapIntensity: 1.05,
+        }),
+      ),
+      ledGeo: markShared(new THREE.BoxGeometry(0.0014, 0.0022, 0.00022)),
+      ledGreenMat: markShared(
+        new THREE.MeshStandardMaterial({
+          color: 0x22c55e,
+          emissive: 0x15803d,
+          emissiveIntensity: 0.55,
+          roughness: 0.22,
+          metalness: 0.08,
+        }),
+      ),
+      ledAmberMat: markShared(
+        new THREE.MeshStandardMaterial({
+          color: 0xf59e0b,
+          emissive: 0xb45309,
+          emissiveIntensity: 0.5,
+          roughness: 0.22,
+          metalness: 0.08,
+        }),
+      ),
+    };
+  }
+  const assets = cachedRj45DetailAssets;
+  // Exact CAD bounding box of systemcore.glb: X=[-0.06775..0.06775], Y=[-0.03575..0.03575], Z=[-0.014312..0.014312].
+  // The actual T-shaped RJ45 socket opening spans u=[0.898..0.948] (latch notch u=[0.948..0.968]),
+  // v=[0.505..0.671] (width 11.87 mm), with cavity floor at zn=0.6463 (z=+0.00419 m) and metal face at zn=1.000.
+  // Place 8 realistic 1.02 mm-pitch (8P8C) gold contact spring pins against the u=0.898 wall inside the T-slot.
+  const pinCenterY = -0.03575 + 0.588 * 0.0715;
+  const pinX = -0.06775 + 0.911 * 0.1355;
+  const pinZ = -0.014312 + 0.725 * 0.028624;
+  for (let p = 0; p < 8; p++) {
+    const pin = new THREE.Mesh(assets.pinGeo, assets.pinMat);
+    pin.position.set(pinX, pinCenterY + (p - 3.5) * 0.00102, pinZ);
+    pin.rotation.y = 0.55; // Angled downward inside the cavity toward the floor (zn=0.646)
+    parent.add(pin);
+  }
+  // Subtle flush green/amber magjack link LED windows nestled inside the inner steel shield corners beside the latch
+  const ledX = -0.06775 + 0.960 * 0.1355;
+  const ledZ = 0.01432;
+  const greenLed = new THREE.Mesh(assets.ledGeo, assets.ledGreenMat);
+  greenLed.position.set(ledX, -0.03575 + 0.690 * 0.0715, ledZ);
+  parent.add(greenLed);
+  const amberLed = new THREE.Mesh(assets.ledGeo, assets.ledAmberMat);
+  amberLed.position.set(ledX, -0.03575 + 0.486 * 0.0715, ledZ);
+  parent.add(amberLed);
+}
+
 /**
  * Loads the official WPILib SystemCore CAD mesh (`/models/systemcore.glb`, 135.4 x 71.6 x 28.6 mm,
  * centered at (0,0,0) with +Z top face) with multi-material PBR shading (matte textured charcoal
@@ -1821,6 +1862,7 @@ export async function loadSystemcoreMesh(opts: SystemcoreMeshOptions = {}): Prom
         }
       }
     });
+    addSystemcoreRj45Details(instance);
     group.add(instance);
   } else {
     const fallbackGeo = new THREE.BoxGeometry(0.1355, 0.0715, 0.0286);

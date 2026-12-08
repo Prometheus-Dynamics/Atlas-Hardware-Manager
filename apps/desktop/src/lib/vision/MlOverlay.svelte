@@ -30,6 +30,8 @@
   export type MlPayload = {
     camera?: string;
     accelerator?: string;
+    model_path?: string;
+    labels_path?: string;
     fps?: number;
     width?: number;
     height?: number;

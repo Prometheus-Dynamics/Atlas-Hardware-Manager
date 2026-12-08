@@ -618,7 +618,7 @@
   });
 
   const activeSubTabs = $derived.by((): { id: Workspace; label: string; icon: WsIcon }[] => {
-    if (hostedDevice || isStandaloneWeb) return [];
+    if (hostedDevice) return [];
     if (SPATIAL_TABS.has(workspace)) {
       return workspaces.filter((w) => SPATIAL_TABS.has(w.id));
     }
@@ -627,6 +627,7 @@
     }
     return [];
   });
+  const showNavStack = $derived(!isStandaloneWeb || activeSubTabs.length > 0);
 
   $effect(() => {
     if (!workspaces.some((w) => w.id === workspace)) {
@@ -1538,7 +1539,7 @@
   <Page
     title={nameOf(device)}
     crumb="Devices /"
-    grid={isStandaloneWeb
+    grid={!showNavStack
       ? workspace === "overview"
         ? "grid-template-rows:auto minmax(0,1fr); grid-template-columns:minmax(0,1fr);"
         : "grid-template-rows:minmax(0,1fr); grid-template-columns:minmax(0,1fr);"
@@ -1597,23 +1598,25 @@
       {/if}
     {/snippet}
 
-    <!-- Focused 6-Tab Capability-Gated Workbench Bar (zero scrollbar at 1024×680; hidden in single-board Web Cockpit) -->
-    {#if !isStandaloneWeb}
+    <!-- Focused 6-Tab Capability-Gated Workbench Bar (zero scrollbar at 1024×680; top bar hidden in single-board Web Cockpit, subbar shown for 3D & Depth / System) -->
+    {#if showNavStack}
       <div class="ws-nav-stack">
-        <nav class="ws-bar" aria-label="Device workspaces" data-workspace-bar>
-          {#each topTabs as tab (tab.id)}
-            <button
-              type="button"
-              class="ws-tab"
-              class:on={tab.active}
-              data-ws={tab.id}
-              onclick={() => selectWorkspace(tab.target)}
-            >
-              <Icon name={tab.icon} />
-              <span>{tab.label}</span>
-            </button>
-          {/each}
-        </nav>
+        {#if !isStandaloneWeb}
+          <nav class="ws-bar" aria-label="Device workspaces" data-workspace-bar>
+            {#each topTabs as tab (tab.id)}
+              <button
+                type="button"
+                class="ws-tab"
+                class:on={tab.active}
+                data-ws={tab.id}
+                onclick={() => selectWorkspace(tab.target)}
+              >
+                <Icon name={tab.icon} />
+                <span>{tab.label}</span>
+              </button>
+            {/each}
+          </nav>
+        {/if}
 
         {#if activeSubTabs.length > 0}
           <nav class="ws-subbar" aria-label="Workspace sub-views" data-workspace-subbar>

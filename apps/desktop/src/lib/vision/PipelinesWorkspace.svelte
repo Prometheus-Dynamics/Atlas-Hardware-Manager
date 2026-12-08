@@ -298,9 +298,15 @@
     }
     for (const node of targetPipe.nodes) {
       const mp = node.params.find((p) => p.key === "model_path");
-      if (mp) mp.text = entry.path;
+      if (mp) {
+        mp.text = entry.path;
+        dirtyTextParams.delete(`${targetPipe.id}|${node.uid}|model_path`);
+      }
       const lp = node.params.find((p) => p.key === "labels_path");
-      if (lp) lp.text = labelsPath;
+      if (lp) {
+        lp.text = labelsPath;
+        dirtyTextParams.delete(`${targetPipe.id}|${node.uid}|labels_path`);
+      }
     }
     activePipeId = targetPipe.id;
     showModelsModal = false;
@@ -886,6 +892,7 @@
   let liveBoardDetections = $state<LiveDetection[] | null>(null);
   let liveFrameSize = $state<{ w: number; h: number }>({ w: 1280, h: 720 });
   const patchTimers = new Map<string, number>();
+  const dirtyTextParams = new Set<string>();
 
   // ── New Pipeline Modal State ────────────────────────────────────────────────
   let showNewModal = $state(false);
@@ -997,7 +1004,12 @@
     return "apriltag";
   }
 
-  function applyParamMapToNodes(nodes: GraphNode[], paramObj: Record<string, unknown>) {
+  function applyParamMapToNodes(
+    nodes: GraphNode[],
+    paramObj: Record<string, unknown>,
+    pipeIdForDirtyCheck?: string,
+  ): boolean {
+    let changed = false;
     for (const node of nodes) {
       for (const p of node.params) {
         const direct = paramObj[p.key];
@@ -1012,21 +1024,41 @@
                   ? (paramObj.threshold ?? paramObj.decision_margin)
                   : p.key === "decimate"
                     ? paramObj.quad_decimate
-                    : undefined;
+                    : p.key === "model_path"
+                      ? (paramObj.model ?? paramObj.tflite_path ?? paramObj.onnx_path)
+                      : p.key === "labels_path"
+                        ? (paramObj.labels ?? paramObj.label_path)
+                        : p.key === "confidence"
+                          ? (paramObj.min_confidence ?? paramObj.score_threshold ?? paramObj.threshold)
+                          : p.key === "num_threads"
+                            ? paramObj.threads
+                            : undefined;
         if (alias === undefined || alias === null) continue;
         if (p.options && p.options.length > 0) {
           const s = String(alias);
           const match = p.options.find((o) => o.toLowerCase() === s.toLowerCase());
-          if (match) {
+          if (match && p.choice !== match) {
             p.choice = match;
             p.value = Math.max(0, p.options.indexOf(match));
+            changed = true;
+          }
+        } else if (p.text !== undefined) {
+          const s = String(alias).trim();
+          const dirtyKey = pipeIdForDirtyCheck ? `${pipeIdForDirtyCheck}|${node.uid}|${p.key}` : "";
+          if (s && (!dirtyKey || !dirtyTextParams.has(dirtyKey)) && p.text !== s) {
+            p.text = s;
+            changed = true;
           }
         } else {
           const n = Number(alias);
-          if (Number.isFinite(n)) p.value = n;
+          if (Number.isFinite(n) && p.value !== n) {
+            p.value = n;
+            changed = true;
+          }
         }
       }
     }
+    return changed;
   }
 
   function mapRemotePipeline(rp: any, idx: number): { def: PipelineDef; running: boolean } | null {
@@ -1188,12 +1220,28 @@
     const graphName = String(activeDesc.graph ?? activeDesc.name ?? "").trim();
     if (!graphName) return;
     const paramPatch: Record<string, unknown> = {};
+    if (activeDesc.params && typeof activeDesc.params === "object" && !Array.isArray(activeDesc.params)) {
+      Object.assign(paramPatch, activeDesc.params as Record<string, unknown>);
+    }
+    if (activeDesc.config && typeof activeDesc.config === "object" && !Array.isArray(activeDesc.config)) {
+      Object.assign(paramPatch, activeDesc.config as Record<string, unknown>);
+    }
     if (typeof activeDesc.family === "string" && activeDesc.family) paramPatch.family = activeDesc.family;
     if (typeof activeDesc.pyramid_level === "number" && Number.isFinite(activeDesc.pyramid_level)) {
       paramPatch.decimate = Math.max(1, Math.min(4, Math.round(activeDesc.pyramid_level) + 1));
     }
     if (typeof activeDesc.tag_size_m === "number" && Number.isFinite(activeDesc.tag_size_m)) {
       paramPatch.tag_size_m = activeDesc.tag_size_m;
+    }
+    for (const k of ["model_path", "model", "labels_path", "labels", "accelerator"]) {
+      if (typeof activeDesc[k] === "string" && activeDesc[k].trim()) {
+        paramPatch[k] = activeDesc[k].trim();
+      }
+    }
+    for (const k of ["confidence", "min_confidence", "score_threshold", "top_k", "num_threads", "threads"]) {
+      if (typeof activeDesc[k] === "number" && Number.isFinite(activeDesc[k])) {
+        paramPatch[k] = activeDesc[k];
+      }
     }
     const camStr = typeof activeDesc.camera === "string" && activeDesc.camera.trim() ? activeDesc.camera.trim() : null;
 
@@ -1359,6 +1407,7 @@
     const bid = boardId;
     if (!bid || !online) return;
     if (!force && loadedPipesFor === bid) return;
+    if (loadedPipesFor !== bid) dirtyTextParams.clear();
     loadedPipesFor = bid;
     loadingPipes = true;
     try {
@@ -1750,12 +1799,26 @@
     if (!sample || typeof sample !== "object") return;
     if (Array.isArray(sample.runs)) {
       const nextMap: Record<string, string> = { ...runningCameraByPipe };
+      let syncedAnyParam = false;
       for (const r of sample.runs as Record<string, unknown>[]) {
         const g = typeof r?.graph === "string" ? r.graph.trim() : "";
         const c = typeof r?.camera === "string" ? r.camera.trim() : "";
         if (g && c) nextMap[g] = c;
+        if (g) {
+          const pipe = pipelines.find((p) => p.id === g || p.name.toLowerCase() === g.toLowerCase());
+          if (pipe) {
+            const runPatch: Record<string, unknown> = {};
+            if (typeof r.model_path === "string" && r.model_path.trim()) runPatch.model_path = r.model_path.trim();
+            if (typeof r.labels_path === "string" && r.labels_path.trim()) runPatch.labels_path = r.labels_path.trim();
+            if (typeof r.accelerator === "string" && r.accelerator.trim()) runPatch.accelerator = r.accelerator.trim();
+            if (Object.keys(runPatch).length > 0 && applyParamMapToNodes(pipe.nodes, runPatch, pipe.id)) {
+              syncedAnyParam = true;
+            }
+          }
+        }
       }
       runningCameraByPipe = nextMap;
+      if (syncedAnyParam) pipelines = [...pipelines];
     }
     if (typeof sample.apriltag_camera === "string" && sample.apriltag_camera.trim()) {
       apriltagSourceCamera = sample.apriltag_camera.trim();
@@ -1767,6 +1830,18 @@
     }
     const rawMl = sample.ml && typeof sample.ml === "object" ? (sample.ml as MlPayload) : null;
     liveMlPayload = sample.active !== false && hasLiveMlContent(rawMl) ? rawMl : null;
+    if (liveMlPayload && (liveMlPayload.model_path || liveMlPayload.labels_path)) {
+      const mlPatch: Record<string, unknown> = {};
+      if (typeof liveMlPayload.model_path === "string" && liveMlPayload.model_path.trim()) {
+        mlPatch.model_path = liveMlPayload.model_path.trim();
+      }
+      if (typeof liveMlPayload.labels_path === "string" && liveMlPayload.labels_path.trim()) {
+        mlPatch.labels_path = liveMlPayload.labels_path.trim();
+      }
+      if (Object.keys(mlPatch).length > 0 && isSelectedMlPipe && applyParamMapToNodes(activePipe.nodes, mlPatch, activePipe.id)) {
+        pipelines = [...pipelines];
+      }
+    }
     if (sample.active !== true) {
       liveBoardDetections = null;
       return;
@@ -1925,6 +2000,32 @@
   );
   const totalMs = $derived(totalUs / 1000);
   const estFps = $derived(totalUs > 0 ? Math.min(120, Math.round(1_000_000 / totalUs)) : 0);
+  const liveMlFps = $derived.by(() => {
+    if (!liveMlPayload) return 0;
+    if (typeof liveMlPayload.fps === "number" && Number.isFinite(liveMlPayload.fps) && liveMlPayload.fps > 0) {
+      return Math.round(liveMlPayload.fps);
+    }
+    const t = liveMlPayload.timing_us;
+    if (t && typeof t === "object") {
+      const tot = Number(t.total ?? t.total_us ?? 0);
+      if (Number.isFinite(tot) && tot > 0) return Math.min(240, Math.round(1_000_000 / tot));
+      const sum =
+        (Number(t.prep ?? t.prep_us ?? 0) || 0) +
+        (Number(t.h2d ?? t.h2d_us ?? 0) || 0) +
+        (Number(t.infer ?? t.infer_us ?? 0) || 0) +
+        (Number(t.d2h ?? t.d2h_us ?? 0) || 0) +
+        (Number(t.post ?? t.post_us ?? 0) || 0);
+      if (sum > 0) return Math.min(240, Math.round(1_000_000 / sum));
+    }
+    if (resultRate !== null && resultRate > 0) return Math.round(resultRate);
+    return estFps;
+  });
+  const liveMlInferUs = $derived.by(() => {
+    const t = liveMlPayload?.timing_us;
+    if (!t || typeof t !== "object") return 0;
+    const v = Number(t.infer ?? t.infer_us ?? 0);
+    return Number.isFinite(v) && v > 0 ? v : 0;
+  });
 
   function heatMeta(pct: number): { tier: "cool" | "warm" | "hot"; color: string; bg: string } {
     if (pct >= 32) return { tier: "hot", color: "#e5484d", bg: "rgba(229, 72, 77, 0.22)" };
@@ -2918,6 +3019,7 @@
         onchange={(e) => {
           const val = (e.currentTarget as HTMLInputElement).value;
           param.text = val;
+          dirtyTextParams.add(`${activePipe.id}|${node.uid}|${param.key}`);
           schedulePipelinePatch(node, param, val, true);
         }}
       />
@@ -3533,7 +3635,7 @@
                 <div class="det-head">
                   <b>Live AI Output</b>
                   <span class="chip {liveMlPayload ? 'ok' : 'neu'} mono">
-                    {liveMlPayload ? `${(liveMlPayload.fps ?? 0).toFixed(0)} fps · ${(liveMlPayload.accelerator ?? "CPU").toUpperCase()}` : "Standby"}
+                    {liveMlPayload ? `${liveMlFps > 0 ? `${liveMlFps} fps` : `${totalMs.toFixed(1)} ms`} · ${(liveMlPayload.accelerator ?? "CPU").toUpperCase()}` : "Standby"}
                   </span>
                   <span class="sp"></span>
                   <button type="button" class="btn sm quiet" onclick={openModelsModal}>
@@ -3553,7 +3655,7 @@
                         <b>{cls.label ?? `class ${cls.class_id ?? idx}`}</b>
                         <span class="ok-txt">{Math.round((cls.confidence ?? 0) * 100)}%</span>
                         <span>{(liveMlPayload.accelerator ?? "cpu").toUpperCase()}</span>
-                        <span>{liveMlPayload.timing_us?.infer ? `${(liveMlPayload.timing_us.infer / 1000).toFixed(1)} ms infer` : "—"}</span>
+                        <span>{liveMlInferUs > 0 ? `${(liveMlInferUs / 1000).toFixed(1)} ms infer` : "—"}</span>
                         <span class="faint ell">{liveMlPayload.camera ?? activeCamera?.name ?? "—"}</span>
                       </div>
                     {/each}
