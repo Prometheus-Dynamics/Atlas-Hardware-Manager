@@ -7,11 +7,13 @@
   import { untrack } from "svelte";
   import { call } from "../api/client";
   import Icon from "../ui/Icon.svelte";
+  import Lazy from "../ui/Lazy.svelte";
   import Notice from "../ui/Notice.svelte";
   import type { BoardAction, BoardDevice, BoardReading, BoardRing } from "./types";
   import ImuViewer from "./ImuViewer.svelte";
-  import LedRingEditor from "./LedRingEditor.svelte";
   import UnifiedChart, { type ChartSeries } from "./UnifiedChart.svelte";
+
+  const loadLedRingEditor = () => import("./LedRingEditor.svelte");
 
   let {
     boardId = "",
@@ -941,7 +943,8 @@
 
   <!-- Section 2: Interactive LED Ring Studio + USB Power & System Controls -->
   {#if showRing && (detectedRing || isRaze)}
-    <LedRingEditor
+    <Lazy
+      load={loadLedRingEditor}
       {boardId}
       resource={detectedRing?.resource ?? "lemnos.ring"}
       pixelCount={detectedRing?.pixel_count ?? 16}
@@ -954,7 +957,7 @@
       {online}
       {productName}
       compact={true}
-      onNotice={(tone, text) => (notice = { tone, text })}
+      onNotice={(tone: "ok" | "err" | "info", text: string) => (notice = { tone, text })}
     />
   {/if}
 

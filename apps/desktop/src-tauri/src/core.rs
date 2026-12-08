@@ -507,8 +507,19 @@ impl Core {
                     .map(|r| (r.key.to_string(), r.identity.address.clone()))
                     .collect()
             });
-            for (id, address) in startup_controllers {
-                crate::controller::probe_orion_in_background(core.clone(), id, address);
+            if !startup_controllers.is_empty() {
+                let deferred_core = core.clone();
+                tokio::spawn(async move {
+                    // Defer non-critical background controller Orion probes until after window first paint.
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    for (id, address) in startup_controllers {
+                        crate::controller::probe_orion_in_background(
+                            deferred_core.clone(),
+                            id,
+                            address,
+                        );
+                    }
+                });
             }
         }
 
@@ -519,7 +530,15 @@ impl Core {
         tokio::spawn(core.esp().clone().follow(core.clone()));
         tokio::spawn(Arc::clone(core.device_ports()).follow(core.clone()));
         tokio::spawn(core.flashes().clone().follow(core.clone()));
-        tokio::spawn(core.app_update().clone().follow(core.clone()));
+        let update_core = core.clone();
+        let is_real_mode = *core.mode() == Mode::Real;
+        tokio::spawn(async move {
+            if is_real_mode {
+                // Keep cold-start network/update checks off the first-paint critical path.
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            update_core.app_update().clone().follow(update_core).await;
+        });
         let control = start_scan(registry, links, events, scan, holds);
         *lock(&core.inner.scan) = Some(control);
         #[cfg(feature = "sim")]

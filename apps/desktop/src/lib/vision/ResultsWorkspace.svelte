@@ -15,12 +15,14 @@
   import { untrack } from "svelte";
   import { followBoardTopic } from "../api/live";
   import Icon from "../ui/Icon.svelte";
+  import Lazy from "../ui/Lazy.svelte";
   import PrefsControls from "../ui/PrefsControls.svelte";
-  import Depth3DWorkspace from "./Depth3DWorkspace.svelte";
-  import Field3DWorkspace from "./Field3DWorkspace.svelte";
   import { extractQuat, extractVec3, normalizeTagFamily, wpiQuatToRpyDeg } from "./localizationMath";
   import type { MlClassScore, MlDetection, MlPayload, MlTimingUs } from "./MlOverlay.svelte";
   import type { ResultTab } from "./ActivePipelinesBar.svelte";
+
+  const loadField3D = () => import("./Field3DWorkspace.svelte");
+  const loadDepth3D = () => import("./Depth3DWorkspace.svelte");
 
   let {
     boardId,
@@ -465,7 +467,8 @@
           class:hidden-pane={mode !== "field" && mode !== "split"}
           data-results-pane="field"
         >
-          <Field3DWorkspace
+          <Lazy
+            load={loadField3D}
             {boardId}
             boardName={displayBoardName}
             {cameras}
@@ -482,7 +485,8 @@
           class:hidden-pane={mode !== "depth" && mode !== "split"}
           data-results-pane="depth"
         >
-          <Depth3DWorkspace
+          <Lazy
+            load={loadDepth3D}
             {boardId}
             boardName={displayBoardName}
             {cameras}

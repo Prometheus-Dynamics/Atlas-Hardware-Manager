@@ -4,7 +4,7 @@
   // live breadcrumb, Command Palette trigger, fleet online pill, quick Docs/Theme/Settings actions,
   // and crisp geometric SVG window controls.
   import { onMount } from "svelte";
-  import { getCurrentWindow } from "@tauri-apps/api/window";
+  import type { Window as TauriWindow } from "@tauri-apps/api/window";
   import Icon from "../ui/Icon.svelte";
   import { call } from "../api/client";
   import type { Settings } from "../api/types";
@@ -94,10 +94,11 @@
     }
   }
 
-  function withWin(fn: (win: ReturnType<typeof getCurrentWindow>) => Promise<unknown> | void) {
-    if (!isTauri()) return;
+  let tauriWin: TauriWindow | null = null;
+  function withWin(fn: (win: TauriWindow) => Promise<unknown> | void) {
+    if (!tauriWin) return;
     try {
-      const res = fn(getCurrentWindow());
+      const res = fn(tauriWin);
       if (res && typeof (res as Promise<unknown>).catch === "function") {
         void (res as Promise<unknown>).catch(() => {});
       }
@@ -132,24 +133,34 @@
   onMount(() => {
     hasTauri = isTauri();
     if (!hasTauri) return;
+    let alive = true;
     let unlisten: (() => void) | null = null;
-    const win = getCurrentWindow();
-    const syncMax = () => {
-      void win
-        .isMaximized()
-        .then((m) => {
-          maximized = m;
-        })
-        .catch(() => {});
-    };
-    syncMax();
-    void win
-      .onResized(() => syncMax())
-      .then((fn) => {
-        unlisten = fn;
+    void import("@tauri-apps/api/window")
+      .then(({ getCurrentWindow }) => {
+        if (!alive) return;
+        const win = getCurrentWindow();
+        tauriWin = win;
+        const syncMax = () => {
+          void win
+            .isMaximized()
+            .then((m) => {
+              if (alive) maximized = m;
+            })
+            .catch(() => {});
+        };
+        syncMax();
+        void win
+          .onResized(() => syncMax())
+          .then((fn) => {
+            if (alive) unlisten = fn;
+            else fn();
+          })
+          .catch(() => {});
       })
       .catch(() => {});
     return () => {
+      alive = false;
+      tauriWin = null;
       unlisten?.();
       document.documentElement.classList.remove("atlas-maximized");
     };

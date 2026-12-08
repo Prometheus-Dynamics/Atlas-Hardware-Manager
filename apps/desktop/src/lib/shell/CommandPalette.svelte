@@ -20,6 +20,7 @@
     run: () => void | Promise<void>;
   };
 
+  let { initialOpen = false }: { initialOpen?: boolean } = $props();
   let open = $state(false);
   let query = $state("");
   let activeIdx = $state(0);
@@ -200,6 +201,7 @@
   }
 
   onMount(() => {
+    if (initialOpen) void openPalette();
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();

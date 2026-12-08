@@ -1,11 +1,10 @@
 <script lang="ts">
   // Unified shell: Frameless desktop TitleBar (desktop only) + Sidebar + active screen,
   // or solo full-viewport popped-out Terminal / Stream / Telemetry Grid window.
+  import { onMount } from "svelte";
   import TitleBar from "./lib/shell/TitleBar.svelte";
   import Sidebar from "./lib/shell/Sidebar.svelte";
   import Devices from "./lib/devices/Devices.svelte";
-  import Board from "./lib/board/Board.svelte";
-  import CommandPalette from "./lib/shell/CommandPalette.svelte";
   import Lazy from "./lib/ui/Lazy.svelte";
   import { IS_WEB_MODE } from "./lib/api/mode";
   import { app, inventory } from "./lib/stores/app.svelte";
@@ -13,6 +12,8 @@
   import { nameOf } from "./lib/devices/state";
   import { sidebarState } from "./lib/shell/sidebarState.svelte";
 
+  const loadBoard = () => import("./lib/board/Board.svelte");
+  const loadPalette = () => import("./lib/shell/CommandPalette.svelte");
   const loadElastic = () => import("./lib/dashboard/ElasticDashboard.svelte");
   const loadColor = () => import("./lib/vision/ColorCalibration.svelte");
   const loadLedStudio = () => import("./lib/led/LedStudio.svelte");
@@ -24,6 +25,35 @@
   const loadSettings = () => import("./lib/settings/Settings.svelte");
   const loadTerminalWin = () => import("./lib/board/TerminalWindow.svelte");
   const loadStreamWin = () => import("./lib/vision/StreamWindow.svelte");
+
+  let paletteMounted = $state(false);
+  onMount(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && !paletteMounted) {
+        e.preventDefault();
+        paletteMounted = true;
+      }
+    };
+    const onOpen = () => {
+      if (!paletteMounted) paletteMounted = true;
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("atlas:open-palette", onOpen);
+    // Warm the Board chunk lazily after first paint so opening a board feels instant without slowing cold start.
+    const idle =
+      typeof requestIdleCallback === "function"
+        ? requestIdleCallback(() => void loadBoard(), { timeout: 1500 })
+        : window.setTimeout(() => void loadBoard(), 600);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("atlas:open-palette", onOpen);
+      if (typeof cancelIdleCallback === "function" && typeof idle === "number") {
+        cancelIdleCallback(idle);
+      } else if (typeof idle === "number") {
+        clearTimeout(idle);
+      }
+    };
+  });
 
   const soloTitle = $derived.by(() => {
     if (route.page === "dashboard-win") return "Telemetry Grid";
@@ -94,7 +124,7 @@
       {:else if route.page === "docs"}
         <Lazy load={loadDocs} />
       {:else if route.page === "board"}
-        {#key route.arg}<Board id={route.arg} />{/key}
+        {#key route.arg}<Lazy load={loadBoard} id={route.arg} />{/key}
       {:else if route.page === "flash"}
         <Lazy load={loadFlash} id={route.arg} />
       {:else if route.page === "disk"}
@@ -107,7 +137,9 @@
         <Lazy load={loadSettings} />
       {/if}
     </div>
-    <CommandPalette />
+    {#if paletteMounted}
+      <Lazy load={loadPalette} initialOpen={true} />
+    {/if}
   {/if}
 </div>
 

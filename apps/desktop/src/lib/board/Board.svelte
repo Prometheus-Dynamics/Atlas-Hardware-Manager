@@ -6,6 +6,7 @@
   const loadResults = () => import("../vision/ResultsWorkspace.svelte");
   const loadCalibration = () => import("../vision/CalibrationWorkspace.svelte");
   const loadOrionTopics = () => import("../vision/OrionTopicsWorkspace.svelte");
+  const loadTerminalPane = () => import("./TerminalPane.svelte");
 </script>
 
 <script lang="ts">
@@ -21,7 +22,6 @@
   import Skel from "../ui/Skel.svelte";
   import Notice from "../ui/Notice.svelte";
   import Lazy from "../ui/Lazy.svelte";
-  import TerminalPane from "./TerminalPane.svelte";
   import { call } from "../api/client";
   import { IS_WEB_MODE } from "../api/mode";
   import { app, breadcrumb, inventory, logUiError, scan, topic } from "../stores/app.svelte";
@@ -2513,7 +2513,7 @@
     {:else if workspace === "terminal"}
       <!-- Dedicated Full-Height Board Terminal -->
       <section class="panel fill" style="min-height:0" data-panel="terminal">
-        <TerminalPane {id} boardName={nameOf(device)} {online} allowPopout={true} />
+        <Lazy load={loadTerminalPane} {id} boardName={nameOf(device)} {online} allowPopout={true} />
       </section>
     {:else if workspace === "logs"}
       <!-- Dedicated Board Logs Workspace (100% Capability-Based Units + Full Wrapping Lines) -->
