@@ -1669,7 +1669,10 @@
     hideHeader={true}
     grid="grid-template-rows:auto minmax(0,1fr); grid-template-columns:minmax(0,1fr);"
   >
-    <!-- Single Compact 38 px Workbench Bar: Identity on left + 5 Clean Single-Tier Tabs on right -->
+    <!-- Single Compact 38 px Workbench Bar: Identity on left + 5 Clean Single-Tier Tabs on right.
+         In on-board :5800 standalone web mode, Sidebar's solo-card already holds device name + OS version + nav,
+         so only show status chips here when active (zero header duplication). -->
+    {#if showNavStack || rebootPhase !== "idle" || !online || locating || softwareRestart || board?.busy}
     <div class="wb-bar" data-workspace-bar>
       <div class="wb-id">
         {#if rebootPhase === "rebooting"}
@@ -1680,19 +1683,23 @@
           <span class="chip info" data-reboot-state="reconnecting"><span class="dot spin"></span>Reconnecting…</span>
         {:else if rebootPhase === "online"}
           <span class="chip ok" data-reboot-state="online"><span class="dot ok"></span>Back online</span>
-        {:else if word}
+        {:else if showNavStack && word}
           <span
             class="dot {word.dot} {word.tone === 'ok' ? 'pulse' : ''}"
             title={word.word}
             data-board-status-dot={word.tone}
           ></span>
         {/if}
-        <h1 class="wb-name ell" data-board-heading>{nameOf(device)}</h1>
-        {#if !online && rebootPhase === "idle"}
+        {#if showNavStack}
+          <h1 class="wb-name ell" data-board-heading>{nameOf(device)}</h1>
+          {#if !online && rebootPhase === "idle"}
+            <span class="chip off">Offline</span>
+          {/if}
+          {#if singleVersion}
+            <span class="chip neu mono wb-ver" title={singleVersion}>{singleVersion}</span>
+          {/if}
+        {:else if !online && rebootPhase === "idle"}
           <span class="chip off">Offline</span>
-        {/if}
-        {#if singleVersion}
-          <span class="chip neu mono wb-ver hide-narrow" title={singleVersion}>{singleVersion}</span>
         {/if}
         {#if locating}
           <span class="chip acc" data-locate-active><span class="dot acc pulse"></span>Locating…</span>
@@ -1861,6 +1868,7 @@
         {#each reach as r, idx (`${idx}-${r}`)}<span class="chip neu" class:hide-narrow={idx > 0}>{r}</span>{/each}
       {/if}
     </div>
+    {/if}
 
     <!-- Keep-Alive Heavy 3D Workspaces (Overview IMU, Results, Calibration) — instant < 5 ms tab switch -->
     {#key id}

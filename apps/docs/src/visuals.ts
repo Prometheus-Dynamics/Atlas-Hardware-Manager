@@ -47,10 +47,10 @@ export const VISUALS: Record<VisualId, string> = {
 
   <rect x="570" y="50" width="220" height="114" rx="2" fill="var(--surface-1)" stroke="var(--accent)" stroke-width="1.4" />
   <text x="584" y="74" class="svg-title" fill="var(--accent-text)">Atlas Desktop &amp; Web (:5800)</text>
-  <text x="584" y="91" class="svg-sub">Unified Hardware Cockpit</text>
-  <text x="584" y="111" class="svg-tiny">• Discovery, Flashing &amp; A/B Slots</text>
-  <text x="584" y="127" class="svg-tiny">• Pipelines, Calibration &amp; 3D Field</text>
-  <text x="584" y="143" class="svg-tiny">• LED Studio, Telemetry &amp; Docs</text>
+  <text x="584" y="91" class="svg-sub">Unified 5-Tab Hardware Cockpit</text>
+  <text x="584" y="111" class="svg-tiny">• Overview (Vitals + 3D IMU)</text>
+  <text x="584" y="127" class="svg-tiny">• Cameras &amp; Pipelines · Results 3D</text>
+  <text x="584" y="143" class="svg-tiny">• Calibration · System ▾ · Docs</text>
 
   <rect x="570" y="194" width="220" height="86" rx="2" fill="var(--surface-1)" stroke="var(--border-strong)" stroke-width="1.3" />
   <text x="584" y="218" class="svg-title">Elastic / Glass Dashboard</text>
@@ -367,7 +367,7 @@ export const VISUALS: Record<VisualId, string> = {
 
   <rect x="646" y="140" width="154" height="54" rx="2" fill="var(--surface-2)" stroke="var(--border-strong)" />
   <text x="658" y="160" class="svg-mono">export.depth / map</text>
-  <text x="658" y="176" class="svg-tiny">Robot &amp; Field Space 3D</text>
+  <text x="658" y="176" class="svg-tiny">Results → 3D Field &amp; Depth</text>
 </svg>`,
 
   apriltagPipeline: `
@@ -458,11 +458,11 @@ export const VISUALS: Record<VisualId, string> = {
 
   <rect x="426" y="24" width="178" height="150" rx="2" fill="var(--surface-1)" stroke="var(--ok)" />
   <text x="438" y="46" class="svg-mono" fill="var(--ok)">3. 3D Point Cloud</text>
-  <text x="438" y="72" class="svg-tiny">Back-project depth into</text>
-  <text x="438" y="88" class="svg-tiny">metric camera XYZ →</text>
-  <text x="438" y="104" class="svg-tiny">Robot Space live cloud.</text>
+  <text x="438" y="72" class="svg-tiny">Unproject 200×150 grid_b64</text>
+  <text x="438" y="88" class="svg-tiny">via fx/fy/cx/cy into reusable</text>
+  <text x="438" y="104" class="svg-tiny">150k-pt WebGL ring buffers.</text>
   <text x="438" y="130" class="svg-mono">eidos:export.depth_json</text>
-  <text x="438" y="148" class="svg-tiny">Live HUD point counter</text>
+  <text x="438" y="148" class="svg-tiny">Results → 3D Depth &amp; Split</text>
 
   <line x1="604" y1="99" x2="630" y2="99" stroke="var(--accent)" stroke-width="1.5" marker-end="url(#ar-st)" />
 
@@ -521,9 +521,9 @@ export const VISUALS: Record<VisualId, string> = {
   <text x="600" y="145" class="svg-tiny">Consumed by PDLib &amp; Swerve</text>
 
   <rect x="586" y="186" width="216" height="68" rx="2" fill="var(--surface-1)" stroke="var(--info)" stroke-width="1.4" />
-  <text x="600" y="209" class="svg-title" fill="var(--info)">Atlas 3D &amp; Elastic</text>
-  <text x="600" y="227" class="svg-mono">Field Space + Robot Space</text>
-  <text x="600" y="243" class="svg-tiny">Live pose, rays &amp; residual HUD</text>
+  <text x="600" y="209" class="svg-title" fill="var(--info)">Atlas Results &amp; Elastic</text>
+  <text x="600" y="227" class="svg-mono">3D Field · 3D Depth · Split</text>
+  <text x="600" y="243" class="svg-tiny">Live pose, rays &amp; Detections</text>
 
   <path d="M 256 60 L 306 60" stroke="var(--info)" stroke-width="1.5" marker-end="url(#ar-mi)" />
   <path d="M 396 82 L 396 116" stroke="var(--info)" stroke-width="1.5" marker-end="url(#ar-mi)" />
@@ -626,7 +626,7 @@ export const VISUALS: Record<VisualId, string> = {
   </defs>
   <rect x="16" y="24" width="222" height="164" rx="2" fill="var(--surface-1)" stroke="var(--accent)" stroke-width="1.4" />
   <text x="30" y="48" class="svg-title" fill="var(--accent-text)">1-Click Export (.zip)</text>
-  <text x="30" y="68" class="svg-sub">Atlas Logs or Settings</text>
+  <text x="30" y="68" class="svg-sub">Overview or System ▾ → Logs</text>
   <text x="30" y="92" class="svg-tiny">• Atlas UI &amp; Core logs</text>
   <text x="30" y="109" class="svg-tiny">• Board systemd journals</text>
   <text x="30" y="126" class="svg-tiny">• Kernel pstore crash dumps</text>
@@ -641,7 +641,7 @@ export const VISUALS: Record<VisualId, string> = {
   <text x="296" y="92" class="svg-tiny">Checks USB perms, ports, Orion</text>
   <text x="296" y="116" class="svg-mono">atlas last-boot &lt;id&gt;</text>
   <text x="296" y="132" class="svg-tiny">Inspects previous crash/watchdog</text>
-  <text x="296" y="156" class="svg-mono">Board → Logs tab</text>
+  <text x="296" y="156" class="svg-mono">System ▾ → Logs</text>
   <text x="296" y="172" class="svg-tiny">Live filtered systemd journal</text>
 
   <line x1="516" y1="106" x2="556" y2="106" stroke="var(--accent)" stroke-width="1.5" marker-end="url(#ar-dg)" />
@@ -649,7 +649,7 @@ export const VISUALS: Record<VisualId, string> = {
   <rect x="560" y="24" width="244" height="164" rx="2" fill="var(--surface-1)" stroke="var(--ok)" stroke-width="1.4" />
   <text x="574" y="48" class="svg-title" fill="var(--ok)">Tiered Recovery</text>
   <text x="574" y="74" class="svg-mono">Tier 1:</text><text x="622" y="74" class="svg-tiny">Auto watchdog rollback</text>
-  <text x="574" y="98" class="svg-mono">Tier 2:</text><text x="622" y="98" class="svg-tiny">OS &amp; Slots → Switch slot</text>
+  <text x="574" y="98" class="svg-mono">Tier 2:</text><text x="622" y="98" class="svg-tiny">Updates &amp; Slots → Switch</text>
   <text x="574" y="122" class="svg-mono">Tier 3:</text><text x="622" y="122" class="svg-tiny">atlas usb-boot reflash</text>
   <text x="574" y="146" class="svg-mono">Tier 4:</text><text x="622" y="146" class="svg-tiny">BOOT button + USB-C</text>
   <text x="574" y="172" class="svg-tiny">Boards cannot be permanently bricked.</text>

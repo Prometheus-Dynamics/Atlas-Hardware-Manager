@@ -105,7 +105,7 @@ export const NODE_PAGES: DocPage[] = [
         html: `
 <p>In addition to the standard AprilTag <code>pose</code> and <code>detections</code> topics, any Daedalus graph can promote arbitrary node outputs onto the board's typed <code>&lt;resource&gt;.outputs</code> topic. PDLib subscribes to these ports directly by name with zero JSON glue code on the robot controller:</p>
 <ol>
-  <li>Right-click any output pin in Atlas Pipeline Studio (for example, <code>largest_contour.centroid_x</code>, <code>largest_contour.area_pct</code>, or <code>has_target</code>) and choose <strong>Publish as Pipeline Output</strong>.</li>
+  <li>Right-click any output pin in Atlas <strong>Cameras &amp; Pipelines</strong> (<strong>Graph</strong> view) — for example, <code>largest_contour.centroid_x</code>, <code>largest_contour.area_pct</code>, or <code>has_target</code> — and choose <strong>Publish as Pipeline Output</strong>.</li>
   <li>Assign a stable lowercase port name (e.g., <code>piece_tx_deg</code>, <code>piece_area</code>, <code>piece_locked</code>).</li>
   <li>Deploy the graph. Read it immediately in Java, C++20, Python, or Rust using <code>pipeline.port("piece_tx_deg")</code>.</li>
 </ol>`,
@@ -608,7 +608,7 @@ if piece_locked.refresh().as_bool(False):
     <thead><tr><th>Symptom</th><th>Root Cause</th><th>Fix</th></tr></thead>
     <tbody>
       <tr><td>Robot pose snaps 2–4 m sideways when viewing only 1 tag head-on</td><td>Single-tag planar IPPE flip ambiguity near 0° incidence</td><td>Gate single tags in <code>multi_tag_pose</code> and PDLib with <code>ambiguity &le; 0.20</code>, or fuse with <code>eidos:localization.imu_fuse</code> to pick the yaw-consistent branch.</td></tr>
-      <tr><td>Reported robot Z floats 15–30 cm above/below the carpet</td><td>Camera pitch/roll extrinsic mount angle off by 2–5°</td><td>Re-measure camera pitch relative to flat chassis floor in Atlas <em>Transforms</em> and verify Z reads <code>0.00 ± 0.04 m</code> at 2 m range.</td></tr>
+      <tr><td>Reported robot Z floats 15–30 cm above/below the carpet</td><td>Camera pitch/roll extrinsic mount angle off by 2–5°</td><td>Re-measure camera pitch relative to flat chassis floor in Atlas <em>Results → 3D Field &amp; Localization</em> (Robot Space) and verify Z reads <code>0.00 ± 0.04 m</code> at 2 m range.</td></tr>
       <tr><td>Distance reads 10% too far across all ranges</td><td>Wrong <code>tag_size_m</code> or uncalibrated focal length (<code>fx, fy</code>)</td><td>Confirm <code>0.1651 m</code> (6.5&quot;) tag width and complete a &lt;0.35 px ChArUco calibration in Atlas.</td></tr>
     </tbody>
   </table>
@@ -796,7 +796,7 @@ if piece_locked.refresh().as_bool(False):
     <tbody>
       <tr><td>Fused pose drifts steadily sideways when no tags are visible</td><td><code>imu_fuse</code> coasting without wheel odometry</td><td>Always feed fused vision poses into WPILib <code>SwerveDrivePoseEstimator</code> on the robot controller rather than relying on vision-only dead reckoning.</td></tr>
       <tr><td>Yaw oscillates ±10° between local Raze and peer Limelight/PhotonVision</td><td>Extrinsic camera-to-robot yaw mount offsets disagree between boards</td><td>Verify every camera's mount transform uses the same WPILib FLU robot center origin (<code>+X</code> forward, <code>+Y</code> left, <code>+Z</code> up).</td></tr>
-      <tr><td>External NT4 source stops updating mid-match</td><td><code>max_age_ms</code> exceeded due to Wi-Fi / switch congestion</td><td>Wire all vision boards over dedicated gigabit Ethernet switch on the robot and check link telemetry in Atlas <em>Diagnostics</em>.</td></tr>
+      <tr><td>External NT4 source stops updating mid-match</td><td><code>max_age_ms</code> exceeded due to Wi-Fi / switch congestion</td><td>Wire all vision boards over dedicated Ethernet switch on the robot and check link telemetry in Atlas <em>System ▾ → Logs</em> &amp; <em>Network &amp; NT4</em>.</td></tr>
     </tbody>
   </table>
 </div>`,
@@ -825,8 +825,8 @@ if piece_locked.refresh().as_bool(False):
       <tr><td><code>eidos:draw.flow_vectors</code></td><td>Overlays sparse or dense optical-flow velocity arrows onto the live stream.</td></tr>
       <tr><td><code>eidos:draw.heat_map</code> / <code>draw.label_map</code></td><td>Colorizes depth maps, motion density maps, or connected-component IDs with perceptually uniform colormaps.</td></tr>
       <tr><td><code>eidos:draw.primitives</code></td><td>Draws custom HUD reticles, intake alignment guide rails, and shooter range markers.</td></tr>
-      <tr><td><code>eidos:export.depth_json</code></td><td>Serializes downsampled 3D depth point clouds to Orion for Atlas Robot Space visualization.</td></tr>
-      <tr><td><code>eidos:export.map_json</code></td><td>Publishes incremental 3D reconstruction voxel/point maps for Atlas Field Space rendering and telemetry logs.</td></tr>
+      <tr><td><code>eidos:export.depth_json</code></td><td>Serializes compact inverse-depth <code>grid_b64</code> grids (up to <code>200×150</code> = <code>30,000</code> points/frame) with camera intrinsics (<code>fx</code>, <code>fy</code>, <code>cx</code>, <code>cy</code>) and optional <code>world_from_cam</code> transform for zero-alloc unprojection into Atlas <strong>Results → 3D Depth</strong> reusable WebGL ring buffers (up to <code>150,000</code> accumulated points).</td></tr>
+      <tr><td><code>eidos:export.map_json</code></td><td>Publishes incremental 3D reconstruction voxel/point maps for Atlas <strong>Results → 3D Field &amp; Localization</strong> and <strong>3D Depth</strong> rendering.</td></tr>
     </tbody>
   </table>
 </div>`,
@@ -896,7 +896,7 @@ if piece_locked.refresh().as_bool(False):
     <tbody>
       <tr><td>Single-tag pose snaps 180° when crossing dead-center of a reef/station tag</td><td>Elastic pose flickers symmetrically across tag normal</td><td>Ensure <code>pnp.max_ambiguity &le; 0.20</code>, wire <code>imu.orientation</code> into <code>imu_fuse</code>, and keep robot-side single-tag theta std-dev at <code>999.0</code>.</td></tr>
       <tr><td>Tag count drops to 0 during 4 m/s auto paths</td><td><code>reproj_rms_px</code> spikes &gt;3.5 px right before dropout</td><td>Verify manual exposure is locked (&le;2000 µs) and bump <code>tags.track_pad_px</code> to <code>64</code>.</td></tr>
-      <tr><td>Multi-tag pose disagrees with tape-measured field position by 15–25 cm</td><td>Consistent offset in Robot X/Y regardless of which tag is seen</td><td>Re-check camera-to-robot FLU mount translation and pitch in Atlas <em>Transforms</em>; verify active season field layout JSON.</td></tr>
+      <tr><td>Multi-tag pose disagrees with tape-measured field position by 15–25 cm</td><td>Consistent offset in Robot X/Y regardless of which tag is seen</td><td>Re-check camera-to-robot FLU mount translation and pitch in Atlas <em>Results → 3D Field &amp; Localization</em> (Robot Space); verify active season field layout JSON.</td></tr>
     </tbody>
   </table>
 </div>`,
@@ -1056,7 +1056,7 @@ if piece_locked.refresh().as_bool(False):
   <table class="pd-table">
     <thead><tr><th>Common Failure Mode</th><th>Observable Symptom</th><th>Corrective Action</th></tr></thead>
     <tbody>
-      <tr><td>Fused pose bounces 30–50 cm back and forth whenever two cameras see tags simultaneously</td><td>Sawtooth X/Y trace in AdvantageScope / Elastic</td><td>One camera's robot-to-camera extrinsic translation or yaw sign is inverted; verify each board independently in Atlas <em>Field Space</em> first.</td></tr>
+      <tr><td>Fused pose bounces 30–50 cm back and forth whenever two cameras see tags simultaneously</td><td>Sawtooth X/Y trace in AdvantageScope / Elastic</td><td>One camera's robot-to-camera extrinsic translation or yaw sign is inverted; verify each board independently in Atlas <em>Results → 3D Field &amp; Localization</em> first.</td></tr>
       <tr><td>External NT4 camera never contributes to fused pose</td><td>Peer tag count stays 0 in Daedalus metrics</td><td>Verify NT4 table name (<code>limelight</code> vs <code>limelight-front</code>) and confirm board is pointed at the roboRIO / SystemCore NT4 server IP.</td></tr>
     </tbody>
   </table>
@@ -1109,7 +1109,7 @@ if piece_locked.refresh().as_bool(False):
         id: "recipe-4-stereo-3d",
         heading: "Recipe 4 — Side-by-Side USB Stereo 3D Obstacle Mapping",
         html: `
-<p>Turns a single USB side-by-side stereo camera plugged into Raze or SystemCore into a real-time metric 3D obstacle map streamed directly to Atlas Depth &amp; 3D Map Studio at 60 FPS.</p>
+<p>Turns a single USB side-by-side stereo camera plugged into Raze or SystemCore into a real-time metric 3D obstacle map streamed directly to Atlas <strong>Results → 3D Depth</strong> (and <strong>Results → Split</strong>) at 60 FPS.</p>
 <div class="pd-table-wrap">
   <table class="pd-table">
     <thead><tr><th>Stage</th><th>Node</th><th>Expected Budget (µs)</th><th>Notes</th></tr></thead>
@@ -1138,7 +1138,7 @@ if piece_locked.refresh().as_bool(False):
   <table class="pd-table">
     <thead><tr><th>Common Failure Mode</th><th>Observable Symptom</th><th>Corrective Action</th></tr></thead>
     <tbody>
-      <tr><td>Carpet registers as a solid wall 1 m in front of the robot</td><td>False obstacle cloud sloping upward with range</td><td>Verify camera mount pitch in Atlas <em>Transforms</em> and raise <code>cloud.z_min_m</code> to <code>0.10 m</code>.</td></tr>
+      <tr><td>Carpet registers as a solid wall 1 m in front of the robot</td><td>False obstacle cloud sloping upward with range</td><td>Verify camera mount pitch in Atlas <em>Results → 3D Field &amp; Localization</em> (Robot Space) and raise <code>cloud.z_min_m</code> to <code>0.10 m</code>.</td></tr>
       <tr><td>Stereo cloud streaks or duplicates moving defense robots</td><td>Ghost trails persist in <code>live_map</code></td><td>Enable rolling voxel decay (<code>decay_sec: 1.5</code>) in <code>eidos:mapping.live_map</code> so dynamic robots clear promptly.</td></tr>
     </tbody>
   </table>
@@ -1482,7 +1482,7 @@ if piece_locked.refresh().as_bool(False):
         id: "ml-models-upload",
         heading: "Managing On-Board Models (`/api/models` → `/data/models`)",
         html: `
-<p>HeliOS exposes an atomic HTTP model store at <code>/api/models</code> (stored in <code>/data/models</code>, up to <strong>64 MiB</strong> per file, supporting <code>.tflite</code>, <code>.onnx</code>, <code>.txt</code> / <code>.labels</code>, and <code>.json</code>). Open the <strong>Models</strong> button inside Atlas <strong>Pipelines</strong> to upload, delete, and 1-click fill paths into your <code>eidos:ml.*</code> nodes — or automate uploads from CI with <code>curl</code>:</p>`,
+<p>HeliOS exposes an atomic HTTP model store at <code>/api/models</code> (stored in <code>/data/models</code>, up to <strong>64 MiB</strong> per file, supporting <code>.tflite</code>, <code>.onnx</code>, <code>.txt</code> / <code>.labels</code>, and <code>.json</code>). Upload and manage files under <strong>System ▾ → Files &amp; Models</strong> (or the <strong>Models</strong> dialog in <strong>Cameras &amp; Pipelines</strong>); discovered board models and label files populate <code>&lt;select&gt;</code> dropdowns automatically inside <strong>Simple → Pipeline Controls</strong> — or automate uploads from CI with <code>curl</code>:</p>`,
         code: {
           title: "Uploading & Listing Models via HeliOS /api/models",
           tabs: [
@@ -1516,12 +1516,12 @@ bumper_blue`,
       },
       {
         id: "ml-accelerator",
-        heading: "1-Click \"Run on Camera\", Live Overlay HUD & Accelerator Selection",
+        heading: "1-Click \"Run on Camera\", Unobstructed Video, Live Output & Accelerator Selection",
         html: `
 <ol class="pd-steps">
-  <li><strong>Upload in Atlas:</strong> Open <em>Board → Pipelines → Models</em> and upload your quantized <code>.tflite</code> (or <code>.onnx</code>) model alongside an optional <code>labels.txt</code> file.</li>
-  <li><strong>Click <em>Run on Camera</em>:</strong> Atlas automatically builds and hot-deploys a complete <code>ml-detect-live</code> (YOLOv8 object detection) or <code>ml-classify-live</code> (Top-K classification) graph wired to the active camera stream.</li>
-  <li><strong>Verify Live Overlay HUD:</strong> Color-coded 2D bounding boxes (<code>label 92%</code>) and a live Top-K probability HUD (showing top-5 class bars, accelerator badge <code>NPU / NEON / CPU</code>, and inference FPS) render directly over the camera feed in <strong>Pipelines</strong>, <strong>Cameras</strong>, and pop-out <strong>Stream Windows</strong>.</li>
+  <li><strong>Upload in Atlas:</strong> Open <em>System ▾ → Files &amp; Models</em> (or the <em>Models</em> dialog in <em>Cameras &amp; Pipelines</em>) and upload your quantized <code>.tflite</code> (or <code>.onnx</code>) model alongside an optional <code>labels.txt</code> file.</li>
+  <li><strong>Run or Swap via <em>Pipeline Controls</em> Dropdowns:</strong> Click <em>Run on Camera</em> to build and hot-deploy <code>ml-detect-live</code> (YOLOv8 object detection) or <code>ml-classify-live</code> (Top-K classification), or switch between discovered on-board models and label files directly from the <code>&lt;select&gt;</code> dropdowns in <strong>Simple → Pipeline Controls</strong>.</li>
+  <li><strong>Inspect Unobstructed Video &amp; Live Output:</strong> Color-coded 2D bounding boxes (<code>label 92%</code>) draw cleanly on the unobstructed video canvas alongside the single top-right FPS/resolution/latency pill (no opaque floating classification overlay), while Top-K probability bars, accelerator badge (<code>NPU / NEON / CPU</code>), and 5-stage inference timing display calmly inside <strong>Simple → Live Output</strong> and <strong>Results → Detections</strong>.</li>
 </ol>
 <ul>
   <li><strong><code>auto</code> (Recommended):</strong> Probes for an attached Edge TPU accelerator at <code>npu_device</code> (default <code>/dev/apex_0</code>) and delegates INT8 quantized ops to the NPU automatically, falling back cleanly to multi-threaded NEON/SIMD CPU execution when no NPU is attached.</li>
@@ -1548,8 +1548,8 @@ bumper_blue`,
     <thead><tr><th>If This Happens…</th><th>Likely Cause</th><th>Fix</th></tr></thead>
     <tbody>
       <tr><td><strong>Boxes appear shifted or tiny</strong></td><td>Model input tensor size doesn't match resize node</td><td>Set <code>input_width</code> / <code>input_height</code> on the ML node to match your exported model (e.g., <code>320×320</code> or <code>640×640</code>).</td></tr>
-      <tr><td><strong><code>accelerator=npu</code> fails graph validation</strong></td><td>Edge TPU not plugged in or <code>/dev/apex_0</code> absent</td><td>Verify USB-A host connection in Atlas <em>Hardware</em> or switch <code>accelerator</code> to <code>auto</code> for NEON CPU fallback.</td></tr>
-      <tr><td><strong>Labels show <code>cls_0</code> instead of class names</strong></td><td><code>labels_path</code> not set or missing <code>labels.txt</code></td><td>Upload <code>labels.txt</code> (one class name per line) via <em>Models</em> and bind <code>labels_path</code> to it.</td></tr>
+      <tr><td><strong><code>accelerator=npu</code> fails graph validation</strong></td><td>Edge TPU not plugged in or <code>/dev/apex_0</code> absent</td><td>Verify USB-A host connection in Atlas <em>System ▾ → Hardware</em> or switch <code>accelerator</code> to <code>auto</code> for NEON CPU fallback.</td></tr>
+      <tr><td><strong>Labels show <code>cls_0</code> instead of class names</strong></td><td><code>labels_path</code> not set or missing <code>labels.txt</code></td><td>Upload <code>labels.txt</code> (one class name per line) via <em>System ▾ → Files &amp; Models</em> and pick it from the labels dropdown in <em>Simple → Pipeline Controls</em>.</td></tr>
     </tbody>
   </table>
 </div>`,

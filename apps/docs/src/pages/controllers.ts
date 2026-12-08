@@ -288,7 +288,7 @@ atlas controller status 10.12.34.2 --json | jq -e '.orion.gateway == true and .o
 <p>On competition robots where Raze cameras sit behind SystemCore on an internal Ethernet switch or USB hub, SystemCore runs an <strong>Orion Gateway</strong> so Atlas on your driver-station laptop can discover, calibrate, update, and recover Boot-ROM boards without pulling bellypans or rewiring cables:</p>
 <ol class="pd-steps">
   <li><strong>Open SystemCore in Atlas UI:</strong> Select your SystemCore under <strong>Controllers</strong> in the left sidebar to see live CAN-FD bus health, input voltage rails, CPU thermals, and every Raze camera attached behind its gateway in one hierarchical tree.</li>
-  <li><strong>Configure Running Cameras Directly:</strong> Click any attached Raze in the sidebar or controller list to open its full Atlas workbench (<strong>Cameras</strong>, <strong>Pipelines</strong>, <strong>Calibration</strong>, <strong>OS &amp; Slots</strong>, <strong>Orion &amp; NT4</strong>).</li>
+  <li><strong>Configure Running Cameras Directly:</strong> Click any attached Raze in the sidebar or controller list to open its full 5-tab Atlas workbench (<strong>Overview</strong>, <strong>Cameras &amp; Pipelines</strong>, <strong>Results</strong>, <strong>Calibration</strong>, and <strong>System ▾</strong> for <strong>Hardware</strong>, <strong>Network &amp; NT4</strong>, <strong>Files &amp; Models</strong>, <strong>Logs</strong>, <strong>Updates &amp; Slots</strong>, and <strong>Terminal</strong>).</li>
   <li><strong>Flash Boot-ROM Boards Remotely:</strong> Any Raze sitting in USB Boot mode behind SystemCore appears with a <strong>Flash</strong> button — select your signed <code>helios-raze-*.img.xz</code> image and Atlas streams and verifies it cleanly through SystemCore's gateway.</li>
 </ol>
 <p>For automated pit scripts or routed shop VLANs, use the <strong>CLI Equivalent</strong> commands below (<code>atlas controller flash</code> returns deterministic exit codes: <code>0</code> verified success, <code>1</code> transport/write failure, <code>2</code> invalid arguments, <code>3</code> zero or ambiguous boards requiring <code>--device &lt;port | serial&gt;</code>):</p>`,
@@ -352,7 +352,7 @@ $ atlas doctor --gateway orion+tcp://127.0.0.1:9210`,
         id: "fleet-network-power",
         heading: "Recommended Robot Switch, Static IP & Power Plan",
         html: `
-<p>For deterministic sub-5-second boot-to-tracking recovery on the FRC competition field, configure fixed static IPs in your team subnet (<code>10.TE.AM.x/24</code>, gateway <code>10.TE.AM.1</code>) under each board's <strong>Orion &amp; NT4</strong> settings in Atlas UI:</p>
+<p>For deterministic sub-5-second boot-to-tracking recovery on the FRC competition field, configure fixed static IPs in your team subnet (<code>10.TE.AM.x/24</code>, gateway <code>10.TE.AM.1</code>) under each board's <strong>System ▾ → Network &amp; NT4</strong> settings in Atlas UI:</p>
 <div class="pd-table-wrap">
   <table class="pd-table">
     <thead>
@@ -442,7 +442,7 @@ $ atlas doctor --gateway orion+tcp://127.0.0.1:9210`,
 <p>On 2026 FRC robots running NI roboRIO 1 or roboRIO 2, Raze cameras connect directly to your robot Ethernet switch and stream binary 6-DOF pose and IMU topics to robot code over <code>orion+tcp://</code> (port <code>:9200</code>) while simultaneously publishing <code>/CameraPublisher</code> streams to NetworkTables 4 (<code>:5810</code>).</p>
 <ol class="pd-steps">
   <li><strong>Install VendorDep:</strong> Drop <code>vendordeps/PDLib-2026.json</code> into your GradleRIO project. It bundles native <code>linuxathena</code> ARMv7 libraries for roboRIO alongside x86-64/ARM64 desktop simulation binaries.</li>
-  <li><strong>Configure Team Number &amp; Static IP on Raze in Atlas UI:</strong> Select your Raze under <strong>Boards &amp; Sensors</strong> → open the <strong>Orion &amp; NT4</strong> tab, enter your FRC team number (e.g. <code>1234</code> → roboRIO NT4 server <code>10.12.34.2:5810</code>), and assign static IP <code>10.12.34.11</code>.</li>
+  <li><strong>Configure Team Number &amp; Static IP on Raze in Atlas UI:</strong> Select your Raze under <strong>Boards &amp; Sensors</strong> → open <strong>System ▾ → Network &amp; NT4</strong>, enter your FRC team number (e.g. <code>1234</code> → roboRIO NT4 server <code>10.12.34.2:5810</code>), and assign static IP <code>10.12.34.11</code>.</li>
   <li><strong>Construct Devices by Static IP or Hostname:</strong> In robot code, <code>new Raze("10.12.34.11")</code> (preferred for competition) or <code>new Raze("raze-front")</code> opens a non-blocking background Rust Orion client on port <code>:9200</code> with automatic reconnects across brownouts.</li>
   <li><strong>Feed Your Pose Estimator Deterministically:</strong> Call <code>poseSig.refresh()</code> inside <code>robotPeriodic()</code> (50 Hz) or your 250 Hz odometry notifier, guard with <code>isFresh(0.15)</code>, and pass the hardware capture timestamp directly to <code>SwerveDrivePoseEstimator.addVisionMeasurement()</code>.</li>
 </ol>`,
@@ -790,8 +790,8 @@ class VisionSubsystem {
 <h3>Migration Checklist: Stock PhotonVision → Prometheus PhotonVision Fork</h3>
 <ol class="pd-steps">
   <li><strong>Export Existing Intrinsics (Optional):</strong> If moving from an older camera, you can archive your old calibration JSON, though calibrating Raze fresh in Atlas (target RMS <code>&lt; 0.35 px</code>) is strongly recommended for the new optics.</li>
-  <li><strong>Flash Prometheus PhotonVision into Slot B in Atlas UI:</strong> Keep native HeliOS/Daedalus in Slot A, open your Raze under <strong>Boards &amp; Sensors</strong> → <strong>OS &amp; Slots</strong> → click <strong>Install update</strong> to install the Prometheus PhotonVision image into Slot B (CLI equivalent: <code>atlas slots ... install</code> or <code>atlas flash</code>).</li>
-  <li><strong>Match Camera Nickname &amp; Team Number:</strong> Open <strong>Orion &amp; NT4</strong> (and board settings) in Atlas, set your exact FRC team number, and verify the camera nickname matches the string passed to <code>new PhotonCamera("front-cam")</code> in your robot code.</li>
+  <li><strong>Flash Prometheus PhotonVision into Slot B in Atlas UI:</strong> Keep native HeliOS/Daedalus in Slot A, open your Raze under <strong>Boards &amp; Sensors</strong> → <strong>System ▾ → Updates &amp; Slots</strong> → click <strong>Install update</strong> to install the Prometheus PhotonVision image into Slot B (CLI equivalent: <code>atlas slots ... install</code> or <code>atlas flash</code>).</li>
+  <li><strong>Match Camera Nickname &amp; Team Number:</strong> Open <strong>System ▾ → Network &amp; NT4</strong> in Atlas, set your exact FRC team number, and verify the camera nickname matches the string passed to <code>new PhotonCamera("front-cam")</code> in your robot code.</li>
   <li><strong>Verify Styx Exposure Lock:</strong> Confirm manual exposure is locked at <code>1200–2000 µs</code> with zero motion blur while spinning an AprilTag across the frame.</li>
   <li><strong>Validate in Robot Code:</strong> Deploy existing <code>PhotonLib</code> robot code with zero code edits; verify <code>getAllUnreadResults()</code> populates smoothly and <code>latencyMillis</code> drops tightly compared to legacy V4L2 setups.</li>
 </ol>`,
@@ -1192,7 +1192,7 @@ public class MultiCamLocalization {
       </tr>
       <tr>
         <td><strong>7. A/B Slot Health &amp; Diagnostics</strong></td>
-        <td>Atlas <em>OS &amp; Slots</em> &amp; <em>Diagnostics</em> (CLI: <code>atlas doctor</code>)</td>
+        <td>Atlas <em>System ▾ → Updates &amp; Slots</em> &amp; <em>Logs</em> (CLI: <code>atlas doctor</code>)</td>
         <td>Active slot marked healthy (watchdog disarmed); clean diagnostic bundle archived before queue</td>
       </tr>
     </tbody>
