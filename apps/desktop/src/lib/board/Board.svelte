@@ -3149,6 +3149,7 @@
     display: grid;
     grid-template-columns: minmax(290px, 0.85fr) minmax(0, 1.35fr);
     gap: 6px;
+    contain: layout style;
   }
   @media (max-width: 900px) {
     .ov-grid {

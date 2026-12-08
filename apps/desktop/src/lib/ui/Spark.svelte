@@ -27,28 +27,38 @@
   const colour = $derived(series === "offline" ? "var(--offline)" : `var(--series-${((series - 1) % 7) + 1})`);
   const geom = $derived.by(() => {
     const W = Math.max(80, widthPx);
-    if (values.length < 2) return { line: "", startX: 0, lastX: W, lastY: height / 2, W };
+    const total = values.length;
+    if (total < 2) return { line: "", startX: 0, lastX: W, lastY: height / 2, W };
     // Scale sample window proportionally to live CSS width (~3.2 px/sample) and right-align so
     // narrow vs wide cards scroll at the exact same calm physical speed.
     const cap = Math.max(16, Math.round(W / PX_PER_SAMPLE));
-    const shown = values.length > cap ? values.slice(-cap) : values;
-    const low = Math.min(...shown);
-    const high = Math.max(...shown);
+    const startIdx = total > cap ? total - cap : 0;
+    const count = total - startIdx;
+    let low = Infinity;
+    let high = -Infinity;
+    for (let i = startIdx; i < total; i++) {
+      const v = values[i]!;
+      if (v < low) low = v;
+      if (v > high) high = v;
+    }
     const span = high - low || 1;
     const top = 3;
     const bottom = height - 3;
-    const stepX = shown.length >= cap ? W / (shown.length - 1) : PX_PER_SAMPLE;
-    const startX = Math.max(0, W - (shown.length - 1) * stepX);
+    const stepX = count >= cap ? W / (count - 1) : PX_PER_SAMPLE;
+    const startX = Math.max(0, W - (count - 1) * stepX);
+    const midY = (top + bottom) / 2;
+    const flat = high === low;
     let lastX = W;
-    let lastY = (top + bottom) / 2;
-    const parts = shown.map((value, i) => {
-      const x = startX + i * stepX;
-      const y = high === low ? (top + bottom) / 2 : bottom - ((value - low) / span) * (bottom - top);
+    let lastY = midY;
+    let line = "";
+    for (let j = 0; j < count; j++) {
+      const x = startX + j * stepX;
+      const y = flat ? midY : bottom - ((values[startIdx + j]! - low) / span) * (bottom - top);
       lastX = x;
       lastY = y;
-      return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
-    });
-    return { line: parts.join(""), startX, lastX, lastY, W };
+      line += `${j === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
+    }
+    return { line, startX, lastX, lastY, W };
   });
 </script>
 

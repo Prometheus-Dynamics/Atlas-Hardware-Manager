@@ -7157,6 +7157,7 @@
     align-items: center;
     justify-content: center;
     overflow: hidden;
+    contain: layout style paint;
   }
   .simple-img {
     width: 100%;
@@ -7293,6 +7294,7 @@
     min-width: 0;
     overflow: hidden;
     background: var(--inset);
+    contain: layout style paint;
   }
   .tune-head {
     flex: none;

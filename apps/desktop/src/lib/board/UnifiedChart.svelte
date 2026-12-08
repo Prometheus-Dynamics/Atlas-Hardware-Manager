@@ -75,15 +75,70 @@
     return 60;
   }
 
-  function findNearestIdx(times: number[], targetTs: number): number {
+  // Pre-allocated TypedArray circular ring buffers outside Svelte reactivity (O(1) zero-alloc push, zero GC!).
+  type RingBuf = {
+    vals: Float64Array;
+    times: Float64Array;
+    head: number; // index of oldest element
+    len: number; // valid element count (0..MAX_SAMPLES)
+  };
+  const buffers = new Map<string, RingBuf>();
+
+  function createRing(): RingBuf {
+    return {
+      vals: new Float64Array(MAX_SAMPLES),
+      times: new Float64Array(MAX_SAMPLES),
+      head: 0,
+      len: 0,
+    };
+  }
+
+  function ringAt(b: RingBuf, logicalIdx: number): number {
+    const idx = b.head + logicalIdx;
+    return idx >= MAX_SAMPLES ? idx - MAX_SAMPLES : idx;
+  }
+
+  function ringPush(b: RingBuf, val: number, ts: number) {
+    if (b.len < MAX_SAMPLES) {
+      const slot = ringAt(b, b.len);
+      b.vals[slot] = val;
+      b.times[slot] = ts;
+      b.len++;
+    } else {
+      b.vals[b.head] = val;
+      b.times[b.head] = ts;
+      b.head = b.head + 1 >= MAX_SAMPLES ? 0 : b.head + 1;
+    }
+    const cutoff = ts - MAX_WINDOW_MS;
+    while (b.len > 2 && b.times[b.head]! < cutoff) {
+      b.head = b.head + 1 >= MAX_SAMPLES ? 0 : b.head + 1;
+      b.len--;
+    }
+  }
+
+  function ringLastVal(b: RingBuf): number | null {
+    if (b.len === 0) return null;
+    return b.vals[ringAt(b, b.len - 1)] ?? null;
+  }
+
+  function ringLastTs(b: RingBuf): number {
+    if (b.len === 0) return 0;
+    return b.times[ringAt(b, b.len - 1)] ?? 0;
+  }
+
+  function findNearestIdx(b: RingBuf, targetTs: number): number {
     let lo = 0;
-    let hi = times.length - 1;
+    let hi = b.len - 1;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
-      if ((times[mid] ?? 0) < targetTs) lo = mid + 1;
+      if ((b.times[ringAt(b, mid)] ?? 0) < targetTs) lo = mid + 1;
       else hi = mid;
     }
-    if (lo > 0 && Math.abs((times[lo - 1] ?? 0) - targetTs) < Math.abs((times[lo] ?? 0) - targetTs)) {
+    if (
+      lo > 0 &&
+      Math.abs((b.times[ringAt(b, lo - 1)] ?? 0) - targetTs) <
+        Math.abs((b.times[ringAt(b, lo)] ?? 0) - targetTs)
+    ) {
       return lo - 1;
     }
     return lo;
@@ -93,8 +148,8 @@
     let latest = 0;
     for (const s of laneSeries) {
       const b = buffers.get(s.scalarKey);
-      if (b && b.times.length > 0) {
-        const t = b.times[b.times.length - 1] ?? 0;
+      if (b && b.len > 0) {
+        const t = ringLastTs(b);
         if (t > latest) latest = t;
       }
     }
@@ -158,12 +213,13 @@
     let bestDist = Infinity;
     for (const s of visible) {
       const b = buffers.get(s.scalarKey);
-      if (!b || b.vals.length === 0) continue;
-      const idx = findNearestIdx(b.times, targetTs);
-      const t = b.times[idx] ?? 0;
+      if (!b || b.len === 0) continue;
+      const idx = findNearestIdx(b, targetTs);
+      const slot = ringAt(b, idx);
+      const t = b.times[slot] ?? 0;
       // Only snap to samples inside a reasonable window of the hovered timestamp
       if (Math.abs(t - targetTs) > Math.max(1500, winMs * 0.08)) continue;
-      const val = b.vals[idx];
+      const val = b.vals[slot];
       if (val !== undefined) {
         vals.push({ label: s.label, color: s.color, val });
         if (Math.abs(t - targetTs) < bestDist) {
@@ -179,23 +235,28 @@
     hoverSnap = { relSec: Math.max(0, (rTs - bestTs) / 1000), values: vals };
   }
 
-  // Mutable ring buffers kept outside Svelte reactivity for 60 FPS Canvas drawing.
-  type Buf = { vals: number[]; times: number[] };
-  const buffers = new Map<string, Buf>();
+  let invalidateChartFn: (() => void) | null = null;
 
   function ensureBuffers() {
     const now = Date.now();
     for (const s of series) {
       let b = buffers.get(s.scalarKey);
       if (!b) {
-        const seed = s.seed && s.seed.length > 0 ? s.seed.slice(-MAX_SAMPLES) : [];
-        const times = seed.map((_, i) => now - (seed.length - 1 - i) * 1000);
-        b = { vals: [...seed], times };
+        b = createRing();
+        if (s.seed && s.seed.length > 0) {
+          const start = Math.max(0, s.seed.length - MAX_SAMPLES);
+          const count = s.seed.length - start;
+          for (let i = 0; i < count; i++) {
+            ringPush(b, s.seed[start + i]!, now - (count - 1 - i) * 1000);
+          }
+        }
         buffers.set(s.scalarKey, b);
-      } else if (b.vals.length === 0 && s.seed && s.seed.length > 0) {
-        const seed = s.seed.slice(-MAX_SAMPLES);
-        b.vals = [...seed];
-        b.times = seed.map((_, i) => now - (seed.length - 1 - i) * 1000);
+      } else if (b.len === 0 && s.seed && s.seed.length > 0) {
+        const start = Math.max(0, s.seed.length - MAX_SAMPLES);
+        const count = s.seed.length - start;
+        for (let i = 0; i < count; i++) {
+          ringPush(b, s.seed[start + i]!, now - (count - 1 - i) * 1000);
+        }
       }
     }
   }
@@ -205,9 +266,10 @@
     const next: Record<string, number | null> = {};
     for (const s of series) {
       const b = buffers.get(s.scalarKey);
-      next[s.scalarKey] = b && b.vals.length > 0 ? (b.vals[b.vals.length - 1] ?? null) : null;
+      next[s.scalarKey] = b ? ringLastVal(b) : null;
     }
     latestVals = next;
+    invalidateChartFn?.();
   });
 
   $effect(() => {
@@ -221,32 +283,23 @@
         if (typeof v === "number" && Number.isFinite(v)) {
           let b = buffers.get(s.scalarKey);
           if (!b) {
-            b = { vals: [], times: [] };
+            b = createRing();
             buffers.set(s.scalarKey, b);
           }
           const sampleTs = frame.ts_ms || Date.now();
-          b.vals.push(v);
-          b.times.push(sampleTs);
-          const cutoff = sampleTs - MAX_WINDOW_MS;
-          let drop = 0;
-          while (b.vals.length - drop > MAX_SAMPLES || (drop < b.times.length - 2 && (b.times[drop] ?? 0) < cutoff)) {
-            drop++;
-          }
-          if (drop > 0) {
-            b.vals.splice(0, drop);
-            b.times.splice(0, drop);
-          }
+          ringPush(b, v, sampleTs);
           updated = true;
         }
       }
       if (updated) {
+        invalidateChartFn?.();
         const now = performance.now();
         if (now - lastHud > 120) {
           lastHud = now;
           const next: Record<string, number | null> = {};
           for (const s of series) {
             const b = buffers.get(s.scalarKey);
-            next[s.scalarKey] = b && b.vals.length > 0 ? (b.vals[b.vals.length - 1] ?? null) : null;
+            next[s.scalarKey] = b ? ringLastVal(b) : null;
           }
           latestVals = next;
           // Keep hovered tooltip live-updating while pointer rests over the chart!
@@ -263,16 +316,23 @@
     if (!hidden[key] && visibleCount <= 1) return; // Always keep at least one series visible.
     hidden = { ...hidden, [key]: !hidden[key] };
     saveChartPref();
+    invalidateChartFn?.();
   }
 
+  const hexAlphaCache = new Map<string, string>();
   function hexAlpha(hex: string, alpha: number): string {
+    const key = `${hex}|${alpha}`;
+    const hit = hexAlphaCache.get(key);
+    if (hit) return hit;
     const m = /^#([0-9a-f]{6})$/i.exec(hex.trim());
-    if (!m) return `rgba(229, 72, 77, ${alpha})`;
-    const n = Number.parseInt(m[1]!, 16);
-    const r = (n >> 16) & 255;
-    const g = (n >> 8) & 255;
-    const b = n & 255;
-    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+    const out = !m
+      ? `rgba(229, 72, 77, ${alpha})`
+      : (() => {
+          const n = Number.parseInt(m[1]!, 16);
+          return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+        })();
+    hexAlphaCache.set(key, out);
+    return out;
   }
 
   function fmtVal(v: number | null): string {
@@ -308,16 +368,32 @@
     hoverClientX = event.clientX;
     hoverClientY = event.clientY;
     recomputeHoverFromFrac(frac, winSec);
+    invalidateChartFn?.();
   }
 
   function clearHover() {
     hoverFrac = null;
     hoverSnap = null;
+    invalidateChartFn?.();
   }
 
   onMount(() => {
     let raf = 0;
     let alive = true;
+    let inView = true;
+    let dirty = true;
+    let cachedCssW = canvasEl ? Math.max(120, canvasEl.clientWidth) : 320;
+    let cachedCtx: CanvasRenderingContext2D | null = null;
+
+    const schedule = () => {
+      if (!alive || !inView || document.hidden || raf) return;
+      raf = requestAnimationFrame(draw);
+    };
+    const invalidate = () => {
+      dirty = true;
+      schedule();
+    };
+    invalidateChartFn = invalidate;
 
     const drawLane = (
       ctx: CanvasRenderingContext2D,
@@ -339,12 +415,12 @@
       let visiblePts = 0;
       for (const s of laneSeries) {
         const b = buffers.get(s.scalarKey);
-        if (!b || b.vals.length === 0) continue;
+        if (!b || b.len === 0) continue;
         // Start slightly before lTs so entering line segments connect smoothly at the left edge
-        let startIdx = findNearestIdx(b.times, lTs);
-        if (startIdx > 0 && (b.times[startIdx] ?? 0) > lTs) startIdx--;
-        for (let i = startIdx; i < b.vals.length; i++) {
-          const v = b.vals[i]!;
+        let startIdx = findNearestIdx(b, lTs);
+        if (startIdx > 0 && (b.times[ringAt(b, startIdx)] ?? 0) > lTs) startIdx--;
+        for (let i = startIdx; i < b.len; i++) {
+          const v = b.vals[ringAt(b, i)]!;
           if (v < lo) lo = v;
           if (v > hi) hi = v;
           visiblePts++;
@@ -422,18 +498,19 @@
 
       for (const s of laneSeries) {
         const b = buffers.get(s.scalarKey);
-        if (!b || b.vals.length < 2) continue;
-        let startIdx = findNearestIdx(b.times, lTs);
-        if (startIdx > 0 && (b.times[startIdx] ?? 0) > lTs) startIdx--;
-        const count = b.vals.length - startIdx;
+        if (!b || b.len < 2) continue;
+        let startIdx = findNearestIdx(b, lTs);
+        if (startIdx > 0 && (b.times[ringAt(b, startIdx)] ?? 0) > lTs) startIdx--;
+        const count = b.len - startIdx;
         if (count < 2) continue;
 
         let firstPx = x0;
         let lastPx = x0 + w;
         ctx.beginPath();
-        for (let i = startIdx; i < b.vals.length; i++) {
-          const px = x0 + (((b.times[i] ?? rTs) - lTs) / winMs) * w;
-          const py = y0 + h - ((b.vals[i]! - lo) / range) * h;
+        for (let i = startIdx; i < b.len; i++) {
+          const slot = ringAt(b, i);
+          const px = x0 + (((b.times[slot] ?? rTs) - lTs) / winMs) * w;
+          const py = y0 + h - ((b.vals[slot]! - lo) / range) * h;
           if (i === startIdx) {
             firstPx = px;
             ctx.moveTo(px, py);
@@ -460,10 +537,11 @@
         // Highlight dot strictly matched by hovered timestamp
         if (hoverFrac !== null) {
           const targetTs = lTs + hoverFrac * winMs;
-          const idx = findNearestIdx(b.times, targetTs);
-          const t = b.times[idx] ?? 0;
+          const idx = findNearestIdx(b, targetTs);
+          const slot = ringAt(b, idx);
+          const t = b.times[slot] ?? 0;
           if (Math.abs(t - targetTs) <= Math.max(1500, winMs * 0.08)) {
-            const val = b.vals[idx];
+            const val = b.vals[slot];
             if (val !== undefined) {
               const hx = x0 + ((t - lTs) / winMs) * w;
               const hy = y0 + h - ((val - lo) / range) * h;
@@ -482,20 +560,25 @@
     };
 
     const draw = () => {
-      if (!alive) return;
+      raf = 0;
+      if (!alive || !inView || document.hidden || !dirty) return;
+      dirty = false;
       const canvas = canvasEl;
       if (canvas) {
         const dpr = Math.min(2, window.devicePixelRatio || 1);
-        const cssW = Math.max(120, canvas.clientWidth);
+        const cssW = Math.max(120, cachedCssW);
         const visible = series.filter((s) => !hidden[s.scalarKey]);
         const mode = visible.length > 1 ? layoutMode : "combined";
         // Keep constant canvas height across Combined <-> Split so toggling never jumps layout.
         const cssH = height;
-        if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
-          canvas.width = Math.round(cssW * dpr);
-          canvas.height = Math.round(cssH * dpr);
+        const targetW = Math.round(cssW * dpr);
+        const targetH = Math.round(cssH * dpr);
+        if (canvas.width !== targetW || canvas.height !== targetH) {
+          canvas.width = targetW;
+          canvas.height = targetH;
         }
-        const ctx = canvas.getContext("2d");
+        if (!cachedCtx) cachedCtx = canvas.getContext("2d");
+        const ctx = cachedCtx;
         if (ctx) {
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           ctx.clearRect(0, 0, cssW, cssH);
@@ -555,13 +638,42 @@
           }
         }
       }
-      raf = requestAnimationFrame(draw);
     };
 
-    raf = requestAnimationFrame(draw);
+    const ro =
+      typeof ResizeObserver !== "undefined" && canvasEl
+        ? new ResizeObserver((entries) => {
+            const w = entries[0]?.contentRect.width ?? canvasEl?.clientWidth ?? 0;
+            if (w > 20 && Math.abs(w - cachedCssW) >= 1) {
+              cachedCssW = w;
+              invalidate();
+            }
+          })
+        : null;
+    if (ro && canvasEl) ro.observe(canvasEl);
+
+    const io =
+      typeof IntersectionObserver !== "undefined" && canvasEl
+        ? new IntersectionObserver(([entry]) => {
+            inView = entry?.isIntersecting ?? true;
+            if (inView) invalidate();
+          })
+        : null;
+    if (io && canvasEl) io.observe(canvasEl);
+
+    const onVis = () => {
+      if (!document.hidden && inView) invalidate();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    invalidate();
+
     return () => {
       alive = false;
+      invalidateChartFn = null;
       cancelAnimationFrame(raf);
+      ro?.disconnect();
+      io?.disconnect();
+      document.removeEventListener("visibilitychange", onVis);
     };
   });
 
@@ -592,9 +704,9 @@
     </div>
     {#if series.length > 1}
       <div class="seg uc-seg">
-        <button type="button" class:on={layoutMode === "combined"} onclick={() => { layoutMode = "combined"; saveChartPref(); }}>Combined</button>
-        <button type="button" class:on={layoutMode === "rows"} onclick={() => { layoutMode = "rows"; saveChartPref(); }}>Split Rows</button>
-        <button type="button" class:on={layoutMode === "cols"} onclick={() => { layoutMode = "cols"; saveChartPref(); }}>Split Cols</button>
+        <button type="button" class:on={layoutMode === "combined"} onclick={() => { layoutMode = "combined"; saveChartPref(); invalidateChartFn?.(); }}>Combined</button>
+        <button type="button" class:on={layoutMode === "rows"} onclick={() => { layoutMode = "rows"; saveChartPref(); invalidateChartFn?.(); }}>Split Rows</button>
+        <button type="button" class:on={layoutMode === "cols"} onclick={() => { layoutMode = "cols"; saveChartPref(); invalidateChartFn?.(); }}>Split Cols</button>
       </div>
     {/if}
   </div>
@@ -639,6 +751,7 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
+    contain: layout style paint;
   }
   .uc-head {
     display: flex;

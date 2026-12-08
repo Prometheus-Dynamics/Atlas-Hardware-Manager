@@ -731,6 +731,7 @@
     background: var(--glass);
     overflow: hidden;
     min-width: 0;
+    contain: layout style paint;
   }
   .results-seg {
     flex: none;
