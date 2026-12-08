@@ -1710,17 +1710,21 @@ async fn stream_fast(core: Core, id: String, mut rx: watch::Receiver<FastSource>
                 // orientation or IMU is followed is published on each sample, as a real one is, so
                 // the 3D view's live rate is proven against the simulated node; the 33 ms timer
                 // stays off there, so the other simulated boards add no publishes.
+                let mut cached_reader = lock(&core.boards().hardware).get(&read_at).cloned();
                 loop {
-                    let reader = lock(&core.boards().hardware).get(&read_at).cloned();
+                    if cached_reader.is_none() {
+                        cached_reader = lock(&core.boards().hardware).get(&read_at).cloned();
+                    }
+                    let reader = &cached_reader;
                     if !real
                         && followed.is_none()
-                        && let Some(reader) = &reader
+                        && let Some(reader) = reader
                     {
                         let snap = reader.snapshot().await;
                         followed = follow_orientation(reader, &snap);
                     }
                     // A watch on an earlier session ended with it.
-                    let pushed = match (&followed, &reader) {
+                    let pushed = match (&followed, reader) {
                         (Some((session, wake)), Some(reader)) if *session == reader.session() => {
                             Some(Arc::clone(wake))
                         }
@@ -1752,13 +1756,15 @@ async fn stream_fast(core: Core, id: String, mut rx: watch::Receiver<FastSource>
                             break;
                         }
                         () = sample => {
-                            if let Some(reader) = &reader {
+                            if let Some(reader) = reader {
                                 let snap = reader.snapshot().await;
                                 core.publish(&fast_key, fast_json(&snap));
                             }
                         }
                         () = tokio::time::sleep(quiet) => {
-                            if let Some(reader) = &reader {
+                            // Refresh reader handle only on quiet ticks in case the session rotated.
+                            cached_reader = lock(&core.boards().hardware).get(&read_at).cloned();
+                            if let Some(reader) = &cached_reader {
                                 let snap = reader.snapshot().await;
                                 if real || pushed.is_some() {
                                     core.publish(&fast_key, fast_json(&snap));

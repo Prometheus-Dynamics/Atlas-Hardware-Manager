@@ -57,11 +57,16 @@ pub(crate) fn stats_key(id: &str, topic: &str, field: &str) -> String {
 }
 
 const BOUNDARY: &str = "atlasframe";
-/// Poll interval while waiting for the next newly captured frame on the Orion preview topic.
-/// 4 ms keeps latency well under one frame interval at 50–120 FPS with negligible idle CPU.
-const IDLE_WAIT: Duration = Duration::from_millis(4);
+/// Adaptive poll cadence while waiting for the next newly captured frame on the Orion preview topic:
+/// 1 ms tight cadence keeps frame dispatch jitter well under 1 ms at 60–120 FPS, backing off to 4 ms when idle.
+const FAST_POLL: Duration = Duration::from_millis(1);
+const IDLE_POLL: Duration = Duration::from_millis(4);
 /// Maximum time to wait for an initial or subsequent frame before closing an inactive stream.
 const STALL_LIMIT: Duration = Duration::from_secs(15);
+/// How often to refresh the cached board clock offset (avoiding an async lock/RPC on every frame).
+const CLOCK_REFRESH: Duration = Duration::from_secs(2);
+/// How often to publish loopback stream stats into the shared Mutex map (10 Hz vs 120 Hz).
+const STATS_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Starts (once per [`Core`]) the local loopback MJPEG server and returns its bound TCP port.
 ///
@@ -173,8 +178,12 @@ async fn handle_client(
     let mut last_frame_at: Option<Instant> = None;
     let mut smooth_bps: f64 = 0.0;
     let mut recent: VecDeque<(Instant, Option<u64>)> = VecDeque::with_capacity(128);
-    let mut part_buf = String::with_capacity(96);
+    // Reusable single-write frame buffer: coalesces multipart header + JPEG + CRLF into ONE TCP write.
+    let mut wire_buf: Vec<u8> = Vec::with_capacity(64 * 1024);
     let mut len_buf = std::fmt::NumBuffer::new();
+    let mut cached_clock_offset: Option<(Instant, i64)> = None;
+    let mut last_stats_push: Option<Instant> = None;
+    let mut idle_misses: u32 = 0;
     let key = stats_key(&id, &topic, &field);
 
     while !stop.load(Ordering::Relaxed) {
@@ -201,25 +210,27 @@ async fn handle_client(
                         }
                     };
                     if is_new {
-                        part_buf.clear();
-                        part_buf.push_str("--");
-                        part_buf.push_str(BOUNDARY);
-                        part_buf.push_str("\r\nContent-Type: ");
-                        part_buf.push_str(mime);
-                        part_buf.push_str("\r\nContent-Length: ");
-                        part_buf.push_str(img.len().format_into(&mut len_buf));
-                        part_buf.push_str("\r\n\r\n");
-                        if stream.write_all(part_buf.as_bytes()).await.is_err()
-                            || stream.write_all(img).await.is_err()
-                            || stream.write_all(b"\r\n").await.is_err()
-                            || stream.flush().await.is_err()
-                        {
+                        idle_misses = 0;
+                        wire_buf.clear();
+                        let len_str = img.len().format_into(&mut len_buf);
+                        wire_buf.reserve(64 + mime.len() + len_str.len() + img.len() + 2);
+                        wire_buf.extend_from_slice(b"--");
+                        wire_buf.extend_from_slice(BOUNDARY.as_bytes());
+                        wire_buf.extend_from_slice(b"\r\nContent-Type: ");
+                        wire_buf.extend_from_slice(mime.as_bytes());
+                        wire_buf.extend_from_slice(b"\r\nContent-Length: ");
+                        wire_buf.extend_from_slice(len_str.as_bytes());
+                        wire_buf.extend_from_slice(b"\r\n\r\n");
+                        wire_buf.extend_from_slice(img);
+                        wire_buf.extend_from_slice(b"\r\n");
+                        // Single write_all over TCP_NODELAY (no 3-syscall split or extra flush overhead).
+                        if stream.write_all(&wire_buf).await.is_err() {
                             break;
                         }
                         let now = Instant::now();
                         if let Some(prev) = last_frame_at {
                             let dt = now.duration_since(prev).as_secs_f64();
-                            if dt > 0.004 {
+                            if dt > 0.002 {
                                 #[allow(clippy::cast_precision_loss)]
                                 let inst_bps = img.len() as f64 / dt;
                                 smooth_bps = if smooth_bps == 0.0 {
@@ -240,51 +251,65 @@ async fn handle_client(
                         {
                             recent.pop_front();
                         }
-                        let fps = if recent.len() >= 2 {
-                            let first = recent.front().copied().unwrap_or((now, cap_ns));
-                            let span_s = match (first.1, cap_ns) {
-                                (Some(a), Some(b)) if b > a => {
+                        let should_push_stats = last_stats_push
+                            .is_none_or(|prev| now.duration_since(prev) >= STATS_INTERVAL);
+                        if should_push_stats {
+                            last_stats_push = Some(now);
+                            let fps = if recent.len() >= 2 {
+                                let first = recent.front().copied().unwrap_or((now, cap_ns));
+                                let span_s = match (first.1, cap_ns) {
+                                    (Some(a), Some(b)) if b > a => {
+                                        #[allow(clippy::cast_precision_loss)]
+                                        let s = (b - a) as f64 / 1e9;
+                                        s
+                                    }
+                                    _ => now.duration_since(first.0).as_secs_f64(),
+                                };
+                                if span_s > 0.02 {
                                     #[allow(clippy::cast_precision_loss)]
-                                    let s = (b - a) as f64 / 1e9;
-                                    s
+                                    let rate = (recent.len() - 1) as f64 / span_s;
+                                    rate
+                                } else {
+                                    0.0
                                 }
-                                _ => now.duration_since(first.0).as_secs_f64(),
-                            };
-                            if span_s > 0.02 {
-                                #[allow(clippy::cast_precision_loss)]
-                                let rate = (recent.len() - 1) as f64 / span_s;
-                                rate
                             } else {
                                 0.0
-                            }
-                        } else {
-                            0.0
-                        };
-                        let latency_ms = match preview_hdr.as_ref().and_then(|h| h.capture_wall_ns)
-                        {
-                            Some(capture) => {
-                                reader.clock_offset_ns().await.ok().map(|offset| {
-                                    board::compute_preview_latency_ms(capture, offset)
-                                })
-                            }
-                            None => None,
-                        };
-                        let (width, height) =
-                            preview_hdr.as_ref().map_or((0, 0), |h| (h.width, h.height));
-                        core.boards().mjpeg_stats().update(
-                            key.clone(),
-                            StreamStats {
-                                fps,
-                                bytes: img.len(),
-                                bytes_per_sec: smooth_bps,
-                                width,
-                                height,
-                                latency_ms,
-                                active: true,
-                            },
-                        );
+                            };
+                            let latency_ms = match preview_hdr
+                                .as_ref()
+                                .and_then(|h| h.capture_wall_ns)
+                            {
+                                Some(capture) => {
+                                    let need_refresh = cached_clock_offset
+                                        .is_none_or(|(at, _)| now.duration_since(at) >= CLOCK_REFRESH);
+                                    if need_refresh
+                                        && let Ok(offset) = reader.clock_offset_ns().await
+                                    {
+                                        cached_clock_offset = Some((now, offset));
+                                    }
+                                    cached_clock_offset.map(|(_, offset)| {
+                                        board::compute_preview_latency_ms(capture, offset)
+                                    })
+                                }
+                                None => None,
+                            };
+                            let (width, height) =
+                                preview_hdr.as_ref().map_or((0, 0), |h| (h.width, h.height));
+                            core.boards().mjpeg_stats().update(
+                                key.clone(),
+                                StreamStats {
+                                    fps,
+                                    bytes: img.len(),
+                                    bytes_per_sec: smooth_bps,
+                                    width,
+                                    height,
+                                    latency_ms,
+                                    active: true,
+                                },
+                            );
+                        }
                         last_sent = tokio::time::Instant::now();
-                        tokio::time::sleep(IDLE_WAIT).await;
+                        tokio::time::sleep(FAST_POLL).await;
                         continue;
                     }
                 }
@@ -302,7 +327,13 @@ async fn handle_client(
         if last_sent.elapsed() > STALL_LIMIT {
             break;
         }
-        tokio::time::sleep(IDLE_WAIT).await;
+        idle_misses = idle_misses.saturating_add(1);
+        let wait = if idle_misses < 4 {
+            FAST_POLL
+        } else {
+            IDLE_POLL
+        };
+        tokio::time::sleep(wait).await;
     }
 
     core.boards().mjpeg_stats().clear(&key);

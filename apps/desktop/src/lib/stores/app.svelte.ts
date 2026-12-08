@@ -55,14 +55,47 @@ export function subscribeLive<T>(name: string, fn: (sample: T) => void): () => v
   };
 }
 
+/** Heavy visualization live topics coalesced to max 1 flush per vsync (drop-oldest latest-wins).
+ *  `board_fast:` (IMU rate/integration) and `calibration:` remain per-sample so no IMU timestamps drop. */
+const COALESCED_LIVE = ["detections:", "depth:", "map:"];
+const isCoalescedLive = (name: string) => COALESCED_LIVE.some((prefix) => name.startsWith(prefix));
+const pendingLive = new Map<string, unknown>();
+let liveFlushScheduled = false;
+
+function scheduleLiveFlush() {
+  if (liveFlushScheduled) return;
+  liveFlushScheduled = true;
+  const run = () => {
+    liveFlushScheduled = false;
+    if (pendingLive.size === 0) return;
+    const batch = Array.from(pendingLive.entries());
+    pendingLive.clear();
+    for (const [name, data] of batch) {
+      liveSubs.get(name)?.forEach((fn) => fn(data));
+    }
+  };
+  if (typeof requestAnimationFrame === "function" && !document.hidden) {
+    requestAnimationFrame(run);
+  } else {
+    setTimeout(run, 16);
+  }
+}
+
 function takeLive(name: string, data: unknown) {
   if (data === null || data === undefined) {
     liveLatest.delete(name);
+    pendingLive.delete(name);
     return;
   }
   if (typeof data !== "object") return;
   liveLatest.set(name, data);
-  liveSubs.get(name)?.forEach((fn) => fn(data));
+  if (!liveSubs.has(name)) return;
+  if (isCoalescedLive(name)) {
+    pendingLive.set(name, data);
+    scheduleLiveFlush();
+  } else {
+    liveSubs.get(name)?.forEach((fn) => fn(data));
+  }
 }
 
 /** Subscribe to 20 Hz non-reactive hardware/IMU frames (zero Svelte DOM churn). */
@@ -87,7 +120,35 @@ function applyTheme() {
   else document.documentElement.dataset.theme = theme;
 }
 
+// Coalesce reactive topic writes (`inventory`, `scan`, `board:<id>`, `jobs`) to at most 1 Svelte flush per vsync.
+const pendingTopics = new Map<string, unknown>();
+let topicFlushScheduled = false;
+
+function flushPendingTopics() {
+  topicFlushScheduled = false;
+  if (pendingTopics.size === 0) return;
+  let themeDirty = false;
+  for (const [name, data] of pendingTopics) {
+    if (data === null) delete topics[name];
+    else topics[name] = data;
+    if (name === "settings") themeDirty = true;
+  }
+  pendingTopics.clear();
+  if (themeDirty) applyTheme();
+}
+
+function scheduleTopicFlush() {
+  if (topicFlushScheduled) return;
+  topicFlushScheduled = true;
+  if (typeof requestAnimationFrame === "function" && !document.hidden) {
+    requestAnimationFrame(flushPendingTopics);
+  } else {
+    setTimeout(flushPendingTopics, 0);
+  }
+}
+
 function onSnapshot(snapshot: Snapshot) {
+  pendingTopics.clear();
   app.version = snapshot.version;
   app.mode = snapshot.mode;
   for (const name of Object.keys(topics)) if (!(name in snapshot.topics)) delete topics[name];
@@ -108,9 +169,8 @@ function onUpdate(update: Update) {
     takeLive(update.topic, update.data);
     return;
   }
-  if (update.data === null) delete topics[update.topic];
-  else topics[update.topic] = update.data;
-  if (update.topic === "settings") applyTheme();
+  pendingTopics.set(update.topic, update.data);
+  scheduleTopicFlush();
 }
 
 /** Says a UI error to the app's log. Never throws. */

@@ -117,8 +117,10 @@ export function startCameraStream(
       : { id: boardId, topic: cam.topic, field: cam.field };
 
   void (async () => {
+    let repeatCount = 0;
     while (alive) {
       const t0 = performance.now();
+      let wasRepeat = false;
       try {
         const res = await call<{
           mime: string;
@@ -131,15 +133,20 @@ export function startCameraStream(
         const b64 = res?.data_base64 ?? res?.data;
         const ts = typeof res?.preview?.timestamp_ns === "number" ? res.preview.timestamp_ns : null;
         const repeat = ts !== null && ts === lastTs;
-        if (repeat) consecutiveErrs = 0;
+        wasRepeat = repeat;
+        if (repeat) {
+          consecutiveErrs = 0;
+          repeatCount = Math.min(repeatCount + 1, 8);
+        }
         if (b64 && !repeat) {
+          repeatCount = 0;
           lastTs = ts;
           consecutiveErrs = 0;
           const now = performance.now();
           const frameSize = res?.bytes ?? Math.round((b64.length * 3) / 4);
           if (lastFrameAt > 0) {
             const dt = now - lastFrameAt;
-            if (dt > 4) {
+            if (dt > 2) {
               const instBps = (frameSize * 1000) / dt;
               smoothBps = smoothBps === 0 ? instBps : smoothBps * 0.65 + instBps * 0.35;
             }
@@ -183,11 +190,14 @@ export function startCameraStream(
         if (wait > 1) {
           await new Promise((r) => setTimeout(r, wait));
         } else {
-          await new Promise((r) => requestAnimationFrame(r));
+          await new Promise((r) => setTimeout(r, 0));
         }
+      } else if (wasRepeat) {
+        // Gentle backoff when polling faster than camera capture rate (avoids tight IPC spin).
+        await new Promise((r) => setTimeout(r, Math.min(8, 2 + repeatCount)));
       } else {
-        // Yield cleanly to browser paint without imposing an artificial frame delay.
-        await new Promise((r) => requestAnimationFrame(r));
+        // Yield cleanly to macrotask queue without imposing a 16.6 ms rAF ceiling on >60 FPS cameras.
+        await new Promise((r) => setTimeout(r, 0));
       }
     }
   })();
