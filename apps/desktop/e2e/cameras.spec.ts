@@ -12,9 +12,9 @@ async function openCameras(page: Page, bridge: { call(name: string, args?: unkno
   await acted(bridge as never, "board.open", BOARD.id, () =>
     page.locator("aside.side").getByText(BOARD.name, { exact: true }).click(),
   );
-  await expect(page.locator("header.top h1")).toHaveText(BOARD.name);
-  await page.locator('[data-ws="cameras"]').click();
-  await expect(page.locator('[data-workspace="cameras"]')).toBeVisible();
+  await expect(page.locator("[data-board-heading]")).toHaveText(BOARD.name);
+  await page.locator('[data-ws="pipelines"]').click();
+  await expect(page.locator('[data-workspace="pipelines"]')).toBeVisible(SETTLE);
 }
 
 for (const colorScheme of ["light", "dark"] as const) {
@@ -23,32 +23,34 @@ for (const colorScheme of ["light", "dark"] as const) {
 
     test(`the camera list is Styx's, and a control is set and read back (${colorScheme})`, async ({ app, bridge }) => {
       await openCameras(app, bridge);
-      const picker = app.locator("[data-camera-select]");
-      // Styx's cameras, in its listing's order, named by their Styx ids; the page opens on the first.
+      const ws = app.locator('[data-workspace="pipelines"]');
+      const picker = ws.locator("[data-camera-select]");
+      // Styx's cameras, in its listing's order, named by their Styx ids; the workspace opens on the first.
       await expect(picker.locator("option")).toHaveText([/^lemnos:cam0/, /^lemnos:cam1/], SETTLE);
       await expect(picker).toHaveValue("topic:styx.lemnos:cam0.preview:preview");
-      const img = app.locator(".cam-stage img.cam-img");
+      const img = ws.locator(".simple-video img.simple-img");
       await expect(img).toHaveAttribute("src", /^(?:http:\/\/127\.0\.0\.1:\d+\/mjpeg|data:image\/jpeg;base64,)/, SETTLE);
       await expect(picker.locator("option").first()).toHaveText("lemnos:cam0 · 160×120", SETTLE);
       // Latency from the preview's capture time (SPV1 v2).
-      await expect(app.locator("[data-stream-latency]")).toHaveText(/^\d+ ms$/, SETTLE);
+      await expect(ws.locator("[data-stream-latency]")).toHaveText(/^\d+ ms$/, SETTLE);
 
-      // A quarter turn, in Styx's shape; the page shows what Styx reads back, and the picture turns.
-      const rotation = app.getByLabel("Rotation", { exact: true });
-      await expect(rotation).toBeVisible();
+      // A quarter turn, in Styx's shape; the workspace shows what Styx reads back, and the picture turns.
+      const rotation = ws.getByLabel("Rotation", { exact: true });
+      await expect(rotation).toBeVisible(SETTLE);
       await rotation.selectOption("90");
-      await expect(app.locator(".cam-side")).toContainText("Rotation = 90 deg");
+      await expect(ws).toContainText("Rotation = 90 deg", SETTLE);
       await expect(rotation).toHaveValue("90");
       await expect(picker.locator("option").first()).toHaveText("lemnos:cam0 · 120×160", SETTLE);
-      await app.getByLabel("Colour", { exact: true }).selectOption("mono");
-      await expect(app.locator(".cam-side")).toContainText("Colour = mono");
+      await ws.getByLabel("Colour", { exact: true }).selectOption("mono");
+      await expect(ws).toContainText("Colour = mono", SETTLE);
 
       // The second camera has no processed stream: rotation stays on the page and Styx's refusal is shown.
       await picker.selectOption("topic:styx.lemnos:cam1.preview:preview");
-      await expect(app.locator(".cam-side .chip.neu.mono", { hasText: "lemnos:cam1" })).toBeVisible();
-      await app.getByLabel("Rotation", { exact: true }).selectOption("90");
-      await expect(app.locator(".cam-side")).toContainText(
+      await expect(ws.locator("[data-pipeline-simple-io]")).toContainText("lemnos:cam1");
+      await ws.getByLabel("Rotation", { exact: true }).selectOption("90");
+      await expect(ws).toContainText(
         "camera lemnos:cam1 has no processed stream (isp is not set)",
+        SETTLE,
       );
     });
 
@@ -60,45 +62,43 @@ for (const colorScheme of ["light", "dark"] as const) {
       bridge,
     }) => {
       await openCameras(app, bridge);
-      const side = app.locator(".cam-side");
+      const ws = app.locator('[data-workspace="pipelines"]');
+      const side = ws.locator("[data-pipeline-simple-io]");
       const slider = (name: string) => side.getByRole("slider", { name, exact: true });
-      const card = (name: string) => side.locator(".ctl-card", { has: app.getByRole("slider", { name, exact: true }) });
-      const awb = side.locator("label.chk", { hasText: /^\s*Awb\s*$/ }).locator("input");
+      const card = (name: string) => side.locator(".cam-ctl-range", { has: app.getByRole("slider", { name, exact: true }) });
+      const awb = side.locator("label.cam-chk-lbl", { hasText: /^\s*Awb\s*$/ }).locator("input");
       await expect(awb).toBeChecked(SETTLE);
       const temp = card("Colour Temperature");
-      await expect(temp.locator(".auto-pill")).toHaveText("Auto");
+      await expect(temp.locator(".cam-auto-pill")).toHaveText("Auto");
 
       const box = (await slider("Colour Temperature").boundingBox())!;
       await slider("Colour Temperature").click({ position: { x: Math.round(box.width * 0.3), y: Math.round(box.height / 2) } });
-      await expect(side).toContainText(/Colour Temperature = \d+ K/, SETTLE);
-      await expect(temp.locator(".auto-pill")).toHaveText("Manual");
+      await expect(ws).toContainText(/Colour Temperature = \d+ K/, SETTLE);
+      await expect(temp.locator(".cam-auto-pill")).toHaveText("Manual");
       await expect(awb).not.toBeChecked();
 
-      await temp.locator(".auto-pill").click();
-      await expect(side).toContainText("Colour Temperature = Auto", SETTLE);
-      await expect(temp.locator(".auto-pill")).toHaveText("Auto");
+      await temp.locator(".cam-auto-pill").click();
+      await expect(ws).toContainText("Colour Temperature = Auto", SETTLE);
+      await expect(temp.locator(".cam-auto-pill")).toHaveText("Auto");
       await expect(awb).toBeChecked();
 
       const bright = card("Brightness");
-      await expect(bright.locator(".auto-pill")).toHaveCount(0);
+      await expect(bright.locator(".cam-auto-pill")).toHaveCount(0);
       const bbox = (await slider("Brightness").boundingBox())!;
       await slider("Brightness").click({ position: { x: Math.round(bbox.width * 0.7), y: Math.round(bbox.height / 2) } });
-      await expect(side).toContainText(/Brightness = 0\.\d\d/, SETTLE);
-      await expect(side).not.toContainText("the camera holds");
+      await expect(ws).toContainText(/Brightness = 0\.\d\d/, SETTLE);
+      await expect(ws).not.toContainText("the camera holds");
     });
 
     test(`Pause stops the picture and every moving figure (${colorScheme})`, async ({ app, bridge }) => {
       await openCameras(app, bridge);
-      await expect(app.locator("[data-stream-latency]")).toBeVisible(SETTLE);
-      await expect(app.locator("[data-foot-fps]")).toBeVisible(SETTLE);
-      await app.locator("[data-stream-pause]").click();
-      await expect(app.locator("[data-stream-fps]")).toHaveText("Paused");
-      await expect(app.locator("[data-stream-latency]")).toHaveCount(0);
-      await expect(app.locator("[data-foot-fps]")).toHaveCount(0);
-      await expect(app.locator(".cam-foot")).toContainText("Paused");
-      await expect(app.locator(".cam-foot")).not.toContainText("MB/s");
-      await app.locator("[data-stream-pause]").click();
-      await expect(app.locator("[data-foot-fps]")).toBeVisible(SETTLE);
+      const ws = app.locator('[data-workspace="pipelines"]');
+      await expect(ws.locator("[data-stream-latency]")).toBeVisible(SETTLE);
+      await ws.locator("[data-stream-pause]").click();
+      await expect(ws.locator("[data-stream-fps]")).toHaveText("Paused");
+      await expect(ws.locator("[data-stream-latency]")).toHaveCount(0);
+      await ws.locator("[data-stream-pause]").click();
+      await expect(ws.locator("[data-stream-latency]")).toBeVisible(SETTLE);
     });
   });
 }

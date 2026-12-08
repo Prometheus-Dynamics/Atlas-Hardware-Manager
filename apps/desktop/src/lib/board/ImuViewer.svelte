@@ -6,7 +6,7 @@
   // - Uses hardware-verified Lemnos `orientation/1` (`quaternion.{w,x,y,z}`, `roll`/`pitch`/`yaw`
   //   with automatic rad->deg handling) and `imu` (`acceleration.{x,y,z}`, `angular_rate.{x,y,z}`)
   //   with `CASE_IN_IMU = [0, √½, -√½, 0]` and smooth 60 FPS SLERP (zero Svelte DOM churn).
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { subscribeFast, type FastTelemetry } from "../stores/app.svelte";
   import { prefs } from "../stores/prefs.svelte";
   import type { BoardDevice } from "./types";
@@ -34,6 +34,7 @@
     hasImu = true,
     onCalibrate,
     calibrating = false,
+    active = true,
   }: {
     boardId?: string;
     isRaze?: boolean;
@@ -42,6 +43,7 @@
     hasImu?: boolean;
     onCalibrate?: () => void;
     calibrating?: boolean;
+    active?: boolean;
   } = $props();
 
   let webglFailed = $state(false);
@@ -70,6 +72,11 @@
   // (every 250 ms of quiet), and fusing that same sample twice would integrate its rate twice and count it twice.
   let lastInput = "";
   let resetOrbitFn: (() => void) | null = null;
+  let invalidateFn: (() => void) | null = null;
+  let syncActiveFn: (() => void) | null = null;
+  let resizeThreeFn: (() => void) | null = null;
+  let applyQualityFn: (() => void) | null = null;
+  let invalidate2dFn: (() => void) | null = null;
   /** The time of the view's newest frame (`performance.now()`, ms). */
   let frameAt = 0;
   /** The gyro of the last sample fused (rad/s). */
@@ -187,6 +194,8 @@
       const span = (last - first) / 1000;
       rateHz = span > 0.08 ? Math.round((sampleTimes.length - 1) / span) : 0;
     }
+    invalidateFn?.();
+    invalidate2dFn?.();
   }
 
   // Fallback feed from 1 Hz `hardware` prop — ONLY used until `board_fast:<id>` arrives so 1 Hz
@@ -260,20 +269,41 @@
     const worldCase = isRaze ? caseOrientation(rawQuat) : rawQuat;
     yawZero = headingOffset(worldCase);
     targetQuat = multiply(yawZero, worldCase);
+    invalidateFn?.();
+    invalidate2dFn?.();
   }
 
   function resetView() {
     yawZero = [1, 0, 0, 0];
     targetQuat = isRaze ? caseOrientation(rawQuat) : rawQuat;
     resetOrbitFn?.();
+    invalidateFn?.();
+    invalidate2dFn?.();
   }
 
-  onMount(() => {
-    let gone = false;
-    let stopThree = () => {};
-    let hudTimer = 0;
+  // Keep-alive pause/resume when parent tab toggles `active` (0% CPU/GPU while hidden, < 5 ms resume).
+  $effect(() => {
+    const isAct = active;
+    syncActiveFn?.();
+    if (isAct) {
+      resizeThreeFn?.();
+      invalidateFn?.();
+      invalidate2dFn?.();
+    }
+  });
 
-    hudTimer = window.setInterval(() => {
+  $effect(() => {
+    void prefs.quality3d;
+    applyQualityFn?.();
+    invalidateFn?.();
+  });
+
+  onMount(() => {
+    let lastHudAt = -1;
+    const hudTimer = window.setInterval(() => {
+      if (!active) return;
+      if (frameAt === lastHudAt && lastHudAt >= 0) return;
+      lastHudAt = frameAt;
       const ang = euler(displayQuat);
       if (rollEl) {
         rollEl.textContent = `${ang.roll.toFixed(1)}°`;
@@ -284,23 +314,37 @@
       if (yawEl) yawEl.textContent = `${ang.yaw.toFixed(1)}°`;
     }, 80);
 
+    return () => {
+      clearInterval(hudTimer);
+    };
+  });
+
+  // Mount Three.js whenever `hostEl` appears (handles `hasImu` transitioning false -> true after initial board read).
+  $effect(() => {
+    const el = hostEl;
+    if (!el || webglFailed) return;
+    let gone = false;
+    let stopThree = () => {};
+
     void (async () => {
       try {
         const THREE = await loadThree();
         const { OrbitControls } = await loadOrbitControls();
         const { createStudioLighting, disposeStudioObject, loadRazeCameraMesh, loadSystemcoreMesh } = await loadStudioScene();
-        if (gone || !hostEl) return;
+        if (gone || hostEl !== el) return;
 
-        const resolvedModel = model ?? (isRaze ? "raze" : "board");
+        const resolvedModel = untrack(() => model ?? (isRaze ? "raze" : "board"));
         const isSystemcore = resolvedModel === "systemcore";
+        const initQuality = untrack(() => prefs.quality3d);
 
-        const dprCap = prefs.quality3d === "low" ? 1 : 1.5;
-        const renderer = new THREE.WebGLRenderer({ antialias: prefs.quality3d !== "low", alpha: true, powerPreference: "high-performance" });
+        const dprCap = initQuality === "low" ? 1 : 1.5;
+        const renderer = new THREE.WebGLRenderer({ antialias: initQuality !== "low", alpha: true, powerPreference: "high-performance" });
         const gl = renderer.getContext();
         const glRenderer = String(gl?.getParameter(gl.RENDERER) ?? "");
         const isSoftGl = /swiftshader|llvmpipe|software|mesa offscreen/i.test(glRenderer);
-        const effQuality = isSoftGl ? "low" : prefs.quality3d;
-        hostEl.appendChild(renderer.domElement);
+        const effQuality = isSoftGl ? "low" : initQuality;
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isSoftGl ? 1 : dprCap));
+        el.appendChild(renderer.domElement);
 
         const scene = new THREE.Scene();
         const teardown: (() => void)[] = [];
@@ -326,6 +370,11 @@
         stopThree = () => {
           if (freed) return;
           freed = true;
+          invalidateFn = null;
+          syncActiveFn = null;
+          resizeThreeFn = null;
+          applyQualityFn = null;
+          resetOrbitFn = null;
           for (const undo of teardown.splice(0)) undo();
           disposeStudioObject(scene);
           renderer.dispose();
@@ -373,13 +422,13 @@
             diffuserColor: 0xe5484d,
             diffuserIntensity: 0.5,
           });
-          if (gone) return;
+          if (gone || !hostEl) return;
           board.add(razeMesh);
         } else if (resolvedModel === "systemcore") {
           const scMesh = await loadSystemcoreMesh({
             edgeLines: effQuality !== "low",
           });
-          if (gone) return;
+          if (gone || !hostEl) return;
           board.add(scMesh);
         } else {
           addSensorFallback();
@@ -395,19 +444,115 @@
         let fit = 0.12;
         let moved = false;
         let dirty = true;
+        let isOrbiting = false;
+        let raf = 0;
+        let inView = true;
+        let lastFrameTime = performance.now();
+
+        const qThree = new THREE.Quaternion();
+        const prevRenderedQuat = new THREE.Quaternion(Number.NaN, 0, 0, 0);
+        const prevCamPos = new THREE.Vector3();
+
+        const wantRun = () => !gone && !freed && active && inView && !document.hidden;
+        function stepLoop(now: number) {
+          raf = 0;
+          if (!wantRun()) return;
+          const dt = Math.min(0.05, Math.max(0.001, (now - lastFrameTime) / 1000));
+          lastFrameTime = now;
+          frameAt = now;
+          // Continuous gyro dead-reckoning between Orion packets + critically damped 60 FPS SLERP
+          // eliminates visible stepping on both 4 Hz and 30 Hz boards.
+          const ageSec = lastSamplePerfMs > 0 ? Math.max(0, (now - lastSamplePerfMs) / 1000) : 0;
+          const period = glidePeriod();
+          // Glide monotonically from where the view was when the newest sample arrived to `rawQuat` over
+          // one delivery period (never extrapolating ahead of a sample, and never freezing between batched
+          // arrivals under heavy load).
+          const glideDone = !glideFrom || ageSec >= period;
+          const predictedRaw = glideFrom
+            ? slerp(glideFrom, rawQuat, Math.min(1, ageSec / period))
+            : rawQuat;
+          shownRaw = predictedRaw;
+          const predictedWorld = isRaze ? caseOrientation(predictedRaw) : predictedRaw;
+          const goal = hasLiveSignal ? multiply(yawZero, predictedWorld) : targetQuat;
+          const tau =
+            period > GLIDE_ABOVE_S
+              ? 0.045
+              : Math.max(SMOOTH_S, 0.35 * period);
+          const alpha = 1 - Math.exp(-dt / tau);
+          displayQuat = slerp(displayQuat, goal, alpha);
+
+          // Check hemisphere-invariant convergence to `goal` so rAF stops completely when idle.
+          const dotGoal =
+            displayQuat[0] * goal[0] +
+            displayQuat[1] * goal[1] +
+            displayQuat[2] * goal[2] +
+            displayQuat[3] * goal[3];
+          const sgn = dotGoal < 0 ? -1 : 1;
+          const qDist = Math.hypot(
+            displayQuat[0] - sgn * goal[0],
+            displayQuat[1] - sgn * goal[1],
+            displayQuat[2] - sgn * goal[2],
+            displayQuat[3] - sgn * goal[3],
+          );
+          if (glideDone && qDist < 1e-5) {
+            displayQuat = goal;
+          }
+
+          qThree.set(displayQuat[1], displayQuat[2], displayQuat[3], displayQuat[0]);
+          const quatChanged =
+            !Number.isFinite(prevRenderedQuat.x) || 1 - Math.abs(prevRenderedQuat.dot(qThree)) > 1e-8;
+          prevCamPos.copy(camera.position);
+          controls.update();
+          const camMoved = prevCamPos.distanceToSquared(camera.position) > 1e-10;
+          if (dirty || quatChanged || camMoved) {
+            board.quaternion.copy(qThree);
+            prevRenderedQuat.copy(qThree);
+            dirty = false;
+            renderer.render(scene, camera);
+          }
+
+          const needMore = dirty || !glideDone || qDist >= 1e-5 || isOrbiting || camMoved;
+          if (needMore && wantRun()) {
+            raf = requestAnimationFrame(stepLoop);
+          }
+        }
+        const schedule = () => {
+          if (!raf && wantRun()) {
+            lastFrameTime = performance.now() - 16;
+            raf = requestAnimationFrame(stepLoop);
+          }
+        };
+        const invalidate = () => {
+          dirty = true;
+          schedule();
+        };
+        invalidateFn = invalidate;
+
+        applyQualityFn = () => {
+          const nextQ = isSoftGl ? "low" : prefs.quality3d;
+          studio.setQuality(nextQ);
+          renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, nextQ === "low" ? 1 : 1.5));
+          invalidate();
+        };
+
         controls.addEventListener("start", () => {
           moved = true;
-          dirty = true;
+          isOrbiting = true;
+          invalidate();
         });
         controls.addEventListener("change", () => {
-          dirty = true;
+          invalidate();
+        });
+        controls.addEventListener("end", () => {
+          isOrbiting = false;
+          invalidate();
         });
         const home = () => {
           moved = false;
           camera.position.copy(VIEW_FROM).multiplyScalar(fit);
           camera.lookAt(0, 0, 0);
           controls.update();
-          dirty = true;
+          invalidate();
         };
         resetOrbitFn = home;
         renderer.domElement.addEventListener("dblclick", home);
@@ -415,8 +560,9 @@
 
         const resize = () => {
           if (!hostEl) return;
-          const w = Math.max(1, hostEl.clientWidth);
-          const h = Math.max(1, hostEl.clientHeight);
+          const w = hostEl.clientWidth;
+          const h = hostEl.clientHeight;
+          if (w <= 0 || h <= 0) return;
           renderer.setSize(w, h, false);
           camera.aspect = w / h;
           const vertical = (camera.fov * Math.PI) / 180;
@@ -430,63 +576,22 @@
           camera.lookAt(0, 0, 0);
           camera.updateProjectionMatrix();
           controls.update();
-          dirty = true;
+          invalidate();
         };
+        resizeThreeFn = resize;
         const ro = new ResizeObserver(resize);
         ro.observe(hostEl);
         resize();
 
-        const qThree = new THREE.Quaternion();
-        const prevRenderedQuat = new THREE.Quaternion(Number.NaN, 0, 0, 0);
-        const prevCamPos = new THREE.Vector3();
-        let raf = 0;
-        let inView = true;
-        let lastFrameTime = performance.now();
-        const stepLoop = (now: number) => {
-          const dt = Math.min(0.05, Math.max(0.001, (now - lastFrameTime) / 1000));
-          lastFrameTime = now;
-          frameAt = now;
-          // Continuous gyro dead-reckoning between Orion packets + critically damped 60 FPS SLERP
-          // eliminates visible stepping on both 4 Hz and 30 Hz boards.
-          const ageSec = lastSamplePerfMs > 0 ? Math.max(0, (now - lastSamplePerfMs) / 1000) : 0;
-          const period = glidePeriod();
-          // Glide monotonically from where the view was when the newest sample arrived to `rawQuat` over
-          // one delivery period (never extrapolating ahead of a sample, and never freezing between batched
-          // arrivals under heavy load).
-          const predictedRaw = glideFrom
-            ? slerp(glideFrom, rawQuat, Math.min(1, ageSec / period))
-            : rawQuat;
-          shownRaw = predictedRaw;
-          const predictedWorld = isRaze ? caseOrientation(predictedRaw) : predictedRaw;
-          const goal = hasLiveSignal ? multiply(yawZero, predictedWorld) : targetQuat;
-          const tau =
-            period > GLIDE_ABOVE_S
-              ? 0.045
-              : Math.max(SMOOTH_S, 0.35 * period);
-          const alpha = 1 - Math.exp(-dt / tau);
-          displayQuat = slerp(displayQuat, goal, alpha);
-          qThree.set(displayQuat[1], displayQuat[2], displayQuat[3], displayQuat[0]);
-          const quatChanged =
-            !Number.isFinite(prevRenderedQuat.x) || 1 - Math.abs(prevRenderedQuat.dot(qThree)) > 1e-8;
-          prevCamPos.copy(camera.position);
-          controls.update();
-          const camMoved = prevCamPos.distanceToSquared(camera.position) > 1e-10;
-          if (dirty || quatChanged || camMoved) {
-            board.quaternion.copy(qThree);
-            prevRenderedQuat.copy(qThree);
-            dirty = false;
-            renderer.render(scene, camera);
-          }
-          raf = requestAnimationFrame(stepLoop);
-        };
         const syncRun = () => {
-          const want = inView && !document.hidden;
-          if (want && !raf) raf = requestAnimationFrame(stepLoop);
-          else if (!want && raf) {
+          if (wantRun()) {
+            invalidate();
+          } else if (raf) {
             cancelAnimationFrame(raf);
             raf = 0;
           }
         };
+        syncActiveFn = syncRun;
         const io = new IntersectionObserver(([entry]) => {
           inView = entry?.isIntersecting ?? true;
           syncRun();
@@ -497,6 +602,7 @@
 
         teardown.push(() => {
           cancelAnimationFrame(raf);
+          raf = 0;
           ro.disconnect();
           io.disconnect();
           document.removeEventListener("visibilitychange", syncRun);
@@ -504,25 +610,44 @@
           controls.dispose();
         });
       } catch {
+        stopThree();
         if (!gone) webglFailed = true;
       }
     })();
 
-    return () => {
+        return () => {
       gone = true;
-      clearInterval(hudTimer);
       stopThree();
     };
   });
 
   $effect(() => {
-    if (!webglFailed || !fallbackCanvas) return;
+    if (!webglFailed || !fallbackCanvas || !active) {
+      invalidate2dFn = null;
+      return;
+    }
     const ctx = fallbackCanvas.getContext("2d");
     if (!ctx) return;
     let raf = 0;
-    const draw2d = () => {
-      if (!fallbackCanvas) return;
+    const draw2d = (now: number) => {
+      raf = 0;
+      if (!fallbackCanvas || !active) return;
+      frameAt = now;
       displayQuat = slerp(displayQuat, targetQuat, 0.32);
+      const dot =
+        displayQuat[0] * targetQuat[0] +
+        displayQuat[1] * targetQuat[1] +
+        displayQuat[2] * targetQuat[2] +
+        displayQuat[3] * targetQuat[3];
+      const sgn = dot < 0 ? -1 : 1;
+      const dist = Math.hypot(
+        displayQuat[0] - sgn * targetQuat[0],
+        displayQuat[1] - sgn * targetQuat[1],
+        displayQuat[2] - sgn * targetQuat[2],
+        displayQuat[3] - sgn * targetQuat[3],
+      );
+      if (dist < 1e-6) displayQuat = targetQuat;
+
       const w = fallbackCanvas.width;
       const h = fallbackCanvas.height;
       ctx.clearRect(0, 0, w, h);
@@ -536,10 +661,19 @@
       ctx.fillStyle = "rgba(229, 72, 77, 0.14)";
       ctx.fillRect(-48, -32, 96, 64);
       ctx.restore();
-      raf = requestAnimationFrame(draw2d);
+      if (dist >= 1e-6) {
+        raf = requestAnimationFrame(draw2d);
+      }
     };
-    raf = requestAnimationFrame(draw2d);
-    return () => cancelAnimationFrame(raf);
+    const wake = () => {
+      if (!raf && active) raf = requestAnimationFrame(draw2d);
+    };
+    invalidate2dFn = wake;
+    wake();
+    return () => {
+      invalidate2dFn = null;
+      cancelAnimationFrame(raf);
+    };
   });
 </script>
 
@@ -603,15 +737,29 @@
   .imu-head {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 5px 6px;
-    padding: 6px 10px;
+    flex-wrap: nowrap;
+    gap: 4px;
+    padding: 5px 8px;
     border-bottom: 1px solid var(--hairline);
-    font-size: 11px;
+    font-size: 10.5px;
+    flex: none;
+    overflow: hidden;
+  }
+  .imu-head b,
+  .imu-head :global(.btn) {
+    white-space: nowrap;
     flex: none;
   }
-  .imu-head b {
-    white-space: nowrap;
+  .imu-head :global(.chip) {
+    font-size: 10px;
+    padding: 0 5px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .imu-head :global(.btn.sm) {
+    padding: 0 5px;
+    font-size: 10.5px;
   }
   .imu-stage {
     position: relative;

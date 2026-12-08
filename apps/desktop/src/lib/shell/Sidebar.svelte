@@ -7,8 +7,9 @@
   // - Windowed mode (1024x680, 1100x720): pinned header, internal flex-1 scrollable device list,
   //   compact pinned Tools & Expand/Collapse control at bottom.
   import Icon, { type IconName } from "../ui/Icon.svelte";
+  import { call } from "../api/client";
   import { HAS_DESKTOP_TOOLS, IS_WEB_MODE } from "../api/mode";
-  import { app, inventory, topic } from "../stores/app.svelte";
+  import { app, breadcrumb, inventory, topic } from "../stores/app.svelte";
   import { href, route } from "../stores/route.svelte";
   import { nameOf, pageOf, stateOf } from "../devices/state";
   import { customColorOf } from "../devices/prefs.svelte";
@@ -58,33 +59,60 @@
     );
   });
   // Single-tier navigation for On-Board :5800 matching Desktop Board.svelte (zero two-tier menus,
-  // zero vertical sidebar scroll at 1024×680): primary views are direct 1-click links, and secondary
-  // system utilities live behind ONE clean `System ▾` popover menu.
+  // zero vertical sidebar scroll at 1024×680): 4 direct primary views + ONE clean `System ▾` popover.
   type SoloSection = { id: string; label: string; short: string; icon: IconName };
   const soloSections = $derived.by((): SoloSection[] => {
     const out: SoloSection[] = [
       { id: "overview", label: "Overview", short: "Overview", icon: "grid" },
     ];
     if (soloHasVision) {
-      out.push({ id: "pipelines", label: "Pipelines", short: "Pipes", icon: "bolt" });
-    }
-    out.push({ id: "cameras", label: "Cameras", short: "Cams", icon: "camera" });
-    if (soloHasVision) {
-      out.push({ id: "field", label: "Localization", short: "3D Loc", icon: "locate" });
-      out.push({ id: "depth3d", label: "Depth", short: "Depth", icon: "cube" });
+      out.push({ id: "pipelines", label: "Cameras & Pipelines", short: "Pipes", icon: "bolt" });
+      out.push({ id: "results", label: "Results", short: "Results", icon: "cube" });
       out.push({ id: "calibration", label: "Calibration", short: "Calib", icon: "gear" });
+    } else {
+      out.push({ id: "cameras", label: "Cameras", short: "Cams", icon: "camera" });
     }
     return out;
   });
 
   const SOLO_SYSTEM_ITEMS: SoloSection[] = [
     { id: "hardware", label: "Hardware", short: "HW", icon: "activity" },
-    { id: "files", label: "Files", short: "Files", icon: "folder" },
-    { id: "terminal", label: "Terminal", short: "Term", icon: "terminal" },
+    { id: "orion", label: "Network & NT4", short: "Net", icon: "link" },
+    { id: "files", label: "Files & Models", short: "Files", icon: "folder" },
     { id: "logs", label: "Logs", short: "Logs", icon: "log" },
-    { id: "slots", label: "OS & Slots", short: "Slots", icon: "drive" },
-    { id: "orion", label: "Orion & NT4", short: "Orion", icon: "link" },
+    { id: "slots", label: "Updates & Slots", short: "Slots", icon: "drive" },
+    { id: "terminal", label: "Terminal", short: "Term", icon: "terminal" },
   ];
+
+  let locatingId = $state<string | null>(null);
+  async function locateDevice(e: MouseEvent, d: Device) {
+    e.preventDefault();
+    e.stopPropagation();
+    locatingId = d.id;
+    breadcrumb(`sidebar: locate ${d.id}`);
+    try {
+      await call("board.locate", { id: d.id });
+    } catch {
+      // Quietly ignore if the board does not offer locate.
+    }
+    setTimeout(() => {
+      if (locatingId === d.id) locatingId = null;
+    }, 2500);
+  }
+
+  function singleVersionOf(dev: Device): string {
+    const prod = (dev.identity.versions["product"] ?? "").trim();
+    const os = (dev.identity.versions["os"] ?? dev.default_version ?? dev.identity.versions["firmware"] ?? "").trim();
+    if (!prod && !os) return "";
+    if (!prod) return os;
+    if (!os) return prod;
+    const prodLo = prod.toLowerCase();
+    const osLo = os.toLowerCase();
+    const osBare = osLo.replace(/^v(?=\d)/, "");
+    if (prodLo === osLo || prodLo.includes(osLo) || (osBare && prodLo.includes(osBare))) return prod;
+    if (osLo.includes(prodLo)) return os;
+    return `${prod} ${os}`;
+  }
   let soloSysOpen = $state(false);
   let soloSysBtnEl = $state<HTMLButtonElement | null>(null);
   let soloSysPos = $state<{ top: number; left: number }>({ top: 0, left: 0 });
@@ -138,11 +166,17 @@
   ];
 
   const on = (page: string, arg = "") => route.page === page && (arg === "" || route.arg === arg);
-  const onSoloTab = (sec: SoloSection) =>
-    soloBoard !== null &&
-    route.page === "board" &&
-    route.arg === soloBoard.id &&
-    (route.tab || "overview") === sec.id;
+  const onSoloTab = (sec: SoloSection) => {
+    if (soloBoard === null || route.page !== "board" || route.arg !== soloBoard.id) return false;
+    const raw = route.tab || "overview";
+    const resolved =
+      soloHasVision && raw === "cameras"
+        ? "pipelines"
+        : soloHasVision && (raw === "field" || raw === "depth3d")
+          ? "results"
+          : raw;
+    return resolved === sec.id;
+  };
 
   function shortOf(d: Device): string {
     return collapsedLabels.get(d.id) ?? nameOf(d).slice(0, 7);
@@ -264,23 +298,38 @@
 
   {#if soloBoard}
     {@const soloState = stateOf(soloBoard)}
-    {@const soloVer = soloBoard.default_version ?? soloBoard.identity.versions["os"] ?? ""}
+    {@const soloVer = singleVersionOf(soloBoard)}
     <div class="rows side-scroll" data-tree data-solo-cockpit>
       {#if !sidebarState.collapsed}
-        <a
-          class="solo-card"
-          href={href("board", soloBoard.id, "overview")}
-          onmouseenter={(e) => showDeviceFlyout(e, soloBoard)}
-          onmouseleave={hideFlyout}
-        >
-          <div class="solo-top">
-            <span class="dot {soloState.dot} {soloState.tone === 'ok' ? 'pulse' : ''}"></span>
-            <b class="ell">{nameOf(soloBoard)}</b>
-          </div>
-          <div class="solo-sub faint mono ell">
-            {[soloVer, soloBoard.ip ?? "Local Board"].filter(Boolean).join(" · ")}
-          </div>
-        </a>
+        <div class="solo-card-wrap">
+          <a
+            class="solo-card"
+            href={href("board", soloBoard.id, "overview")}
+            onmouseenter={(e) => showDeviceFlyout(e, soloBoard)}
+            onmouseleave={hideFlyout}
+          >
+            <div class="solo-top">
+              <span class="dot {soloState.dot} {soloState.tone === 'ok' ? 'pulse' : ''}"></span>
+              <b class="ell">{nameOf(soloBoard)}</b>
+            </div>
+            <div class="solo-sub faint mono ell">
+              {[soloVer, soloBoard.ip ?? "Local Board"].filter(Boolean).join(" · ")}
+            </div>
+          </a>
+          {#if soloBoard.presence === "online"}
+            <button
+              type="button"
+              class="side-loc-btn solo-loc-btn"
+              class:locating={locatingId === soloBoard.id}
+              data-sidebar-locate={soloBoard.id}
+              title="Locate board"
+              aria-label="Locate {nameOf(soloBoard)}"
+              onclick={(e) => void locateDevice(e, soloBoard)}
+            >
+              <Icon name="locate" />
+            </button>
+          {/if}
+        </div>
         <div class="sec up">Board</div>
       {/if}
       {#each soloSections as sec (sec.id)}
@@ -393,19 +442,18 @@
           {@const ccol = customColorOf(device.id)}
           {@const icon = deviceIcon(device, nameOf)}
           {@const shortLbl = shortOf(device)}
-          <a
-            class="nav dev-nav"
-            class:rail-item={sidebarState.collapsed}
-            class:on={on("systemcore", device.id)}
-            href={href("systemcore", device.id)}
-            data-dev-nav={device.id}
-            onmouseenter={(e) => showDeviceFlyout(e, device)}
-            onmouseleave={hideFlyout}
-            onfocus={(e) => showDeviceFlyout(e, device)}
-            onblur={hideFlyout}
-            style="--d:1"
-          >
-            {#if sidebarState.collapsed}
+          {#if sidebarState.collapsed}
+            <a
+              class="nav dev-nav rail-item"
+              class:on={on("systemcore", device.id)}
+              href={href("systemcore", device.id)}
+              data-dev-nav={device.id}
+              onmouseenter={(e) => showDeviceFlyout(e, device)}
+              onmouseleave={hideFlyout}
+              onfocus={(e) => showDeviceFlyout(e, device)}
+              onblur={hideFlyout}
+              style="--d:1"
+            >
               <span class="rail-tile" data-dev-badge={shortLbl} style={ccol ? `--dev-ring:${ccol}` : ""}>
                 <span class="rail-ico {iconKindClass(icon)}">
                   <Icon name={icon} sm={false} />
@@ -413,11 +461,34 @@
                 </span>
                 <span class="rail-lbl">{shortLbl}</span>
               </span>
-            {:else}
-              <span class="dot exp-dot {state.dot}" style={ccol ? `box-shadow:0 0 0 2px ${ccol}` : ""}></span>
-              <span class="t">{nameOf(device)}</span>
-            {/if}
-          </a>
+            </a>
+          {:else}
+            <div class="dev-row" class:has-loc={device.presence === "online"}>
+              <a
+                class="nav dev-nav"
+                class:on={on("systemcore", device.id)}
+                href={href("systemcore", device.id)}
+                data-dev-nav={device.id}
+                style="--d:1"
+              >
+                <span class="dot exp-dot {state.dot}" style={ccol ? `box-shadow:0 0 0 2px ${ccol}` : ""}></span>
+                <span class="t">{nameOf(device)}</span>
+              </a>
+              {#if device.presence === "online"}
+                <button
+                  type="button"
+                  class="side-loc-btn"
+                  class:locating={locatingId === device.id}
+                  data-sidebar-locate={device.id}
+                  title="Locate board"
+                  aria-label="Locate {nameOf(device)}"
+                  onclick={(e) => void locateDevice(e, device)}
+                >
+                  <Icon name="locate" />
+                </button>
+              {/if}
+            </div>
+          {/if}
         {/each}
       {/if}
 
@@ -428,19 +499,18 @@
           {@const ccol = customColorOf(device.id)}
           {@const icon = deviceIcon(device, nameOf)}
           {@const shortLbl = shortOf(device)}
-          <a
-            class="nav dev-nav"
-            class:rail-item={sidebarState.collapsed}
-            class:on={on(pageOf(device), device.id)}
-            href={href(pageOf(device), device.id)}
-            data-dev-nav={device.id}
-            onmouseenter={(e) => showDeviceFlyout(e, device)}
-            onmouseleave={hideFlyout}
-            onfocus={(e) => showDeviceFlyout(e, device)}
-            onblur={hideFlyout}
-            style="--d:1"
-          >
-            {#if sidebarState.collapsed}
+          {#if sidebarState.collapsed}
+            <a
+              class="nav dev-nav rail-item"
+              class:on={on(pageOf(device), device.id)}
+              href={href(pageOf(device), device.id)}
+              data-dev-nav={device.id}
+              onmouseenter={(e) => showDeviceFlyout(e, device)}
+              onmouseleave={hideFlyout}
+              onfocus={(e) => showDeviceFlyout(e, device)}
+              onblur={hideFlyout}
+              style="--d:1"
+            >
               <span class="rail-tile" data-dev-badge={shortLbl} style={ccol ? `--dev-ring:${ccol}` : ""}>
                 <span class="rail-ico {iconKindClass(icon)}">
                   <Icon name={icon} sm={false} />
@@ -448,11 +518,34 @@
                 </span>
                 <span class="rail-lbl">{shortLbl}</span>
               </span>
-            {:else}
-              <span class="dot exp-dot {state.dot}" style={ccol ? `box-shadow:0 0 0 2px ${ccol}` : ""}></span>
-              <span class="t">{nameOf(device)}</span>
-            {/if}
-          </a>
+            </a>
+          {:else}
+            <div class="dev-row" class:has-loc={device.presence === "online"}>
+              <a
+                class="nav dev-nav"
+                class:on={on(pageOf(device), device.id)}
+                href={href(pageOf(device), device.id)}
+                data-dev-nav={device.id}
+                style="--d:1"
+              >
+                <span class="dot exp-dot {state.dot}" style={ccol ? `box-shadow:0 0 0 2px ${ccol}` : ""}></span>
+                <span class="t">{nameOf(device)}</span>
+              </a>
+              {#if device.presence === "online"}
+                <button
+                  type="button"
+                  class="side-loc-btn"
+                  class:locating={locatingId === device.id}
+                  data-sidebar-locate={device.id}
+                  title="Locate board"
+                  aria-label="Locate {nameOf(device)}"
+                  onclick={(e) => void locateDevice(e, device)}
+                >
+                  <Icon name="locate" />
+                </button>
+              {/if}
+            </div>
+          {/if}
         {/each}
       {/if}
 
@@ -737,12 +830,15 @@
     letter-spacing: 0.02em;
     white-space: nowrap;
   }
+  .solo-card-wrap {
+    position: relative;
+    margin: 6px 8px 2px;
+  }
   .solo-card {
     display: flex;
     flex-direction: column;
     gap: 3px;
-    margin: 6px 8px 2px;
-    padding: 8px 10px;
+    padding: 8px 28px 8px 10px;
     border-radius: var(--r);
     border: 1px solid var(--glass-border);
     background: var(--inset);
@@ -753,6 +849,61 @@
   .solo-card:hover {
     border-color: var(--accent);
     background: var(--glass-hover);
+  }
+  .dev-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+  .dev-row > :global(a.nav.dev-nav) {
+    flex: 1;
+    min-width: 0;
+  }
+  .dev-row.has-loc > :global(a.nav.dev-nav) {
+    padding-right: 30px;
+  }
+  .side-loc-btn {
+    position: absolute;
+    right: 6px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--fg-faint);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    opacity: 0.7;
+    transition: opacity 110ms ease, color 110ms ease, background 110ms ease, border-color 110ms ease;
+  }
+  .solo-loc-btn {
+    top: 8px;
+    right: 6px;
+    transform: none;
+  }
+  .dev-row:hover .side-loc-btn,
+  .solo-card-wrap:hover .side-loc-btn,
+  .side-loc-btn:hover,
+  .side-loc-btn:focus-visible {
+    opacity: 1;
+    color: var(--fg);
+  }
+  .side-loc-btn:hover {
+    background: var(--glass-hover);
+    border-color: var(--glass-border-strong);
+    color: var(--accent-text);
+  }
+  .side-loc-btn.locating {
+    opacity: 1;
+    background: var(--accent-tint);
+    border-color: var(--accent);
+    color: var(--accent-text);
   }
   .solo-top {
     display: flex;

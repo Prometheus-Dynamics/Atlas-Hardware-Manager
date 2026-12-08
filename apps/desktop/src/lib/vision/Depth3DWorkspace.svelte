@@ -34,16 +34,17 @@
     colormapCssGradient,
     computeSoftDepthCap,
     computeStereoEyeCrop,
-    decodeDepthGridB64,
+    decodeDepthGridB64Into,
     detectPayloadFrame,
     fluQuatToDepthThree,
     fluToDepthThree,
+    getColormapFloatLut,
     heightColorRgb,
     inverseDepthByteToMeters,
     opticalQuatToThree,
     opticalToThree,
-    sampleColormapRgb,
     serializePointCloudPly,
+    unprojectDepthGridInto,
     type ColorMode,
     type DepthColormap,
     type DepthCoordFrame,
@@ -55,11 +56,15 @@
     boardName,
     cameras = [],
     onNavigate,
+    active = true,
+    embedded = false,
   }: {
     boardId?: string;
     boardName: string;
     cameras?: BoardCamera[];
     onNavigate?: (ws: ResultTab) => void;
+    active?: boolean;
+    embedded?: boolean;
   } = $props();
 
   type DepthViewMode = "overlay" | "split" | "cloud";
@@ -77,7 +82,8 @@
     { id: "mapping-3d-live", label: "3D Mapping", hint: "Feature SLAM landmarks & keyframes" },
   ];
 
-  const MAX_CLOUD_PTS = 120_000;
+  const MAX_CLOUD_PTS = 150_000;
+  const MAX_FRAME_PTS = 32_768;
   const MAX_MAP_PTS = 65_536;
   const MAX_KF_PTS = 2048;
 
@@ -158,6 +164,10 @@
   };
   let latestGrid: DepthGridState | null = null;
   let offscreenGridCanvas: HTMLCanvasElement | null = null;
+  let cachedOverlayImgData: ImageData | null = null;
+  let cachedOverlayImgW = 0;
+  let cachedOverlayImgH = 0;
+  let scratchGridBytes = new Uint8Array(32_768);
 
   // 2D live camera / stereo preview state
   let depthPreviewSrc = $state<string | null>(null);
@@ -237,7 +247,7 @@
   // Live 2D camera stream for Depth Overlay, Split View, or 3D PiP (prefers zero-base64 native MJPEG!)
   let usingMjpegOverlay = $state(false);
   $effect(() => {
-    const needFeed = viewMode !== "cloud" || showCameraPip;
+    const needFeed = active && (viewMode !== "cloud" || showCameraPip);
     const cam = activeCamera;
     const bid = boardId;
     if (!needFeed || !cam || !bid) {
@@ -276,8 +286,9 @@
 
   // Continuous smooth 60 FPS canvas repaint while streaming native `multipart/x-mixed-replace` MJPEG
   // (browser `<img>.onload` only fires on the first multipart frame, so rAF composites every new frame).
+  // Automatically paused when `!active` (hidden keep-alive tab) so CPU/GPU usage drops to 0%.
   $effect(() => {
-    if (!usingMjpegOverlay || viewMode === "cloud" || paused) return;
+    if (!active || !usingMjpegOverlay || viewMode === "cloud" || paused) return;
     let rafId = 0;
     const step = () => {
       renderDepthOverlayCanvas();
@@ -341,7 +352,12 @@
     }
     const octx = offscreenGridCanvas.getContext("2d");
     if (!octx) return;
-    const imgData = octx.createImageData(w, h);
+    if (!cachedOverlayImgData || cachedOverlayImgW !== w || cachedOverlayImgH !== h) {
+      cachedOverlayImgData = octx.createImageData(w, h);
+      cachedOverlayImgW = w;
+      cachedOverlayImgH = h;
+    }
+    const imgData = cachedOverlayImgData;
     const px = imgData.data;
 
     for (let i = 0; i < w * h; i++) {
@@ -470,81 +486,151 @@
     return { bytes, w: gw, h: gh, minM, maxM };
   }
 
-  // Pre-allocated ring buffer of decoded depth frames (re-filtered & re-colored on the fly)
-  type StoredDepthFrame = {
-    coords: Float32Array;
-    srcRgb: Float32Array;
-    dists: Float32Array;
+  // Pre-allocated 150,000-point circular ring buffer (zero per-frame heap allocations!)
+  type RingSlice = {
+    start: number;
     count: number;
     minM: number;
     maxM: number;
   };
-  let depthRing: StoredDepthFrame[] = [];
+  const ringPos = new Float32Array(MAX_CLOUD_PTS * 3);
+  const ringRgb = new Float32Array(MAX_CLOUD_PTS * 3);
+  const ringDist = new Float32Array(MAX_CLOUD_PTS);
+  let ringSlices: RingSlice[] = [];
+  let ringWriteCursor = 0;
+  let ringTotalPts = 0;
+
+  // Reusable single-frame unprojection scratch buffers (200×150 = 30,000+ pts, zero allocs)
+  const scratchFramePos = new Float32Array(MAX_FRAME_PTS * 3);
+  const scratchFrameCol = new Float32Array(MAX_FRAME_PTS * 3);
+  const scratchFrameDist = new Float32Array(MAX_FRAME_PTS);
+  const softCapSample = new Float32Array(300);
+
   let rxTimestamps: number[] = [];
 
-  // Pre-allocated staging buffers for GPU upload & PLY export
+  // Pre-allocated GPU backing buffers (shared directly with Three.js BufferAttributes + PLY export)
   const stageCloudPos = new Float32Array(MAX_CLOUD_PTS * 3);
   const stageCloudCol = new Float32Array(MAX_CLOUD_PTS * 3);
   const stageMapPos = new Float32Array(MAX_MAP_PTS * 3);
   const stageMapCol = new Float32Array(MAX_MAP_PTS * 3);
   const stageKfPos = new Float32Array(MAX_KF_PTS * 3);
+  const rawMapCoords = new Float32Array(MAX_MAP_PTS * 3);
+  let rawMapCount = 0;
 
   let lastSensorPose: { pos: [number, number, number]; quat: [number, number, number, number] } | null = null;
-  let lastMapRaw: { coords: Float32Array; count: number } | null = null;
 
   // Three.js runtime hooks wired inside onMount
-  let uploadCloudFn: ((pos: Float32Array, col: Float32Array, count: number) => void) | null = null;
-  let uploadMapFn: ((pos: Float32Array, col: Float32Array, count: number) => void) | null = null;
-  let uploadTrajFn: ((pos: Float32Array, count: number) => void) | null = null;
+  let uploadCloudFn: ((count: number) => void) | null = null;
+  let uploadMapFn: ((count: number) => void) | null = null;
+  let uploadTrajFn: ((count: number) => void) | null = null;
   let updateSensorPoseFn: ((pos: [number, number, number], quat: [number, number, number, number]) => void) | null = null;
   let resetViewFn: (() => void) | null = null;
   let resizeThreeFn: (() => void) | null = null;
   let markDirtyFn: (() => void) | null = null;
+  let syncActiveFn: (() => void) | null = null;
 
-  function rebuildAccumulatedCloud() {
-    if (depthRing.length === 0) {
-      depthPointCount = 0;
-      bufferFrameCount = 0;
-      uploadCloudFn?.(stageCloudPos, stageCloudCol, 0);
+  function computeRingSliceSoftCap(slice: RingSlice, maxClipM: number): number {
+    if (slice.count <= 8) return maxClipM;
+    if (slice.start + slice.count <= MAX_CLOUD_PTS) {
+      return computeSoftDepthCap(ringDist.subarray(slice.start, slice.start + slice.count), slice.count, maxClipM);
+    }
+    const step = Math.max(1, Math.floor(slice.count / 256));
+    let n = 0;
+    for (let i = 0; i < slice.count && n < softCapSample.length; i += step) {
+      const idx = (slice.start + i) % MAX_CLOUD_PTS;
+      const v = ringDist[idx]!;
+      if (v > 0.05 && v <= maxClipM) softCapSample[n++] = v;
+    }
+    if (n === 0) return maxClipM;
+    const sub = softCapSample.subarray(0, n);
+    sub.sort();
+    const p95 = sub[Math.min(n - 1, Math.floor(n * 0.95))]!;
+    return Math.min(maxClipM, Math.max(0.8, p95 * 1.15));
+  }
+
+  function pushFrameToRing(count: number, minM: number, maxM: number) {
+    const take = Math.min(count, MAX_CLOUD_PTS);
+    if (take <= 0) return;
+
+    if (historyFrames === 1) {
+      ringPos.set(scratchFramePos.subarray(0, take * 3), 0);
+      ringRgb.set(scratchFrameCol.subarray(0, take * 3), 0);
+      ringDist.set(scratchFrameDist.subarray(0, take), 0);
+      ringSlices = [{ start: 0, count: take, minM, maxM }];
+      ringWriteCursor = take % MAX_CLOUD_PTS;
+      ringTotalPts = take;
       return;
     }
 
-    while (depthRing.length > historyFrames) {
-      depthRing.shift();
+    while (
+      ringSlices.length > 0 &&
+      (ringSlices.length >= historyFrames || ringTotalPts + take > MAX_CLOUD_PTS)
+    ) {
+      const dropped = ringSlices.shift()!;
+      ringTotalPts -= dropped.count;
     }
-    bufferFrameCount = depthRing.length;
+
+    const firstPart = Math.min(take, MAX_CLOUD_PTS - ringWriteCursor);
+    ringPos.set(scratchFramePos.subarray(0, firstPart * 3), ringWriteCursor * 3);
+    ringRgb.set(scratchFrameCol.subarray(0, firstPart * 3), ringWriteCursor * 3);
+    ringDist.set(scratchFrameDist.subarray(0, firstPart), ringWriteCursor);
+    const rem = take - firstPart;
+    if (rem > 0) {
+      ringPos.set(scratchFramePos.subarray(firstPart * 3, take * 3), 0);
+      ringRgb.set(scratchFrameCol.subarray(firstPart * 3, take * 3), 0);
+      ringDist.set(scratchFrameDist.subarray(firstPart, take), 0);
+    }
+
+    ringSlices.push({ start: ringWriteCursor, count: take, minM, maxM });
+    ringWriteCursor = (ringWriteCursor + take) % MAX_CLOUD_PTS;
+    ringTotalPts += take;
+  }
+
+  function rebuildAccumulatedCloud() {
+    if (ringSlices.length === 0) {
+      depthPointCount = 0;
+      bufferFrameCount = 0;
+      uploadCloudFn?.(0);
+      return;
+    }
+
+    while (ringSlices.length > historyFrames) {
+      const dropped = ringSlices.shift()!;
+      ringTotalPts -= dropped.count;
+    }
+    bufferFrameCount = ringSlices.length;
 
     const minC = Math.max(0.05, nearClipM);
     const rawMaxC = Math.max(minC + 0.1, farClipM);
-    const latest = depthRing[depthRing.length - 1]!;
+    const latest = ringSlices[ringSlices.length - 1]!;
     // Soft 95th-percentile clamp so sparse stereo outlier dots never blow up 3D framing
-    const maxC = computeSoftDepthCap(latest.dists, latest.count, rawMaxC);
-    const span = Math.max(0.1, maxC - minC);
+    const maxC = computeRingSliceSoftCap(latest, rawMaxC);
+    const invSpan = 1 / Math.max(0.1, maxC - minC);
     const mode = colorMode;
+    const lut = getColormapFloatLut(overlayColormap);
 
-    let totalRaw = 0;
-    for (let f = 0; f < depthRing.length; f++) totalRaw += depthRing[f]!.count;
-    const stride = totalRaw > MAX_CLOUD_PTS ? Math.ceil(totalRaw / MAX_CLOUD_PTS) : 1;
+    const stride = ringTotalPts > MAX_CLOUD_PTS ? Math.ceil(ringTotalPts / MAX_CLOUD_PTS) : 1;
 
     let out = 0;
     let obsMin = Infinity;
     let obsMax = 0;
 
-    for (let f = 0; f < depthRing.length; f++) {
-      const fr = depthRing[f]!;
+    for (let f = 0; f < ringSlices.length; f++) {
+      const fr = ringSlices[f]!;
       const ageFade =
-        depthRing.length <= 1 ? 1.0 : 0.65 + 0.35 * ((f + 1) / depthRing.length);
+        ringSlices.length <= 1 ? 1.0 : 0.65 + 0.35 * ((f + 1) / ringSlices.length);
       for (let i = 0; i < fr.count && out < MAX_CLOUD_PTS; i += stride) {
-        const dist = fr.dists[i]!;
+        const ringIdx = (fr.start + i) % MAX_CLOUD_PTS;
+        const dist = ringDist[ringIdx]!;
         if (dist < minC || dist > maxC) continue;
         if (dist < obsMin) obsMin = dist;
         if (dist > obsMax) obsMax = dist;
 
-        const sb = i * 3;
+        const sb = ringIdx * 3;
         const db = out * 3;
-        const tx = fr.coords[sb]!;
-        const ty = fr.coords[sb + 1]!;
-        const tz = fr.coords[sb + 2]!;
+        const tx = ringPos[sb]!;
+        const ty = ringPos[sb + 1]!;
+        const tz = ringPos[sb + 2]!;
         stageCloudPos[db] = tx;
         stageCloudPos[db + 1] = ty;
         stageCloudPos[db + 2] = tz;
@@ -553,14 +639,17 @@
         let cg = 0.8;
         let cb = 1.0;
         if (mode === "rgb") {
-          cr = fr.srcRgb[sb]!;
-          cg = fr.srcRgb[sb + 1]!;
-          cb = fr.srcRgb[sb + 2]!;
+          cr = ringRgb[sb]!;
+          cg = ringRgb[sb + 1]!;
+          cb = ringRgb[sb + 2]!;
         } else if (mode === "height") {
           [cr, cg, cb] = heightColorRgb(ty, -0.8, 1.4);
         } else {
-          const norm = Math.max(0, Math.min(1, (dist - minC) / span));
-          [cr, cg, cb] = sampleColormapRgb(overlayColormap, 1 - norm);
+          const norm = 1 - Math.max(0, Math.min(1, (dist - minC) * invSpan));
+          const li = Math.round(norm * 255) * 3;
+          cr = lut[li]!;
+          cg = lut[li + 1]!;
+          cb = lut[li + 2]!;
         }
         stageCloudCol[db] = cr * ageFade;
         stageCloudCol[db + 1] = cg * ageFade;
@@ -573,26 +662,26 @@
     if (out > 0 && Number.isFinite(obsMin) && obsMax > 0) {
       observedRangeM = [Math.round(obsMin * 100) / 100, Math.round(obsMax * 100) / 100];
     }
-    uploadCloudFn?.(stageCloudPos, stageCloudCol, out);
+    uploadCloudFn?.(out);
     markDirtyFn?.();
   }
 
   function rebuildMapColors() {
-    if (!lastMapRaw || lastMapRaw.count === 0) {
+    if (rawMapCount === 0) {
       mapLandmarkCount = 0;
-      uploadMapFn?.(stageMapPos, stageMapCol, 0);
+      uploadMapFn?.(0);
       return;
     }
-    const { coords, count } = lastMapRaw;
     const minC = Math.max(0.05, nearClipM);
     const maxC = Math.max(minC + 0.1, farClipM);
-    const span = maxC - minC;
+    const invSpan = 1 / (maxC - minC);
+    const lut = getColormapFloatLut(overlayColormap);
     let out = 0;
-    for (let i = 0; i < count && out < MAX_MAP_PTS; i++) {
+    for (let i = 0; i < rawMapCount && out < MAX_MAP_PTS; i++) {
       const sb = i * 3;
-      const tx = coords[sb]!;
-      const ty = coords[sb + 1]!;
-      const tz = coords[sb + 2]!;
+      const tx = rawMapCoords[sb]!;
+      const ty = rawMapCoords[sb + 1]!;
+      const tz = rawMapCoords[sb + 2]!;
       const dist = Math.hypot(tx, ty, tz);
       const db = out * 3;
       stageMapPos[db] = tx;
@@ -604,16 +693,16 @@
         stageMapCol[db + 1] = g;
         stageMapCol[db + 2] = b;
       } else {
-        const norm = Math.max(0, Math.min(1, (dist - minC) / span));
-        const [r, g, b] = sampleColormapRgb(overlayColormap, 0.15 + (1 - norm) * 0.78);
-        stageMapCol[db] = r;
-        stageMapCol[db + 1] = g;
-        stageMapCol[db + 2] = b;
+        const norm = Math.max(0, Math.min(1, (dist - minC) * invSpan));
+        const li = Math.round((0.15 + (1 - norm) * 0.78) * 255) * 3;
+        stageMapCol[db] = lut[li]!;
+        stageMapCol[db + 1] = lut[li + 1]!;
+        stageMapCol[db + 2] = lut[li + 2]!;
       }
       out++;
     }
     mapLandmarkCount = out;
-    uploadMapFn?.(stageMapPos, stageMapCol, out);
+    uploadMapFn?.(out);
     markDirtyFn?.();
   }
 
@@ -636,20 +725,25 @@
     const minM = typeof d.min_m === "number" && Number.isFinite(d.min_m) ? d.min_m : 0.2;
     const maxM = typeof d.max_m === "number" && Number.isFinite(d.max_m) && d.max_m > minM ? d.max_m : 6.0;
 
-    // 1. Direct inverse-depth u8 grid (`grid_b64`, `grid_w`, `grid_h`) for smooth Depth Overlay
-    if (
-      typeof d.grid_b64 === "string" &&
-      d.grid_b64.length > 0 &&
-      typeof d.grid_w === "number" &&
-      typeof d.grid_h === "number" &&
-      d.grid_w > 0 &&
-      d.grid_h > 0
-    ) {
-      const decoded = decodeDepthGridB64(d.grid_b64, d.grid_w * d.grid_h);
-      if (decoded && decoded.length >= d.grid_w * d.grid_h) {
-        latestGrid = { bytes: decoded, w: d.grid_w, h: d.grid_h, minM, maxM };
+    // 1. Decode inverse-depth u8 grid (`grid_b64`, `grid_w`, `grid_h`, e.g. 200×150 = 30,000 px) once into
+    //    reusable scratch buffer (zero per-frame allocations) for BOTH 2D Depth Overlay and dense 3D Cloud.
+    const gridW = typeof d.grid_w === "number" && d.grid_w > 0 ? Math.floor(d.grid_w) : 0;
+    const gridH = typeof d.grid_h === "number" && d.grid_h > 0 ? Math.floor(d.grid_h) : 0;
+    const gridNeed = gridW * gridH;
+    let decodedGridLen = 0;
+    if (typeof d.grid_b64 === "string" && d.grid_b64.length > 0 && gridNeed > 0) {
+      if (scratchGridBytes.length < gridNeed) {
+        scratchGridBytes = new Uint8Array(gridNeed);
+      }
+      decodedGridLen = decodeDepthGridB64Into(d.grid_b64, scratchGridBytes, gridNeed);
+      if (decodedGridLen >= gridNeed) {
+        latestGrid = { bytes: scratchGridBytes, w: gridW, h: gridH, minM, maxM };
         hasGridStream = true;
-        renderDepthOverlayCanvas();
+        if (active && viewMode !== "cloud") {
+          renderDepthOverlayCanvas();
+        } else if (active && pipCanvasEl && !depthPreviewSrc && !liveCamSrc) {
+          renderDepthOverlayCanvas();
+        }
       }
     }
 
@@ -666,69 +760,114 @@
       depthPreviewSrc = null;
     }
 
-    // 2. 3D points array (`points: [[x,y,z,r,g,b], ...]`)
-    const pts = Array.isArray(d.points) ? (d.points as unknown[]) : [];
     const frameKind: DepthCoordFrame =
       frameOverride === "auto" ? detectPayloadFrame(d, detectedFrame) : frameOverride;
     detectedFrame = frameKind;
 
-    const maxTake = Math.min(pts.length, 32_768);
-    const coords = new Float32Array(maxTake * 3);
-    const srcRgb = new Float32Array(maxTake * 3);
-    const dists = new Float32Array(maxTake);
+    // 2. Prefer dense `grid_b64` unprojection whenever `grid_b64`, `grid_w > 0`, `grid_h > 0`, `fx > 0`, `fy > 0`
+    //    are present (up to 30,000 points/frame with zero heap allocations!).
+    const fx = typeof d.fx === "number" && Number.isFinite(d.fx) && d.fx > 0 ? d.fx : 0;
+    const fy = typeof d.fy === "number" && Number.isFinite(d.fy) && d.fy > 0 ? d.fy : 0;
+    const widthPx = typeof d.width === "number" && Number.isFinite(d.width) && d.width > 0 ? d.width : gridW;
+    const heightPx = typeof d.height === "number" && Number.isFinite(d.height) && d.height > 0 ? d.height : gridH;
+    const cx = typeof d.cx === "number" && Number.isFinite(d.cx) ? d.cx : widthPx * 0.5;
+    const cy = typeof d.cy === "number" && Number.isFinite(d.cy) ? d.cy : heightPx * 0.5;
+    const worldFromCam =
+      Array.isArray(d.world_from_cam) && d.world_from_cam.length >= 12
+        ? (d.world_from_cam as number[])
+        : null;
+
     let count = 0;
-    const span = Math.max(0.1, maxM - minM);
+    if (decodedGridLen >= gridNeed && gridNeed > 0 && fx > 0 && fy > 0) {
+      count = unprojectDepthGridInto(
+        {
+          gridBytes: scratchGridBytes,
+          gridW,
+          gridH,
+          width: widthPx,
+          height: heightPx,
+          fx,
+          fy,
+          cx,
+          cy,
+          minM,
+          maxM,
+          worldFromCam,
+          coordFrame: frameKind,
+          minClipM: minM,
+          maxClipM: maxM,
+          colormap: overlayColormap,
+          maxPoints: MAX_FRAME_PTS,
+        },
+        scratchFramePos,
+        scratchFrameCol,
+        scratchFrameDist,
+      );
+    } else {
+      // Fallback: sparse `points: [[x,y,z,r,g,b], ...]` when `fx/fy` or `grid_b64` are absent.
+      const pts = Array.isArray(d.points) ? (d.points as unknown[]) : [];
+      const maxTake = Math.min(pts.length, MAX_FRAME_PTS);
+      const invSpan = 1 / Math.max(0.1, maxM - minM);
+      const lut = getColormapFloatLut(overlayColormap);
 
-    for (let i = 0; i < pts.length && count < maxTake; i++) {
-      const p = pts[i];
-      if (!Array.isArray(p) || p.length < 3) continue;
-      const x = Number(p[0]);
-      const y = Number(p[1]);
-      const z = Number(p[2]);
-      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+      for (let i = 0; i < pts.length && count < maxTake; i++) {
+        const p = pts[i];
+        if (!Array.isArray(p) || p.length < 3) continue;
+        const x = Number(p[0]);
+        const y = Number(p[1]);
+        const z = Number(p[2]);
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
 
-      const [tx, ty, tz] = frameKind === "flu" ? fluToDepthThree(x, y, z) : opticalToThree(x, y, z);
-      const dist = Math.hypot(tx, ty, tz);
-      if (dist < 0.02 || dist > 60) continue;
+        const tx = frameKind === "flu" ? -y : x;
+        const ty = frameKind === "flu" ? z : -y;
+        const tz = frameKind === "flu" ? -x : -z;
+        const dist = Math.hypot(tx, ty, tz);
+        if (dist < 0.02 || dist > 60) continue;
 
-      const b = count * 3;
-      coords[b] = tx;
-      coords[b + 1] = ty;
-      coords[b + 2] = tz;
-      dists[count] = dist;
+        const b = count * 3;
+        scratchFramePos[b] = tx;
+        scratchFramePos[b + 1] = ty;
+        scratchFramePos[b + 2] = tz;
+        scratchFrameDist[count] = dist;
 
-      let cr = 0.2;
-      let cg = 0.8;
-      let cb = 1.0;
-      if (p.length >= 6 && Number.isFinite(Number(p[3]))) {
-        const rRaw = Number(p[3]);
-        const gRaw = Number(p[4]);
-        const bRaw = Number(p[5]);
-        if (rRaw !== 0 || gRaw !== 0 || bRaw !== 0) {
-          const sc = rRaw > 1 || gRaw > 1 || bRaw > 1 ? 1 / 255 : 1;
-          cr = Math.max(0, Math.min(1, rRaw * sc));
-          cg = Math.max(0, Math.min(1, gRaw * sc));
-          cb = Math.max(0, Math.min(1, bRaw * sc));
+        let cr = 0.2;
+        let cg = 0.8;
+        let cb = 1.0;
+        if (p.length >= 6 && Number.isFinite(Number(p[3]))) {
+          const rRaw = Number(p[3]);
+          const gRaw = Number(p[4]);
+          const bRaw = Number(p[5]);
+          if (rRaw !== 0 || gRaw !== 0 || bRaw !== 0) {
+            const sc = rRaw > 1 || gRaw > 1 || bRaw > 1 ? 1 / 255 : 1;
+            cr = Math.max(0, Math.min(1, rRaw * sc));
+            cg = Math.max(0, Math.min(1, gRaw * sc));
+            cb = Math.max(0, Math.min(1, bRaw * sc));
+          } else {
+            const li = Math.round((1 - Math.max(0, Math.min(1, (dist - minM) * invSpan))) * 255) * 3;
+            cr = lut[li]!;
+            cg = lut[li + 1]!;
+            cb = lut[li + 2]!;
+          }
         } else {
-          [cr, cg, cb] = sampleColormapRgb(overlayColormap, 1 - Math.max(0, Math.min(1, (dist - minM) / span)));
+          const li = Math.round((1 - Math.max(0, Math.min(1, (dist - minM) * invSpan))) * 255) * 3;
+          cr = lut[li]!;
+          cg = lut[li + 1]!;
+          cb = lut[li + 2]!;
         }
-      } else {
-        [cr, cg, cb] = sampleColormapRgb(overlayColormap, 1 - Math.max(0, Math.min(1, (dist - minM) / span)));
+        scratchFrameCol[b] = cr;
+        scratchFrameCol[b + 1] = cg;
+        scratchFrameCol[b + 2] = cb;
+        count++;
       }
-      srcRgb[b] = cr;
-      srcRgb[b + 1] = cg;
-      srcRgb[b + 2] = cb;
-      count++;
     }
 
     lastFramePoints = count;
     if (count > 0) {
       if (!hasGridStream) {
-        latestGrid = synthesizeGridFromPoints(coords, dists, count, minM, maxM);
-        renderDepthOverlayCanvas();
+        latestGrid = synthesizeGridFromPoints(scratchFramePos, scratchFrameDist, count, minM, maxM);
+        if (active) renderDepthOverlayCanvas();
       }
-      depthRing.push({ coords, srcRgb, dists, count, minM, maxM });
-      while (depthRing.length > historyFrames) depthRing.shift();
+      pushFrameToRing(count, minM, maxM);
       rebuildAccumulatedCloud();
     }
   }
@@ -745,7 +884,6 @@
 
     const pts = Array.isArray(m.points) ? (m.points as unknown[]) : [];
     const take = Math.min(pts.length, MAX_MAP_PTS);
-    const coords = new Float32Array(take * 3);
     let count = 0;
     for (let i = 0; i < pts.length && count < take; i++) {
       const p = pts[i];
@@ -754,14 +892,13 @@
       const y = Number(p[1]);
       const z = Number(p[2]);
       if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
-      const [tx, ty, tz] = frameKind === "flu" ? fluToDepthThree(x, y, z) : opticalToThree(x, y, z);
       const b = count * 3;
-      coords[b] = tx;
-      coords[b + 1] = ty;
-      coords[b + 2] = tz;
+      rawMapCoords[b] = frameKind === "flu" ? -y : x;
+      rawMapCoords[b + 1] = frameKind === "flu" ? z : -y;
+      rawMapCoords[b + 2] = frameKind === "flu" ? -x : -z;
       count++;
     }
-    lastMapRaw = { coords, count };
+    rawMapCount = count;
     rebuildMapColors();
 
     const kfs = Array.isArray(m.keyframes) ? (m.keyframes as Record<string, unknown>[]) : [];
@@ -779,7 +916,7 @@
       kfOut++;
     }
     keyframeCount = kfOut;
-    uploadTrajFn?.(stageKfPos, kfOut);
+    uploadTrajFn?.(kfOut);
 
     const mp = m.pose as Record<string, unknown> | undefined;
     if (mp && typeof mp === "object" && mp.valid !== false) {
@@ -801,8 +938,10 @@
   }
 
   function clearCloud() {
-    depthRing = [];
-    lastMapRaw = null;
+    ringSlices = [];
+    ringWriteCursor = 0;
+    ringTotalPts = 0;
+    rawMapCount = 0;
     latestGrid = null;
     hasGridStream = false;
     rxTimestamps = [];
@@ -815,9 +954,9 @@
     lastSensorPose = null;
     cursorReadout = null;
     renderDepthOverlayCanvas();
-    uploadCloudFn?.(stageCloudPos, stageCloudCol, 0);
-    uploadMapFn?.(stageMapPos, stageMapCol, 0);
-    uploadTrajFn?.(stageKfPos, 0);
+    uploadCloudFn?.(0);
+    uploadMapFn?.(0);
+    uploadTrajFn?.(0);
     updateSensorPoseFn?.([0, 0, 0], [0, 0, 0, 1]);
     markDirtyFn?.();
   }
@@ -887,17 +1026,33 @@
     rebuildMapColors();
   });
 
-  // Resize Three.js cleanly whenever switching view modes (overlay <-> split <-> cloud)
+  // Resize Three.js cleanly whenever switching view modes (overlay <-> split <-> cloud) or waking from keep-alive pause
   $effect(() => {
+    const isAct = active;
     void viewMode;
+    syncActiveFn?.();
+    if (!isAct) return;
     requestAnimationFrame(() => {
       resizeThreeFn?.();
       renderDepthOverlayCanvas();
+      markDirtyFn?.();
     });
+  });
+
+  // Trigger demand-driven 3D repaint whenever quality, point size, or layer visibility changes
+  $effect(() => {
+    void prefs.quality3d;
+    void pointSizePx;
+    void showDepthCloud;
+    void showMapLandmarks;
+    void showCamFrustum;
+    void showTrajectory;
+    markDirtyFn?.();
   });
 
   // Redraw 2D overlay canvas whenever colormap, blend, clip range, stereo eye crop, or camera match changes
   $effect(() => {
+    if (!active) return;
     void overlayColormap;
     void overlayOpacityPct;
     void nearClipM;
@@ -1000,7 +1155,7 @@
         if (gone || !hostEl) return;
 
         const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
         hostEl.appendChild(renderer.domElement);
 
         const scene = new THREE.Scene();
@@ -1078,12 +1233,12 @@
         sensorGroup.add(frustumLines, sensorAxes);
         scene.add(sensorGroup);
 
-        // Pre-allocated Depth Point Cloud GPU buffer
+        // Pre-allocated 150,000-point Depth Cloud GPU buffer (directly backed by stageCloudPos/Col, zero per-frame allocs!)
         const cloudGeo = new THREE.BufferGeometry();
-        const cloudPosBuf = new Float32Array(MAX_CLOUD_PTS * 3);
-        const cloudColBuf = new Float32Array(MAX_CLOUD_PTS * 3);
-        cloudGeo.setAttribute("position", new THREE.BufferAttribute(cloudPosBuf, 3));
-        cloudGeo.setAttribute("color", new THREE.BufferAttribute(cloudColBuf, 3));
+        const cloudPosAttr = new THREE.BufferAttribute(stageCloudPos, 3);
+        const cloudColAttr = new THREE.BufferAttribute(stageCloudCol, 3);
+        cloudGeo.setAttribute("position", cloudPosAttr);
+        cloudGeo.setAttribute("color", cloudColAttr);
         cloudGeo.setDrawRange(0, 0);
         const cloudMat = new THREE.PointsMaterial({
           size: 0.016,
@@ -1096,12 +1251,12 @@
         cloudObj.frustumCulled = false;
         scene.add(cloudObj);
 
-        // Pre-allocated SLAM Map Landmarks GPU buffer
+        // Pre-allocated SLAM Map Landmarks GPU buffer (directly backed by stageMapPos/Col)
         const mapGeo = new THREE.BufferGeometry();
-        const mapPosBuf = new Float32Array(MAX_MAP_PTS * 3);
-        const mapColBuf = new Float32Array(MAX_MAP_PTS * 3);
-        mapGeo.setAttribute("position", new THREE.BufferAttribute(mapPosBuf, 3));
-        mapGeo.setAttribute("color", new THREE.BufferAttribute(mapColBuf, 3));
+        const mapPosAttr = new THREE.BufferAttribute(stageMapPos, 3);
+        const mapColAttr = new THREE.BufferAttribute(stageMapCol, 3);
+        mapGeo.setAttribute("position", mapPosAttr);
+        mapGeo.setAttribute("color", mapColAttr);
         mapGeo.setDrawRange(0, 0);
         const mapMat = new THREE.PointsMaterial({
           size: 0.028,
@@ -1114,10 +1269,10 @@
         mapObj.frustumCulled = false;
         scene.add(mapObj);
 
-        // Pre-allocated SLAM Keyframe Trajectory GPU buffer
+        // Pre-allocated SLAM Keyframe Trajectory GPU buffer (directly backed by stageKfPos)
         const trajGeo = new THREE.BufferGeometry();
-        const trajPosBuf = new Float32Array(MAX_KF_PTS * 3);
-        trajGeo.setAttribute("position", new THREE.BufferAttribute(trajPosBuf, 3));
+        const trajPosAttr = new THREE.BufferAttribute(stageKfPos, 3);
+        trajGeo.setAttribute("position", trajPosAttr);
         trajGeo.setDrawRange(0, 0);
         const trajLine = new THREE.Line(
           trajGeo,
@@ -1136,69 +1291,93 @@
         let gpuTrajCount = 0;
         let dirty = true;
         let isOrbiting = false;
+        let dampingActive = false;
+        let inView = true;
+        let raf = 0;
+        let lastPtSize = -1;
+        let lastQuality = prefs.quality3d;
+        const prevCamPos = new THREE.Vector3();
+        const prevTarget = new THREE.Vector3();
+
+        const wantRun = () => !gone && active && inView && !document.hidden && viewMode !== "overlay";
+        const schedule = () => {
+          if (!raf && wantRun()) {
+            raf = requestAnimationFrame(loop);
+          }
+        };
+        const invalidate = () => {
+          dirty = true;
+          schedule();
+        };
+        markDirtyFn = invalidate;
+
+        const syncRun = () => {
+          if (wantRun()) {
+            invalidate();
+          } else if (raf) {
+            cancelAnimationFrame(raf);
+            raf = 0;
+          }
+        };
+        syncActiveFn = syncRun;
 
         controls.addEventListener("start", () => {
           isOrbiting = true;
-          dirty = true;
+          dampingActive = true;
+          invalidate();
         });
         controls.addEventListener("change", () => {
-          dirty = true;
+          dampingActive = true;
+          invalidate();
         });
         controls.addEventListener("end", () => {
           isOrbiting = false;
-          dirty = true;
+          dampingActive = true;
+          invalidate();
         });
 
-        uploadCloudFn = (pos, col, count) => {
+        uploadCloudFn = (count) => {
           const n = Math.max(0, Math.min(MAX_CLOUD_PTS, count));
           if (n > 0) {
-            cloudPosBuf.set(pos.subarray(0, n * 3), 0);
-            cloudColBuf.set(col.subarray(0, n * 3), 0);
-            cloudGeo.attributes.position!.needsUpdate = true;
-            cloudGeo.attributes.color!.needsUpdate = true;
+            cloudPosAttr.needsUpdate = true;
+            cloudColAttr.needsUpdate = true;
           }
           cloudGeo.setDrawRange(0, n);
           gpuCloudCount = n;
-          dirty = true;
+          invalidate();
         };
 
-        uploadMapFn = (pos, col, count) => {
+        uploadMapFn = (count) => {
           const n = Math.max(0, Math.min(MAX_MAP_PTS, count));
           if (n > 0) {
-            mapPosBuf.set(pos.subarray(0, n * 3), 0);
-            mapColBuf.set(col.subarray(0, n * 3), 0);
-            mapGeo.attributes.position!.needsUpdate = true;
-            mapGeo.attributes.color!.needsUpdate = true;
+            mapPosAttr.needsUpdate = true;
+            mapColAttr.needsUpdate = true;
           }
           mapGeo.setDrawRange(0, n);
           gpuMapCount = n;
-          dirty = true;
+          invalidate();
         };
 
-        uploadTrajFn = (pos, count) => {
+        uploadTrajFn = (count) => {
           const n = Math.max(0, Math.min(MAX_KF_PTS, count));
           if (n > 0) {
-            trajPosBuf.set(pos.subarray(0, n * 3), 0);
-            trajGeo.attributes.position!.needsUpdate = true;
+            trajPosAttr.needsUpdate = true;
           }
           trajGeo.setDrawRange(0, n);
           gpuTrajCount = n;
-          dirty = true;
+          invalidate();
         };
 
         updateSensorPoseFn = (pos, quat) => {
           sensorGroup.position.set(pos[0], pos[1], pos[2]);
           sensorGroup.quaternion.set(quat[0], quat[1], quat[2], quat[3]);
-          dirty = true;
+          invalidate();
         };
 
         resetViewFn = () => {
           applyDefaultCamera();
-          dirty = true;
-        };
-
-        markDirtyFn = () => {
-          dirty = true;
+          dampingActive = false;
+          invalidate();
         };
 
         if (lastSensorPose) updateSensorPoseFn(lastSensorPose.pos, lastSensorPose.quat);
@@ -1207,27 +1386,27 @@
 
         const resize = () => {
           if (!hostEl) return;
-          const w = Math.max(1, hostEl.clientWidth);
-          const h = Math.max(1, hostEl.clientHeight);
+          const w = hostEl.clientWidth;
+          const h = hostEl.clientHeight;
+          if (w <= 0 || h <= 0) return;
           renderer.setSize(w, h, false);
           camera.aspect = w / h;
           camera.updateProjectionMatrix();
-          dirty = true;
+          invalidate();
         };
         resizeThreeFn = resize;
         const ro = new ResizeObserver(resize);
         ro.observe(hostEl);
         resize();
 
-        let lastPtSize = -1;
-        let lastQuality = prefs.quality3d;
-        let raf = 0;
-        const loop = () => {
-          if (gone) return;
+        function loop() {
+          raf = 0;
+          if (!wantRun()) return;
 
           if (prefs.quality3d !== lastQuality) {
             lastQuality = prefs.quality3d;
             studio.setQuality(lastQuality);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, lastQuality === "low" ? 1 : 1.5));
             dirty = true;
           }
 
@@ -1246,18 +1425,42 @@
           trajLine.visible = showTrajectory && gpuTrajCount >= 2;
           kfDots.visible = showTrajectory && gpuTrajCount > 0;
 
-          if (viewMode !== "overlay" && (dirty || isOrbiting)) {
-            controls.update();
+          prevCamPos.copy(camera.position);
+          prevTarget.copy(controls.target);
+          controls.update();
+          const movedSq =
+            prevCamPos.distanceToSquared(camera.position) +
+            prevTarget.distanceToSquared(controls.target);
+          if (!isOrbiting && movedSq < 1e-9) {
+            dampingActive = false;
+          } else if (movedSq >= 1e-9) {
+            dampingActive = true;
+          }
+
+          if (dirty || isOrbiting || dampingActive) {
             renderer.render(scene, camera);
             dirty = false;
           }
-          raf = requestAnimationFrame(loop);
-        };
-        raf = requestAnimationFrame(loop);
+
+          if (isOrbiting || dampingActive || dirty) {
+            raf = requestAnimationFrame(loop);
+          }
+        }
+
+        const io = new IntersectionObserver(([entry]) => {
+          inView = entry?.isIntersecting ?? true;
+          syncRun();
+        });
+        io.observe(hostEl);
+        document.addEventListener("visibilitychange", syncRun);
+        syncRun();
 
         teardown = () => {
           cancelAnimationFrame(raf);
+          raf = 0;
           ro.disconnect();
+          io.disconnect();
+          document.removeEventListener("visibilitychange", syncRun);
           uploadCloudFn = null;
           uploadMapFn = null;
           uploadTrajFn = null;
@@ -1265,6 +1468,7 @@
           resetViewFn = null;
           resizeThreeFn = null;
           markDirtyFn = null;
+          syncActiveFn = null;
           controls.dispose();
           studio.dispose();
           disposeStudioObject(scene);
@@ -1285,7 +1489,7 @@
   });
 </script>
 
-<section class="panel fill depth-ws" style="min-height:0;overflow:hidden" data-workspace="depth3d" data-depth-view-active={viewMode}>
+<section class="panel fill depth-ws" class:embedded style="min-height:0;overflow:hidden" data-workspace="depth3d" data-depth-view-active={viewMode}>
   <div class="ph depth-ph">
     {#if depthPointCount > 0 || mapLandmarkCount > 0 || hasGridStream}
       <span class="chip ok mono" data-depth-status="live">
@@ -1359,10 +1563,14 @@
       <Icon name="download" />Export .ply
     </button>
 
-    <PrefsControls showQuality={true} compact={true} />
+    {#if !embedded}
+      <PrefsControls showQuality={true} compact={true} />
+    {/if}
   </div>
 
-  <ActivePipelinesBar {boardId} currentTab="depth3d" {onNavigate} />
+  {#if !embedded}
+    <ActivePipelinesBar {boardId} currentTab="depth3d" {onNavigate} />
+  {/if}
 
   {#if notice}
     <Notice tone={notice.tone} text={notice.text} style="margin:6px 10px 0" ondismiss={() => (notice = null)} />
@@ -1696,6 +1904,31 @@
     flex-direction: column;
     height: 100%;
     min-height: 0;
+  }
+  .depth-ws.embedded {
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: transparent;
+    container-type: inline-size;
+  }
+  .depth-ws.embedded .depth-ph {
+    min-height: 34px;
+    padding: 4px 10px;
+  }
+  .depth-ws.embedded .depth-split {
+    grid-template-columns: minmax(0, 1fr) 236px;
+  }
+  @container (max-width: 680px) {
+    .depth-ws.embedded .depth-split {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr) auto;
+    }
+    .depth-ws.embedded .depth-dock {
+      max-height: 170px;
+      border-left: 0;
+      border-top: 1px solid var(--border);
+    }
   }
   .depth-ph {
     height: auto;

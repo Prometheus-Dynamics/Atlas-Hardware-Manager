@@ -21,7 +21,7 @@ for (const colorScheme of ["light", "dark"] as const) {
       const entry = app.locator("aside.side").getByText(MCU_NAME, { exact: true });
       await expect(entry).toBeVisible(SETTLE);
       await entry.click();
-      await expect(app.locator("header.top h1")).toHaveText(MCU_NAME);
+      await expect(app.locator("[data-board-heading]")).toHaveText(MCU_NAME);
 
       // Only what the board's modules expose (`core board` -> Overview, Hardware, Logs; no files, shell or reboot).
       // Update is its row on the Flash page (esp-flash.spec.ts).

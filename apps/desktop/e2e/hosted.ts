@@ -12,7 +12,7 @@ export async function hostedWithFault(page: Page, bridge: Bridge) {
   const entry = page.locator("aside.side").getByText(MCU_NAME, { exact: true });
   await expect(entry).toBeVisible(SETTLE);
   await entry.click();
-  await expect(page.locator("header.top h1")).toHaveText(MCU_NAME);
+  await expect(page.locator("[data-board-heading]")).toHaveText(MCU_NAME);
   await expect(page.locator("[data-hosted-modules]")).toHaveText("core board", SETTLE);
   await bridge.call("sim.mcu", { panic: MCU_FAULT });
   await expect(page.locator("[data-last-fault]")).toHaveAttribute("data-last-fault", "previous", SETTLE);

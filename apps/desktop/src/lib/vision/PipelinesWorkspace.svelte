@@ -11,13 +11,13 @@
   import Notice from "../ui/Notice.svelte";
   import StudioControl from "../ui/StudioControl.svelte";
   import HelpTip from "../ui/HelpTip.svelte";
-  import ActivePipelinesBar, { type ResultTab } from "./ActivePipelinesBar.svelte";
+  import type { ResultTab } from "./ActivePipelinesBar.svelte";
   import MlOverlay, { hasLiveMlContent, type MlPayload } from "./MlOverlay.svelte";
   import { call } from "../api/client";
   import { IS_WEB_MODE } from "../api/mode";
   import { inventory, topic } from "../stores/app.svelte";
   import { followBoardTopic } from "../api/live";
-  import type { BoardCamera, BoardDevice, BoardView } from "../board/types";
+  import type { BoardAction, BoardCamera, BoardDevice, BoardView } from "../board/types";
   import {
     cameraMatchesTarget,
     filterRealCameras,
@@ -48,7 +48,9 @@
     online = true,
     hardware = [],
     cameras = [],
+    actions = [],
     appUrl = null,
+    initialMode = "simple",
     onNavigate,
   }: {
     boardId: string;
@@ -56,7 +58,9 @@
     online?: boolean;
     hardware?: BoardDevice[];
     cameras?: BoardCamera[];
+    actions?: BoardAction[];
     appUrl?: string | null;
+    initialMode?: "simple" | "graph" | "cameras";
     onNavigate?: (ws: ResultTab) => void;
   } = $props();
 
@@ -115,6 +119,8 @@
   let modelsError = $state<string | null>(null);
   let modelsSimulated = $state(false);
   let boardModels = $state<BoardModelEntry[]>([]);
+  let modelsLoadedFor = "";
+  let customPathInputs = $state<Record<string, boolean>>({});
 
   const modelsEndpointBase = $derived.by(() => {
     if (IS_WEB_MODE) return "";
@@ -136,33 +142,168 @@
     return `${n} B`;
   }
 
-  async function refreshBoardModels() {
-    modelsError = null;
-    const isSim = boardId.startsWith("simulated:");
+  function pathBasename(p: string): string {
+    const trimmed = p.trim();
+    if (!trimmed) return "";
+    const parts = trimmed.split("/");
+    return parts[parts.length - 1] || trimmed;
+  }
+
+  function inferModelKind(name: string): string | null {
+    const lo = name.toLowerCase();
+    if (lo.endsWith(".rknn")) return "rknn";
+    if (lo.endsWith(".tflite")) return "tflite";
+    if (lo.endsWith(".onnx")) return "onnx";
+    if (lo.endsWith(".txt") || lo.endsWith(".labels") || lo.endsWith(".names")) return "labels";
+    if (lo.endsWith(".json")) return "metadata";
+    return null;
+  }
+
+  function pathDropdownOptions(paramKey: string, currentPath: string): { path: string; label: string }[] {
+    const isLabels = paramKey === "labels_path";
+    const out: { path: string; label: string }[] = [];
+    const seen = new Set<string>();
+    const add = (p: string) => {
+      const clean = p.trim();
+      if (!clean || seen.has(clean)) return;
+      seen.add(clean);
+      out.push({ path: clean, label: pathBasename(clean) });
+    };
+    if (currentPath.trim()) add(currentPath);
+    for (const m of boardModels) {
+      const lo = m.name.toLowerCase();
+      const looksLabels =
+        m.kind === "labels" || lo.endsWith(".txt") || lo.endsWith(".labels") || lo.endsWith(".names");
+      const looksModel =
+        m.kind === "rknn" ||
+        m.kind === "tflite" ||
+        m.kind === "onnx" ||
+        lo.endsWith(".rknn") ||
+        lo.endsWith(".tflite") ||
+        lo.endsWith(".onnx");
+      if (isLabels ? looksLabels : looksModel) add(m.path);
+    }
+    return out;
+  }
+
+  async function discoverBoardModelsViaFiles(bid: string): Promise<BoardModelEntry[]> {
+    const out: BoardModelEntry[] = [];
+    const seen = new Set<string>();
+    const add = (name: string, path: string, sizeBytes: number) => {
+      const kind = inferModelKind(name);
+      if (!kind || seen.has(path)) return;
+      seen.add(path);
+      out.push({ name, path, size_bytes: sizeBytes, kind });
+    };
+    try {
+      const rootsRes = await call<{ offered?: boolean; roots?: { name: string; path?: string }[] }>(
+        "board.files.roots",
+        { id: bid },
+      );
+      const roots = Array.isArray(rootsRes?.roots) ? rootsRes.roots : [];
+      const attempts: { root: string; path: string; prefix: string }[] = [];
+      for (const r of roots) {
+        const rn = r.name.toLowerCase();
+        if (rn === "models" || rn.includes("model")) {
+          attempts.push({ root: r.name, path: "", prefix: r.path?.replace(/\/+$/, "") || "/data/models" });
+        } else if (rn === "data") {
+          attempts.push({
+            root: r.name,
+            path: "models",
+            prefix: `${(r.path ?? "/data").replace(/\/+$/, "")}/models`,
+          });
+        }
+      }
+      if (attempts.length === 0) {
+        attempts.push({ root: "models", path: "", prefix: "/data/models" });
+      }
+      for (const att of attempts) {
+        try {
+          const listRes = await call<{ entries?: { name: string; kind?: string; size?: number }[] }>(
+            "board.files.list",
+            { id: bid, root: att.root, path: att.path },
+          );
+          for (const e of listRes?.entries ?? []) {
+            if (e.kind === "dir" || !e.name) continue;
+            add(e.name, `${att.prefix}/${e.name}`, Number(e.size ?? 0));
+          }
+        } catch {
+          // Optional root/path
+        }
+      }
+    } catch {
+      // board.files.roots not offered on this board
+    }
+    return out;
+  }
+
+  async function refreshBoardModels(quiet = false) {
+    if (!quiet) modelsError = null;
+    const bid = boardId;
+    if (!bid) return;
+    const isSim = bid.startsWith("simulated:");
     const base = modelsEndpointBase;
-    if (isSim || base === null) {
+    if (isSim) {
       modelsSimulated = true;
       if (boardModels.length === 0) boardModels = defaultDemoModels();
       return;
     }
     modelsLoading = true;
     try {
-      const resp = await fetch(`${base}/api/models`, { method: "GET" });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const json = (await resp.json()) as { models?: BoardModelEntry[] };
-      boardModels = Array.isArray(json.models) ? json.models : [];
-      modelsSimulated = false;
-    } catch (err) {
-      modelsError = `Could not reach ${base}/api/models (${err instanceof Error ? err.message : String(err)}).`;
-      modelsSimulated = false;
+      const merged = new Map<string, BoardModelEntry>();
+      let httpErr: string | null = null;
+      const [httpRes, filesRes] = await Promise.allSettled([
+        base !== null
+          ? fetch(`${base}/api/models`, { method: "GET" }).then(async (resp) => {
+              if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+              const json = (await resp.json()) as { models?: BoardModelEntry[] };
+              return Array.isArray(json.models) ? json.models : [];
+            })
+          : Promise.resolve<BoardModelEntry[]>([]),
+        online ? discoverBoardModelsViaFiles(bid) : Promise.resolve<BoardModelEntry[]>([]),
+      ]);
+      if (bid !== boardId) return;
+      if (httpRes.status === "fulfilled") {
+        for (const m of httpRes.value) merged.set(m.path, m);
+      } else if (base !== null) {
+        httpErr = httpRes.reason instanceof Error ? httpRes.reason.message : String(httpRes.reason);
+      }
+      if (filesRes.status === "fulfilled") {
+        for (const m of filesRes.value) {
+          if (!merged.has(m.path)) merged.set(m.path, m);
+        }
+      }
+      if (merged.size > 0) {
+        boardModels = Array.from(merged.values()).sort((a, b) => a.name.localeCompare(b.name));
+        modelsSimulated = false;
+      } else if (base === null && !online) {
+        modelsSimulated = true;
+        if (boardModels.length === 0) boardModels = defaultDemoModels();
+      } else {
+        boardModels = [];
+        modelsSimulated = false;
+        if (!quiet && httpErr && base !== null) {
+          modelsError = `Could not reach ${base}/api/models (${httpErr}).`;
+        }
+      }
     } finally {
       modelsLoading = false;
     }
   }
 
+  $effect(() => {
+    const bid = boardId;
+    const isOnline = online;
+    if (!bid) return;
+    const key = `${bid}|${isOnline ? "1" : "0"}`;
+    if (modelsLoadedFor === key) return;
+    modelsLoadedFor = key;
+    void refreshBoardModels(true);
+  });
+
   function openModelsModal() {
     showModelsModal = true;
-    void refreshBoardModels();
+    void refreshBoardModels(false);
   }
 
   async function uploadBoardModel(ev: Event) {
@@ -180,18 +321,9 @@
       return;
     }
     const cleanName = file.name.replace(/[^a-zA-Z0-9._-]+/g, "_");
-    const ext = cleanName.toLowerCase();
-    const kind = ext.endsWith(".tflite")
-      ? "tflite"
-      : ext.endsWith(".onnx")
-        ? "onnx"
-        : ext.endsWith(".txt") || ext.endsWith(".labels")
-          ? "labels"
-          : ext.endsWith(".json")
-            ? "metadata"
-            : null;
+    const kind = inferModelKind(cleanName);
     if (!kind) {
-      modelsError = "Unsupported file type (allowed: .tflite, .onnx, .txt, .labels, .json).";
+      modelsError = "Unsupported file type (allowed: .rknn, .tflite, .onnx, .txt, .labels, .json).";
       return;
     }
 
@@ -251,6 +383,28 @@
     }
   }
 
+  async function applyModelPathChange(node: GraphNode, param: CatalogParam, nextVal: string) {
+    param.text = nextVal;
+    dirtyTextParams.add(`${activePipe.id}|${node.uid}|${param.key}`);
+    schedulePipelinePatch(node, param, nextVal, true);
+    if (isActiveRunning && isSelectedMlPipe && online && daedalusRpcMissingFor !== boardId) {
+      const mp = activePipe.nodes.flatMap((n) => n.params).find((p) => p.key === "model_path")?.text;
+      const lp = activePipe.nodes.flatMap((n) => n.params).find((p) => p.key === "labels_path")?.text;
+      try {
+        await call("board.pipeline.activate", {
+          id: boardId,
+          name: activePipe.id,
+          ...(mp ? { model_path: mp } : {}),
+          ...(lp ? { labels_path: lp } : {}),
+          additive: true,
+        });
+        notice = { tone: "ok", text: `Updated ${param.label} to ${pathBasename(nextVal) || nextVal}.` };
+      } catch {
+        // Best-effort hot reload on board
+      }
+    }
+  }
+
   function applyModelToNode(entry: BoardModelEntry) {
     const paramKey = entry.kind === "labels" ? "labels_path" : "model_path";
     const targetNode =
@@ -260,11 +414,10 @@
     if (targetNode) {
       const param = targetNode.params.find((p) => p.key === paramKey);
       if (param) {
-        param.text = entry.path;
-        schedulePipelinePatch(targetNode, param, entry.path, true);
+        void applyModelPathChange(targetNode, param, entry.path);
       }
       selectedNodeUid = targetNode.uid;
-      notice = { tone: "ok", text: `Set ${targetNode.name}.${paramKey} = ${entry.path}` };
+      notice = { tone: "ok", text: `Set ${targetNode.name}.${paramKey} = ${entry.name}` };
       showModelsModal = false;
       return;
     }
@@ -693,8 +846,47 @@
   }
 
   // ── Layout, Floating Preview Window & Resizable Splitter State ──────────────
-  // Default to the dynamic graph-I/O Simple view; users can toggle to the underlying Graph editor anytime.
-  let viewMode = $state<"graph" | "simple">("simple");
+  // Default to the calm unified Simple view; users can toggle to the underlying Graph editor anytime.
+  let viewMode = $state<"graph" | "simple">(untrack(() => (initialMode === "graph" ? "graph" : "simple")));
+  let openSecOutput = $state(untrack(() => initialMode !== "cameras"));
+  let openSecPipeline = $state(untrack(() => initialMode !== "cameras"));
+  let openSecCamera = $state(true);
+  let runsMenuOpen = $state(false);
+
+  let lastInitialMode = untrack(() => initialMode);
+  $effect(() => {
+    const mode = initialMode;
+    if (mode === lastInitialMode) return;
+    lastInitialMode = mode;
+    if (mode === "graph") {
+      viewMode = "graph";
+      previewExpanded = false;
+    } else if (mode === "cameras") {
+      viewMode = "simple";
+      previewExpanded = false;
+      openSecCamera = true;
+    } else {
+      viewMode = "simple";
+    }
+  });
+
+  $effect(() => {
+    if (!runsMenuOpen || typeof window === "undefined") return;
+    const onDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target?.closest(".runs-pop-wrap")) runsMenuOpen = false;
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") runsMenuOpen = false;
+    };
+    window.addEventListener("pointerdown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  });
+
   let showLeftPanel = $state(typeof window !== "undefined" ? window.innerWidth >= 1120 : true);
   let leftTab = $state<"graphs" | "palette">("graphs");
   let showInspector = $state(typeof window !== "undefined" ? window.innerWidth >= 1040 : true);
@@ -720,8 +912,8 @@
   } | null>(null);
   let canvasW = $state(920);
   let canvasH = $state(520);
-  let simpleTuneWidth = $state(typeof window !== "undefined" && window.innerWidth < 1180 ? 256 : 296);
-  let simpleDetHeight = $state(typeof window !== "undefined" && window.innerWidth < 1180 ? 108 : 136);
+  let simpleTuneWidth = $state(296);
+  let simpleDetHeight = $state(136);
   const PRIMARY_PARAM_KEYS = new Set([
     "family",
     "tag_size_m",
@@ -979,6 +1171,7 @@
   // ── Live Preview Stream & Toast Notice ──────────────────────────────────────
   let camSrc = $state<string | null>(null);
   let streamFps = $state(0);
+  let streamLatencyMs = $state<number | null>(null);
   let camStatus = $state<"waiting" | "live" | "error">("waiting");
   let previewStreamFailedFor = $state("");
   let previewStreamLive = $state(false);
@@ -2249,8 +2442,221 @@
     schedulePipelinePatch(node, target, val, true);
   }
 
+  // ── Merged Camera Controls (Styx Modes, ISP, Pause & Snapshot) ──────────────
+  let selectedCamId = $state("");
+  let paused = $state(false);
+  let frozenSrc = $state<string | null>(null);
+  let camImgEl = $state<HTMLImageElement | null>(null);
+  let savingSnapshot = $state(false);
+  let naturalRes = $state("");
+  let recording = $state(false);
+
+  type StyxMode = {
+    index: number;
+    width: number;
+    height: number;
+    max_fps_milli: number;
+    bits?: number;
+    format: string;
+    current: boolean;
+    label: string;
+  };
+
+  type StyxStandardControl = {
+    name: string;
+    label: string;
+    controlType: "enum" | "flag" | "range" | "text";
+    wireKind: "bool" | "int" | "float" | "text";
+    value: number | boolean | string;
+    auto: boolean;
+    supportsAuto: boolean;
+    defaultValue?: number | boolean | string;
+    defaultAuto?: boolean;
+    unit: string;
+    min?: number;
+    max?: number;
+    step: number;
+    options?: string[];
+    range_text?: string;
+    access: string;
+  };
+
+  type StyxDeviceControl = {
+    id: number;
+    name: string;
+    kind: "menu" | "range" | "bool";
+    min?: number;
+    max?: number;
+    step: number;
+    value: number | boolean;
+    defaultValue?: number | boolean;
+    menu?: { value: number; label: string }[];
+  };
+
+  let styxModes = $state<StyxMode[]>([]);
+  let activeModeIndex = $state<number>(0);
+  let styxStandardControls = $state<StyxStandardControl[]>([]);
+  let styxDeviceControls = $state<StyxDeviceControl[]>([]);
+  let styxLoaded = $state(false);
+  let styxLoading = $state(false);
+  let styxLoadedFor = "";
+  let resettingAllIsp = $state(false);
+
+  const DUPLICATE_PREVIEW_NAMES = new Set([
+    "preview_fps_milli",
+    "preview_max_width",
+    "preview_quality",
+    "preview.fps_milli",
+    "preview.max_width",
+    "preview.quality",
+  ]);
+
+  function isDuplicatePreviewControl(name: string): boolean {
+    const lo = name.trim().toLowerCase();
+    return DUPLICATE_PREVIEW_NAMES.has(lo) || lo.startsWith("preview.");
+  }
+
+  function isTestPatternControl(name: string): boolean {
+    const lo = name.trim().toLowerCase();
+    return lo.includes("test_pattern") || lo.includes("test pattern");
+  }
+
+  function extractControlScalar(raw: unknown): number | boolean | string | undefined {
+    if (raw === null || raw === undefined) return undefined;
+    if (typeof raw === "object") {
+      const o = raw as Record<string, unknown>;
+      if (o.value !== undefined && o.value !== null) return extractControlScalar(o.value);
+      return undefined;
+    }
+    if (typeof raw === "number" || typeof raw === "boolean" || typeof raw === "string") return raw;
+    return undefined;
+  }
+
+  function toFiniteNumber(v: unknown): number | undefined {
+    if (typeof v === "number" && Number.isFinite(v)) return v;
+    if (typeof v === "string" && v.trim() !== "") {
+      const n = Number(v.trim());
+      if (Number.isFinite(n)) return n;
+    }
+    return undefined;
+  }
+
+  function parseRangeText(rangeText?: string): {
+    options?: string[];
+    min?: number;
+    max?: number;
+    hasFloat?: boolean;
+  } {
+    if (!rangeText) return {};
+    const trimmed = rangeText.trim();
+    if (!trimmed) return {};
+    if (trimmed.includes("|")) {
+      const parts = trimmed
+        .split("|")
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+      if (parts.length >= 2) return { options: parts };
+    }
+    const m = /^(-?\d+(?:\.\d+)?)\s*\.\.=?\s*(-?\d+(?:\.\d+)?)$/.exec(trimmed);
+    if (m && m[1] !== undefined && m[2] !== undefined) {
+      const a = Number(m[1]);
+      const b = Number(m[2]);
+      if (Number.isFinite(a) && Number.isFinite(b) && a <= b) {
+        return { min: a, max: b, hasFloat: m[1].includes(".") || m[2].includes(".") };
+      }
+    }
+    return {};
+  }
+
+  function computeCamStep(min?: number, max?: number, hasFloat?: boolean): number {
+    if (min === undefined || max === undefined) return 1;
+    const span = Math.abs(max - min);
+    if (span <= 0) return 1;
+    if (span <= 2) return 0.05;
+    if (span <= 6) return 0.1;
+    if (span <= 20) return hasFloat ? 0.1 : 0.5;
+    if (span <= 40) return 0.5;
+    if (span <= 250) return 1;
+    if (span <= 5000) return 10;
+    return 50;
+  }
+
+  function camDecimalsForStep(step: number): number {
+    if (step < 0.1) return 2;
+    if (step < 1) return 1;
+    return 0;
+  }
+
+  function humanizeCamControl(name: string): string {
+    return name.replace(/[_-]+/g, " ").replace(/\b\w/g, (ch) => ch.toUpperCase());
+  }
+
+  function sameCamValue(a: unknown, b: unknown): boolean {
+    const x = toFiniteNumber(a);
+    const y = toFiniteNumber(b);
+    return x !== undefined && y !== undefined ? Math.abs(x - y) < 1e-6 : String(a) === String(b);
+  }
+
+  function canResetCamStandard(ctl: StyxStandardControl): boolean {
+    if (ctl.access === "ro") return false;
+    if (ctl.defaultAuto === true) return !ctl.auto;
+    if (ctl.defaultValue !== undefined) {
+      if (ctl.auto) return true;
+      if (typeof ctl.value === "number" && typeof ctl.defaultValue === "number") {
+        return Math.abs(ctl.value - ctl.defaultValue) > 1e-6;
+      }
+      return ctl.value !== ctl.defaultValue;
+    }
+    return false;
+  }
+
+  function canResetCamDevice(dctl: StyxDeviceControl): boolean {
+    if (dctl.defaultValue === undefined) return false;
+    if (typeof dctl.value === "number" && typeof dctl.defaultValue === "number") {
+      return Math.abs(dctl.value - dctl.defaultValue) > 1e-6;
+    }
+    return dctl.value !== dctl.defaultValue;
+  }
+
+  function isPrimaryIspControl(name: string): boolean {
+    const lo = name.trim().toLowerCase();
+    return (
+      lo.includes("exposure") ||
+      lo.includes("gain") ||
+      lo.includes("white_balance") ||
+      lo.includes("awb") ||
+      lo.includes("wb_") ||
+      lo.includes("brightness") ||
+      lo.includes("colour") ||
+      lo.includes("color") ||
+      lo.includes("rotation")
+    );
+  }
+
+  const ispStandardControls = $derived(
+    styxStandardControls.filter((c) => !isTestPatternControl(c.name)),
+  );
+  const primaryIspControls = $derived(
+    ispStandardControls.filter((c) => isPrimaryIspControl(c.name)),
+  );
+  const secondaryIspControls = $derived(
+    ispStandardControls.filter((c) => !isPrimaryIspControl(c.name)),
+  );
+  const ispDeviceControls = $derived(
+    styxDeviceControls.filter((d) => !isTestPatternControl(d.name)),
+  );
+  const modifiedIspCount = $derived(
+    ispStandardControls.filter(canResetCamStandard).length +
+      ispDeviceControls.filter(canResetCamDevice).length,
+  );
+
   const activeCamera = $derived.by(() => {
     if (realCameras.length === 0) return null;
+    // 0. Explicit user camera choice in Camera Controls
+    if (selectedCamId) {
+      const m = realCameras.find((c) => c.id === selectedCamId);
+      if (m) return m;
+    }
     // 1. Live runtime camera bound to the selected pipeline (from active_runs / runs[])
     const runCam = runningCameraByPipe[activePipe.id];
     if (runCam) {
@@ -2282,6 +2688,725 @@
       if (s) return s;
     }
     return realCameras[0] ?? null;
+  });
+
+  const styxCamera = $derived(activeCamera?.kind === "topic" ? (activeCamera.styx ?? null) : null);
+  const styxTargetId = $derived(styxCamera?.camera ?? "");
+  const isStyxTopic = $derived(styxCamera !== null);
+  const boardCameraActions = $derived.by(() => {
+    const merged = actions.length > 0 ? actions : (boardView?.actions ?? []);
+    return merged.filter((a) => {
+      const n = a.name.toLowerCase();
+      return (n.startsWith("camera.") || n.startsWith("styx.")) && !n.includes("list");
+    });
+  });
+
+  // Load real Styx modes and standard/device controls for the active camera (same contract as CamerasWorkspace)
+  $effect(() => {
+    const cam = activeCamera;
+    const isOnline = online;
+    const targetId = styxTargetId;
+    const camKey = cam ? `${boardId}|${cam.id}|${targetId}` : "";
+    if (!isOnline || !boardId || !cam || styxLoadedFor === camKey) return;
+    if (!isStyxTopic || !targetId) {
+      styxModes = [];
+      styxStandardControls = [];
+      styxDeviceControls = [];
+      styxLoaded = false;
+      return;
+    }
+    styxLoadedFor = camKey;
+    styxLoading = true;
+    const bid = boardId;
+    void (async () => {
+      try {
+        const camArg = JSON.stringify({ camera: targetId });
+        try {
+          const raw = await call<string>("board.action", {
+            id: bid,
+            action: "styx.modes",
+            args: camArg,
+          });
+          if (bid !== boardId || targetId !== styxTargetId) return;
+          const parsed = tryParseJson(raw);
+          const rawModes: any[] = Array.isArray(parsed)
+            ? parsed
+            : Array.isArray(parsed?.modes)
+              ? parsed.modes
+              : [];
+          const mapped: StyxMode[] = rawModes.map((m, idx) => {
+            const width = Number(m.width ?? 0);
+            const height = Number(m.height ?? 0);
+            const maxFpsMilli = Number(m.max_fps_milli ?? (m.fps ? m.fps * 1000 : 0));
+            const fpsText =
+              maxFpsMilli > 0 ? `${(maxFpsMilli / 1000).toFixed(maxFpsMilli % 1000 === 0 ? 0 : 1)} fps` : "";
+            const fmt = String(m.format ?? "");
+            const label =
+              typeof m === "string"
+                ? m
+                : `${width}×${height}${fpsText ? ` · ${fpsText}` : ""}${fmt ? ` (${fmt})` : ""}`;
+            return {
+              index: typeof m.index === "number" ? m.index : idx,
+              width,
+              height,
+              max_fps_milli: maxFpsMilli,
+              bits: typeof m.bits === "number" ? m.bits : undefined,
+              format: fmt,
+              current: Boolean(m.current),
+              label,
+            };
+          });
+          styxModes = mapped;
+          const cur = mapped.find((m) => m.current) ?? mapped[0];
+          if (cur) activeModeIndex = cur.index;
+        } catch {
+          styxModes = [];
+        }
+
+        try {
+          const raw = await call<string>("board.action", {
+            id: bid,
+            action: "styx.controls",
+            args: camArg,
+          });
+          if (bid !== boardId || targetId !== styxTargetId) return;
+          const parsed = tryParseJson(raw);
+          const stdList: StyxStandardControl[] = [];
+          const devList: StyxDeviceControl[] = [];
+
+          if (parsed && Array.isArray(parsed.standard)) {
+            for (const c of parsed.standard) {
+              const name = String(c.name ?? "").trim();
+              if (!name || isDuplicatePreviewControl(name)) continue;
+              const valObj = c.value;
+              const valKind = valObj && typeof valObj === "object" ? String(valObj.kind ?? "").toLowerCase() : "";
+              const defObj = c.default;
+              const defKind = defObj && typeof defObj === "object" ? String(defObj.kind ?? "").toLowerCase() : "";
+              const effObj = c.effective;
+              const effKind = effObj && typeof effObj === "object" ? String(effObj.kind ?? "").toLowerCase() : "";
+              const rangeKind = c.range && typeof c.range === "object" ? String(c.range.kind ?? "").toLowerCase() : "";
+              const rangeText = typeof c.range_text === "string" ? c.range_text : undefined;
+              const parsedRange = parseRangeText(rangeText);
+
+              const min =
+                c.range && typeof c.range.min === "number" && Number.isFinite(c.range.min)
+                  ? c.range.min
+                  : parsedRange.min;
+              const max =
+                c.range && typeof c.range.max === "number" && Number.isFinite(c.range.max)
+                  ? c.range.max
+                  : parsedRange.max;
+              const options = parsedRange.options;
+              const explicitInt =
+                valKind === "int" || defKind === "int" || effKind === "int" || rangeKind === "int";
+              const explicitFloat =
+                valKind === "float" || defKind === "float" || effKind === "float" || rangeKind === "float";
+              const rawStep =
+                typeof c.step === "number" && Number.isFinite(c.step) && c.step > 0
+                  ? c.step
+                  : computeCamStep(min, max, explicitFloat || (!explicitInt && parsedRange.hasFloat));
+              const step = explicitInt ? Math.max(1, Math.round(rawStep)) : rawStep;
+              const valScalar = extractControlScalar(valObj);
+              const effScalar = extractControlScalar(effObj);
+              const defScalar = extractControlScalar(defObj);
+              const isAuto = valKind === "auto";
+              const defaultAuto =
+                defKind === "auto" ? true : defObj !== undefined && defObj !== null ? false : undefined;
+
+              let controlType: StyxStandardControl["controlType"];
+              if (options && options.length >= 2) {
+                controlType = "enum";
+              } else if (
+                valKind === "flag" ||
+                valKind === "bool" ||
+                defKind === "flag" ||
+                defKind === "bool" ||
+                rangeKind === "bool" ||
+                typeof valScalar === "boolean" ||
+                typeof defScalar === "boolean"
+              ) {
+                controlType = "flag";
+              } else if (
+                (min !== undefined && max !== undefined) ||
+                valKind === "auto" ||
+                valKind === "manual" ||
+                valKind === "int" ||
+                valKind === "float" ||
+                defKind === "int" ||
+                defKind === "float" ||
+                rangeKind === "int" ||
+                rangeKind === "float" ||
+                typeof valScalar === "number" ||
+                typeof defScalar === "number" ||
+                typeof effScalar === "number"
+              ) {
+                controlType = "range";
+              } else {
+                controlType = "text";
+              }
+
+              let wireKind: StyxStandardControl["wireKind"];
+              if (controlType === "flag") wireKind = "bool";
+              else if (controlType === "enum" && options && options.every((o) => /^-?\d+$/.test(o))) wireKind = "int";
+              else if (controlType === "enum" || controlType === "text") wireKind = "text";
+              else if (explicitInt) wireKind = "int";
+              else if (
+                explicitFloat ||
+                parsedRange.hasFloat ||
+                !Number.isInteger(step) ||
+                (typeof valScalar === "number" && !Number.isInteger(valScalar)) ||
+                (typeof defScalar === "number" && !Number.isInteger(defScalar)) ||
+                (typeof effScalar === "number" && !Number.isInteger(effScalar))
+              ) {
+                wireKind = "float";
+              } else {
+                wireKind = "int";
+              }
+
+              let value: number | boolean | string;
+              let defaultValue: number | boolean | string | undefined;
+              let supportsAuto = false;
+              let autoFlag = false;
+
+              if (controlType === "enum" && options) {
+                const autoOption = options.find((o) => o.toLowerCase() === "auto");
+                const rawStr =
+                  isAuto && autoOption ? autoOption : String(valScalar ?? effScalar ?? defScalar ?? options[0]);
+                value = options.includes(rawStr)
+                  ? rawStr
+                  : (options.find((o) => o.toLowerCase() === rawStr.toLowerCase()) ?? rawStr);
+                if (defKind === "auto" && autoOption) defaultValue = autoOption;
+                else if (defScalar !== undefined) {
+                  const ds = String(defScalar);
+                  defaultValue = options.find((o) => o.toLowerCase() === ds.toLowerCase()) ?? ds;
+                }
+                if (isAuto && !autoOption) {
+                  supportsAuto = true;
+                  autoFlag = true;
+                }
+              } else if (controlType === "flag") {
+                value = Boolean(valScalar ?? effScalar ?? defScalar ?? false);
+                if (typeof defScalar === "boolean") defaultValue = defScalar;
+              } else if (controlType === "range") {
+                const dec = camDecimalsForStep(step);
+                const mid = min !== undefined && max !== undefined ? Number(((min + max) / 2).toFixed(dec)) : 0;
+                const defNum = toFiniteNumber(defScalar);
+                const effNum = toFiniteNumber(effScalar);
+                const valNum = toFiniteNumber(valScalar);
+                const resolvedNum = isAuto ? (defNum ?? effNum ?? mid ?? 0) : (valNum ?? defNum ?? effNum ?? mid ?? 0);
+                value = Number.isFinite(resolvedNum) ? resolvedNum : 0;
+                defaultValue = defNum;
+                autoFlag = isAuto;
+                supportsAuto = isAuto || defKind === "auto" || (c.auto === true && valKind === "manual");
+              } else {
+                value = String(valScalar ?? effScalar ?? defScalar ?? "");
+                if (defScalar !== undefined) defaultValue = String(defScalar);
+              }
+
+              stdList.push({
+                name,
+                label: humanizeCamControl(name),
+                controlType,
+                wireKind,
+                value,
+                auto: autoFlag,
+                supportsAuto,
+                defaultValue,
+                defaultAuto: controlType === "range" ? defaultAuto : undefined,
+                unit: String(c.unit ?? ""),
+                min,
+                max,
+                step,
+                options,
+                range_text: rangeText,
+                access: String(c.access ?? "rw"),
+              });
+            }
+          }
+
+          if (parsed && Array.isArray(parsed.device)) {
+            for (const d of parsed.device) {
+              const idNum = Number(d.id);
+              const name = String(d.name ?? "").trim();
+              if (!Number.isFinite(idNum) || !name || isDuplicatePreviewControl(name)) continue;
+              const kind: StyxDeviceControl["kind"] =
+                d.kind === "menu" ? "menu" : d.kind === "boolean" || d.kind === "bool" ? "bool" : "range";
+              const dMin = typeof d.min === "number" && Number.isFinite(d.min) ? d.min : undefined;
+              const dMax = typeof d.max === "number" && Number.isFinite(d.max) ? d.max : undefined;
+              const dDefScalar = extractControlScalar(d.default);
+              const dValScalar = extractControlScalar(d.value);
+              const dDefVal =
+                dDefScalar === undefined
+                  ? undefined
+                  : kind === "bool"
+                    ? Boolean(dDefScalar)
+                    : toFiniteNumber(dDefScalar);
+              const dVal =
+                kind === "bool"
+                  ? Boolean(dValScalar ?? dDefScalar ?? false)
+                  : (toFiniteNumber(dValScalar) ?? toFiniteNumber(dDefScalar) ?? dMin ?? 0);
+              devList.push({
+                id: idNum,
+                name,
+                kind,
+                min: dMin,
+                max: dMax,
+                step: typeof d.step === "number" && d.step > 0 ? d.step : 1,
+                value: dVal,
+                defaultValue: dDefVal,
+                menu: Array.isArray(d.menu)
+                  ? d.menu.map((opt: any) => ({ value: Number(opt.value), label: String(opt.label ?? opt.value) }))
+                  : undefined,
+              });
+            }
+          }
+
+          // Styx lists `rotation` and `colour` only on a camera with a processed stream; on another it refuses them
+          // ("has no processed stream"). They stay on the page, and that refusal is shown when one is set.
+          if (cam.kind === "topic" && cam.styx && !cam.styx.processed) {
+            const unlisted: [string, string, string[], StyxStandardControl["wireKind"]][] = [
+              ["rotation", "deg", ["0", "90", "180", "270"], "int"],
+              ["colour", "", ["colour", "mono"], "text"],
+            ];
+            for (const [name, unit, options, wireKind] of unlisted) {
+              if (stdList.some((c) => c.name === name)) continue;
+              stdList.push({
+                name,
+                label: humanizeCamControl(name),
+                controlType: "enum",
+                wireKind,
+                value: options[0]!,
+                auto: false,
+                supportsAuto: false,
+                unit,
+                step: 1,
+                options,
+                range_text: options.join("|"),
+                access: "read_write",
+              });
+            }
+          }
+
+          styxStandardControls = stdList;
+          styxDeviceControls = devList;
+          styxLoaded = stdList.length > 0 || devList.length > 0 || styxModes.length > 0;
+        } catch {
+          styxStandardControls = [];
+          styxDeviceControls = [];
+          styxLoaded = styxModes.length > 0;
+        }
+      } finally {
+        styxLoading = false;
+      }
+    })();
+  });
+
+  async function readBackCamControls(
+    camera: string,
+    name: string,
+  ): Promise<{ held?: number | boolean | string; auto: boolean } | undefined> {
+    let entries: any[];
+    try {
+      const raw = await call<string>("board.action", {
+        id: boardId,
+        action: "styx.controls",
+        args: JSON.stringify({ camera }),
+      });
+      entries = tryParseJson(raw)?.standard ?? [];
+    } catch {
+      return undefined;
+    }
+    if (camera !== styxTargetId) return undefined;
+    const byName = new Map<string, any>(entries.filter((e) => typeof e?.name === "string").map((e) => [e.name, e]));
+    styxStandardControls = styxStandardControls.map((c) => {
+      const entry = byName.get(c.name);
+      if (!entry) return c;
+      if (String(entry.value?.kind ?? "").toLowerCase() === "auto") {
+        const autoOption = c.options?.find((o) => o.toLowerCase() === "auto");
+        return { ...c, auto: true, value: autoOption ?? c.value };
+      }
+      const held = extractControlScalar(entry.value);
+      if (held === undefined) return c;
+      const value =
+        c.controlType === "enum" ? String(held) : c.controlType === "range" ? (toFiniteNumber(held) ?? c.value) : held;
+      return { ...c, auto: false, value };
+    });
+    const entry = byName.get(name);
+    if (!entry) return undefined;
+    return String(entry.value?.kind ?? "").toLowerCase() === "auto"
+      ? { auto: true }
+      : { held: extractControlScalar(entry.value), auto: false };
+  }
+
+  function encodeCamStandardWireValue(
+    ctl: StyxStandardControl,
+    nextVal: number | boolean | string,
+  ):
+    | { kind: "bool"; value: boolean }
+    | { kind: "int"; value: number }
+    | { kind: "float"; value: number }
+    | { kind: "text"; value: string } {
+    if (ctl.wireKind === "bool") return { kind: "bool", value: Boolean(nextVal) };
+    if (ctl.wireKind === "text") return { kind: "text", value: String(nextVal) };
+    const num = Number(nextVal);
+    if (ctl.wireKind === "float") return { kind: "float", value: Number.isFinite(num) ? num : 0 };
+    return { kind: "int", value: Number.isFinite(num) ? Math.round(num) : 0 };
+  }
+
+  async function pushCamStandardAuto(ctl: StyxStandardControl, quiet = false): Promise<boolean> {
+    if (!online || !styxTargetId) return false;
+    try {
+      await call("board.action", {
+        id: boardId,
+        action: "styx.set_control",
+        args: JSON.stringify({ camera: styxTargetId, name: ctl.name, value: { kind: "auto" } }),
+      });
+      const back = await readBackCamControls(styxTargetId, ctl.name);
+      if (!quiet) {
+        notice =
+          back === undefined || back.auto
+            ? { tone: "ok", text: `${ctl.label} = Auto` }
+            : {
+                tone: "err",
+                text: `${ctl.label}: sent Auto, camera holds ${String(back.held)}${ctl.unit ? ` ${ctl.unit}` : ""}`,
+              };
+      }
+      return true;
+    } catch (e) {
+      if (!quiet) notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+      return false;
+    }
+  }
+
+  async function pushCamStandardControl(
+    ctl: StyxStandardControl,
+    nextVal: number | boolean | string,
+    quiet = false,
+  ): Promise<boolean> {
+    if (!online || !styxTargetId) return false;
+    try {
+      const tagged = encodeCamStandardWireValue(ctl, nextVal);
+      const camera = styxTargetId;
+      await call("board.action", {
+        id: boardId,
+        action: "styx.set_control",
+        args: JSON.stringify({ camera, name: ctl.name, value: tagged }),
+      });
+      const back = await readBackCamControls(camera, ctl.name);
+      if (!quiet) {
+        const unit = ctl.unit ? ` ${ctl.unit}` : "";
+        const held = back?.auto ? "Auto" : back?.held;
+        notice =
+          held === undefined || sameCamValue(held, tagged.value)
+            ? { tone: "ok", text: `${ctl.label} = ${String(held ?? tagged.value)}${unit}` }
+            : {
+                tone: "err",
+                text: `${ctl.label}: sent ${String(tagged.value)}${unit}, camera holds ${String(held)}${back?.auto ? "" : unit}`,
+              };
+      }
+      return true;
+    } catch (e) {
+      if (!quiet) notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+      return false;
+    }
+  }
+
+  async function toggleCamStandardAuto(ctl: StyxStandardControl) {
+    if (ctl.access === "ro") return;
+    if (ctl.auto) {
+      ctl.auto = false;
+      const numVal = toFiniteNumber(ctl.value) ?? ctl.min ?? 0;
+      ctl.value = numVal;
+      await pushCamStandardControl(ctl, numVal);
+    } else {
+      ctl.auto = true;
+      await pushCamStandardAuto(ctl);
+    }
+  }
+
+  async function resetCamStandardControl(ctl: StyxStandardControl, quiet = false): Promise<boolean> {
+    if (ctl.access === "ro") return false;
+    if (ctl.defaultAuto === true) {
+      ctl.auto = true;
+      if (ctl.defaultValue !== undefined) ctl.value = ctl.defaultValue;
+      return await pushCamStandardAuto(ctl, quiet);
+    }
+    if (ctl.defaultValue !== undefined) {
+      ctl.auto = false;
+      ctl.value = ctl.defaultValue;
+      return await pushCamStandardControl(ctl, ctl.defaultValue, quiet);
+    }
+    return false;
+  }
+
+  async function pushCamDeviceControl(
+    ctl: StyxDeviceControl,
+    nextVal: number | boolean,
+    quiet = false,
+  ): Promise<boolean> {
+    if (!online || !styxTargetId) return false;
+    try {
+      const taggedValue =
+        ctl.kind === "bool"
+          ? { kind: "bool", value: Boolean(nextVal) }
+          : { kind: "int", value: Math.round(Number(nextVal)) };
+      await call("board.action", {
+        id: boardId,
+        action: "styx.set_control",
+        args: JSON.stringify({ camera: styxTargetId, id: ctl.id, value: taggedValue }),
+      });
+      if (!quiet) notice = { tone: "ok", text: `Updated ${ctl.name} = ${String(nextVal)}` };
+      return true;
+    } catch (e) {
+      if (!quiet) notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+      return false;
+    }
+  }
+
+  async function resetCamDeviceControl(dctl: StyxDeviceControl, quiet = false): Promise<boolean> {
+    if (dctl.defaultValue === undefined) return false;
+    dctl.value = dctl.defaultValue;
+    return await pushCamDeviceControl(dctl, dctl.defaultValue, quiet);
+  }
+
+  async function resetAllCamIspDefaults() {
+    if (!online || resettingAllIsp) return;
+    resettingAllIsp = true;
+    let count = 0;
+    try {
+      for (const ctl of ispStandardControls) {
+        if (ctl.access === "ro") continue;
+        if (ctl.defaultAuto !== undefined || ctl.defaultValue !== undefined) {
+          if (await resetCamStandardControl(ctl, true)) count += 1;
+        }
+      }
+      for (const dctl of ispDeviceControls) {
+        if (dctl.defaultValue !== undefined) {
+          if (await resetCamDeviceControl(dctl, true)) count += 1;
+        }
+      }
+      notice =
+        count > 0
+          ? { tone: "ok", text: `Reset ${count} camera control${count === 1 ? "" : "s"} to defaults.` }
+          : { tone: "info", text: "No camera controls with defaults to reset." };
+    } finally {
+      resettingAllIsp = false;
+    }
+  }
+
+  async function switchCamMode(modeIdx: number) {
+    activeModeIndex = modeIdx;
+    const chosen = styxModes.find((m) => m.index === modeIdx);
+    if (!online || !chosen || !styxTargetId) return;
+    try {
+      await call("board.action", {
+        id: boardId,
+        action: "styx.switch_mode",
+        args: JSON.stringify({
+          camera: styxTargetId,
+          width: chosen.width,
+          height: chosen.height,
+          fps_milli: chosen.max_fps_milli || undefined,
+          format: chosen.format || undefined,
+        }),
+      });
+      notice = { tone: "ok", text: `Switched ${styxTargetId} → ${chosen.label}` };
+    } catch (e) {
+      notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  async function toggleCamRecord() {
+    if (!online || !activeCamera || !isStyxTopic || !styxTargetId) return;
+    try {
+      await call("board.action", {
+        id: boardId,
+        action: recording ? "styx.record.stop" : "styx.record.start",
+        args: JSON.stringify({ camera: styxTargetId }),
+      });
+      recording = !recording;
+      notice = {
+        tone: "ok",
+        text: recording ? `Recording ${styxTargetId} on board…` : "Recording stopped and saved on board.",
+      };
+    } catch (e) {
+      notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  function selectCameraSource(camId: string) {
+    selectedCamId = camId;
+    paused = false;
+    frozenSrc = null;
+    camSrc = null;
+    naturalRes = "";
+    styxLoadedFor = "";
+    previewStreamFailedFor = "";
+    previewNonce += 1;
+  }
+
+  function captureImgToDataUrl(img: HTMLImageElement | null): string | null {
+    if (!img || !img.complete || img.naturalWidth <= 0 || img.naturalHeight <= 0) return null;
+    try {
+      const c = document.createElement("canvas");
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      const ctx = c.getContext("2d");
+      if (!ctx) return null;
+      ctx.drawImage(img, 0, 0);
+      return c.toDataURL("image/jpeg", 0.92);
+    } catch {
+      return null;
+    }
+  }
+
+  function togglePauseStream() {
+    if (!activeCamera) return;
+    if (!paused) {
+      const current = activePreviewSrc;
+      if (current && current.startsWith("data:")) {
+        frozenSrc = current;
+      } else {
+        const snap = captureImgToDataUrl(camImgEl);
+        if (snap) {
+          frozenSrc = snap;
+        } else {
+          const cam = activeCamera;
+          const bid = boardId;
+          void call<{ mime?: string; data_base64?: string } | null>(
+            "board.camera.frame",
+            cam.kind === "http" ? { id: bid, url: cam.url } : { id: bid, topic: cam.topic, field: cam.field },
+          )
+            .then((res) => {
+              if (paused && res?.data_base64) {
+                frozenSrc = `data:${res.mime ?? "image/jpeg"};base64,${res.data_base64}`;
+              }
+            })
+            .catch(() => {});
+        }
+      }
+      paused = true;
+    } else {
+      frozenSrc = null;
+      previewNonce += 1;
+      paused = false;
+    }
+  }
+
+  async function saveCameraSnapshot() {
+    if (!activeCamera || savingSnapshot) return;
+    savingSnapshot = true;
+    const filename = `atlas-${(styxTargetId || activeCamera.name).replace(/[^A-Za-z0-9_-]+/g, "-")}-${Date.now()}.jpg`;
+    const activeDataUrl =
+      (paused ? frozenSrc : activePreviewSrc)?.startsWith("data:")
+        ? (paused ? frozenSrc : activePreviewSrc)
+        : captureImgToDataUrl(camImgEl);
+    try {
+      if (!IS_WEB_MODE) {
+        const payload = activeDataUrl
+          ? { filename, data_base64: activeDataUrl }
+          : activeCamera.kind === "http"
+            ? { filename, url: activeCamera.url }
+            : { filename, board_id: boardId, topic: activeCamera.topic, field: activeCamera.field };
+        const res = await call<{ path: string; display_path?: string; bytes: number }>(
+          "camera.snapshot.save",
+          payload,
+        );
+        notice = {
+          tone: "ok",
+          text: `Saved snapshot to ${res.display_path || res.path} (${(res.bytes / 1024).toFixed(1)} KB)`,
+        };
+      } else {
+        let dataUrl = activeDataUrl;
+        if (!dataUrl) {
+          const frame = await call<{ mime?: string; data_base64?: string } | null>(
+            "board.camera.frame",
+            activeCamera.kind === "http"
+              ? { id: boardId, url: activeCamera.url }
+              : { id: boardId, topic: activeCamera.topic, field: activeCamera.field },
+          );
+          if (frame?.data_base64) {
+            dataUrl = `data:${frame.mime ?? "image/jpeg"};base64,${frame.data_base64}`;
+          }
+        }
+        if (!dataUrl) throw new Error("No camera frame available to save.");
+        const resp = await fetch(dataUrl);
+        const blob = await resp.blob();
+        const blobUrl = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = blobUrl;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 4000);
+        notice = { tone: "ok", text: `Downloaded snapshot ${filename}` };
+      }
+    } catch (e) {
+      notice = { tone: "err", text: `Snapshot failed: ${e instanceof Error ? e.message : String(e)}` };
+    } finally {
+      savingSnapshot = false;
+    }
+  }
+
+  // ── Live ML Output Summary Helpers (for right-hand panel) ───────────────────
+  const ML_CLASS_PALETTE = [
+    "#10b981",
+    "#38bdf8",
+    "#f59e0b",
+    "#a855f7",
+    "#e5484d",
+    "#ec4899",
+    "#14b8a6",
+  ];
+  function mlClassColor(id?: number, idx = 0): string {
+    const k = typeof id === "number" && Number.isFinite(id) ? Math.abs(Math.round(id)) : idx;
+    return ML_CLASS_PALETTE[k % ML_CLASS_PALETTE.length]!;
+  }
+  const liveMlTimingStages = $derived.by(() => {
+    const t = liveMlPayload?.timing_us;
+    if (!t || typeof t !== "object") return [];
+    const pick = (a?: number, b?: number) =>
+      typeof a === "number" && Number.isFinite(a) ? a : typeof b === "number" && Number.isFinite(b) ? b : null;
+    const raw = [
+      { key: "prep", label: "Prep", us: pick(t.prep, t.prep_us) },
+      { key: "h2d", label: "H2D", us: pick(t.h2d, t.h2d_us) },
+      { key: "infer", label: "Infer", us: pick(t.infer, t.infer_us) },
+      { key: "d2h", label: "D2H", us: pick(t.d2h, t.d2h_us) },
+      { key: "post", label: "Post", us: pick(t.post, t.post_us) },
+    ];
+    return raw
+      .filter((s): s is { key: string; label: string; us: number } => s.us !== null && s.us >= 0)
+      .map((s) => ({ key: s.key, label: s.label, ms: s.us / 1000 }));
+  });
+  const liveMlAccelLabel = $derived.by(() => {
+    const lo = (liveMlPayload?.accelerator ?? "").trim().toLowerCase();
+    if (!lo) return "";
+    if (lo.includes("coral") || lo.includes("edgetpu") || lo.includes("tpu")) return "CORAL TPU";
+    if (lo.includes("rknn") || lo === "npu") return "NPU";
+    if (lo.includes("neon") || lo.includes("simd") || lo.includes("xnnpack")) return "NEON";
+    return lo.toUpperCase();
+  });
+
+  // Single compact corner FPS / resolution pill text for the unobstructed video canvas
+  const stageRateBadge = $derived.by(() => {
+    if (paused) return naturalRes ? `Paused · ${naturalRes}` : "Paused";
+    const fps =
+      camStatus === "live" && streamFps > 0
+        ? Math.round(streamFps)
+        : isSelectedMlPipe && liveMlFps > 0
+          ? liveMlFps
+          : resultRate !== null && resultRate > 0
+            ? Math.round(resultRate)
+            : estFps;
+    const res =
+      naturalRes ||
+      (liveFrameSize.w > 0 && liveFrameSize.h > 0 && isDetectionsLive
+        ? `${liveFrameSize.w}×${liveFrameSize.h}`
+        : "");
+    if (res && fps > 0) return `${res} · ${fps} fps`;
+    if (fps > 0) return `${fps} fps`;
+    return res || "Standby";
   });
 
   // Strict per-pipeline modality & per-camera overlay match guards:
@@ -2347,7 +3472,7 @@
   });
 
   const pipelinePreviewUrl = $derived.by(() => {
-    if (!online) return null;
+    if (!online || paused) return null;
     const topic = liveCameraTopic;
     if (!topic) return null;
     // Atlas served by the board's own app streams the topic from that same origin. Otherwise the preview is read over
@@ -2363,6 +3488,7 @@
     Boolean(pipelinePreviewUrl) && previewStreamFailedFor !== previewStreamKey,
   );
   const activePreviewSrc = $derived.by(() => {
+    if (paused) return frozenSrc;
     if (usePipelinePreviewMjpeg && pipelinePreviewUrl) {
       return previewNonce > 0 ? `${pipelinePreviewUrl}&_t=${previewNonce}` : pipelinePreviewUrl;
     }
@@ -2371,7 +3497,7 @@
     return camSrc;
   });
 
-  const streamNeeded = $derived(viewMode === "simple" || (viewMode === "graph" && showMiniPreview));
+  const streamNeeded = $derived(!paused && (viewMode === "simple" || (viewMode === "graph" && showMiniPreview)));
   const fallbackStreamKey = $derived(
     streamNeeded && online && activeCamera && !usePipelinePreviewMjpeg
       ? `${boardId}|${activeCamera.id}|${activeCamera.kind === "http" ? activeCamera.url : activeCamera.topic}`
@@ -2387,6 +3513,10 @@
     return startCameraStream(bid, cam, (u) => {
       if (u.src) camSrc = u.src;
       streamFps = u.fps;
+      streamLatencyMs = u.latencyMs ?? null;
+      if (u.source && u.source.width > 0 && u.source.height > 0) {
+        naturalRes = `${u.source.width}×${u.source.height}`;
+      }
       camStatus = u.status;
       if (u.src && u.source) takeShot(u.source.timestampNs, u.src);
     });
@@ -2424,6 +3554,13 @@
   });
 
 
+  function selectPipelineById(nextId: string) {
+    activePipeId = nextId;
+    selectedCamId = "";
+    const found = pipelines.find((p) => p.id === nextId);
+    if (found) selectedNodeUid = found.nodes[1]?.uid ?? found.nodes[0]?.uid ?? "";
+  }
+
   // ── Runtime Activate / Stop Pipeline (`board.pipeline.activate` / `.stop`) ─
   async function togglePipelineRuntime(pipeId: string) {
     if (actionBusy) return;
@@ -2440,6 +3577,8 @@
           if (/(?:ml-|yolo|classify|tflite)/i.test(pipe.id)) liveMlPayload = null;
         } else {
           const cfg = extractPipelineRuntimeConfig(pipe);
+          const mp = pipe.nodes.flatMap((n) => n.params).find((p) => p.key === "model_path")?.text;
+          const lp = pipe.nodes.flatMap((n) => n.params).find((p) => p.key === "labels_path")?.text;
           const payload: Record<string, unknown> = {
             id: boardId,
             name: pipe.id,
@@ -2447,6 +3586,8 @@
             tracked: cfg.tracked,
             pyramid_level: cfg.pyramid_level,
             tag_size_m: cfg.tag_size_m,
+            ...(mp ? { model_path: mp } : {}),
+            ...(lp ? { labels_path: lp } : {}),
           };
           if (runningPipeIds.length > 0) {
             payload.additive = true;
@@ -2474,8 +3615,8 @@
     }
 
     if (!rpcHandled && online) {
-      const actions = boardView?.actions ?? [];
-      const targetAction = actions.find((a) => {
+      const fallbackActions = actions.length > 0 ? actions : (boardView?.actions ?? []);
+      const targetAction = fallbackActions.find((a) => {
         const n = a.name.toLowerCase();
         return stopping
           ? (n.includes("pipeline") || n.includes("daedalus")) && (n.includes("stop") || n.includes("disable"))
@@ -2660,12 +3801,12 @@
   }
 
   function createPipeline() {
-    const id = `pipe-${Date.now()}`;
     const prefix = `p${Date.now().toString(36).slice(-4)}`;
     let nodes: GraphNode[] = [];
     let edges: GraphEdge[] = [];
     let cameraIds: string[] = [realCameras[0]?.id ?? "cam0"];
     let fallbackName = `Pipeline ${pipelines.length + 1}`;
+    let preferredId = "";
 
     if (newSource === "template") {
       const tpl = TEMPLATES.find((t) => t.id === newTemplate) ?? TEMPLATES[0]!;
@@ -2674,6 +3815,7 @@
       edges = built.edges;
       cameraIds = built.cameraIds;
       fallbackName = tpl.name;
+      preferredId = tpl.id;
     } else if (newSource === "blank") {
       nodes = [makeNode(`${prefix}1`, "styx.camera_source", 60, 120, 920)];
       edges = [];
@@ -2706,6 +3848,18 @@
     }
 
     const cleanName = newPipeName.trim() || fallbackName;
+    const slug = newPipeName
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+    const baseId = slug || preferredId || `pipe-${Date.now()}`;
+    let id = baseId;
+    if (pipelines.some((p) => p.id === id)) {
+      let n = 2;
+      while (pipelines.some((p) => p.id === `${baseId}-${n}`)) n += 1;
+      id = `${baseId}-${n}`;
+    }
     const created: PipelineDef = {
       id,
       name: cleanName,
@@ -2940,38 +4094,27 @@
 {#snippet annotatedOverlaySvg(compact?: boolean)}
   {@const vw = isDetectionsLive ? liveFrameSize.w : 1280}
   {@const vh = isDetectionsLive ? liveFrameSize.h : 720}
-  <!-- Drawn in the frame's own pixels. The marks and labels keep about one size on screen whatever the frame's: they
-       are sized for the preview as shown (about 380 px wide floating and compact, 640 px otherwise). -->
   {@const k = vw / (compact ? 380 : 640)}
-  {@const midX = vw / 2}
-  {@const midY = vh / 2}
   <svg class="annot-svg" viewBox="0 0 {vw} {vh}" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
-    <!-- Center reticle -->
-    <line x1={midX - 24 * k} y1={midY} x2={midX + 24 * k} y2={midY} stroke="rgba(255,255,255,0.45)" stroke-width={1.5 * k} />
-    <line x1={midX} y1={midY - 24 * k} x2={midX} y2={midY + 24 * k} stroke="rgba(255,255,255,0.45)" stroke-width={1.5 * k} />
-    <circle cx={midX} cy={midY} r={18 * k} fill="none" stroke="rgba(255,255,255,0.25)" stroke-width={1.2 * k} stroke-dasharray="{4 * k} {4 * k}" />
-
     {#if activeOverlayStyle !== "Crosshair Only"}
       {#each liveDetections as det (det.id)}
         {@const col = pipelineKind === "fiducial" ? "#10b981" : "#f59e0b"}
-        {@const cx = det.x + det.w / 2}
-        {@const cy = det.y + det.h / 2}
-        {@const pillW = (compact ? 186 : 236) * k}
-        {@const pillH = 28 * k}
-        {@const pillY = Math.max(4 * k, det.y - 34 * k)}
+        {@const tagText = det.distM > 0 ? `${det.label} · ${det.distM.toFixed(2)}m` : det.label}
+        {@const pillW = Math.max(66, tagText.length * 9.2 + 16) * k}
+        {@const pillH = 22 * k}
+        {@const pillY = Math.max(4 * k, det.y - 26 * k)}
         {@const pillX = Math.max(4 * k, Math.min(vw - pillW - 4 * k, det.x))}
-        {@const line = (compact ? 4 : 3) * k}
+        {@const line = (compact ? 3.2 : 2.4) * k}
         <g>
-          <!-- Real 4-corner polygon when reported by eidos:detections, else bounding box -->
           {#if det.corners && det.corners.length >= 4}
             <polygon
               points={det.corners.map((pt) => `${pt[0].toFixed(1)},${pt[1].toFixed(1)}`).join(" ")}
-              fill={pipelineKind === "fiducial" ? "rgba(16, 185, 129, 0.14)" : "rgba(245, 158, 11, 0.16)"}
+              fill={pipelineKind === "fiducial" ? "rgba(16, 185, 129, 0.10)" : "rgba(245, 158, 11, 0.12)"}
               stroke={col}
               stroke-width={line}
             />
             {#each det.corners as pt, ci (`c-${ci}`)}
-              <circle cx={pt[0]} cy={pt[1]} r={4.5 * k} fill={col} />
+              <circle cx={pt[0]} cy={pt[1]} r={3.6 * k} fill={col} />
             {/each}
           {:else}
             <rect
@@ -2979,38 +4122,32 @@
               y={det.y}
               width={det.w}
               height={det.h}
-              rx={(pipelineKind === "color" ? 28 : 4) * k}
-              fill={pipelineKind === "fiducial" ? "rgba(16, 185, 129, 0.12)" : "rgba(245, 158, 11, 0.16)"}
+              rx={(pipelineKind === "color" ? 20 : 4) * k}
+              fill={pipelineKind === "fiducial" ? "rgba(16, 185, 129, 0.10)" : "rgba(245, 158, 11, 0.12)"}
               stroke={col}
               stroke-width={line}
             />
-            <circle cx={det.x} cy={det.y} r={5 * k} fill={col} />
-            <circle cx={det.x + det.w} cy={det.y} r={5 * k} fill={col} />
-            <circle cx={det.x + det.w} cy={det.y + det.h} r={5 * k} fill={col} />
-            <circle cx={det.x} cy={det.y + det.h} r={5 * k} fill={col} />
           {/if}
 
-          <!-- 3D Axis Gizmo for fiducials when 3D Axes + IDs -->
-          {#if pipelineKind === "fiducial" && activeOverlayStyle === "3D Axes + IDs"}
-            <line x1={cx} y1={cy} x2={cx + 52 * k} y2={cy - 8 * k} stroke="#ef4444" stroke-width={3.5 * k} stroke-linecap="round" />
-            <line x1={cx} y1={cy} x2={cx - 8 * k} y2={cy - 52 * k} stroke="#22c55e" stroke-width={3.5 * k} stroke-linecap="round" />
-            <line x1={cx} y1={cy} x2={cx + 26 * k} y2={cy + 36 * k} stroke="#38bdf8" stroke-width={3.5 * k} stroke-linecap="round" />
-          {:else}
-            <line x1={cx - 12 * k} y1={cy} x2={cx + 12 * k} y2={cy} stroke={col} stroke-width={2.5 * k} />
-            <line x1={cx} y1={cy - 12 * k} x2={cx} y2={cy + 12 * k} stroke={col} stroke-width={2.5 * k} />
-          {/if}
-
-          <!-- Tag / Target ID label pill -->
-          <rect x={pillX} y={pillY} width={pillW} height={pillH} rx={6 * k} fill="rgba(9, 12, 16, 0.88)" stroke={col} stroke-width={1.6 * k} />
+          <rect
+            x={pillX}
+            y={pillY}
+            width={pillW}
+            height={pillH}
+            rx={4 * k}
+            fill="rgba(9, 12, 18, 0.80)"
+            stroke={col}
+            stroke-width={1.3 * k}
+          />
           <text
-            x={pillX + 10 * k}
-            y={pillY + 19 * k}
+            x={pillX + 8 * k}
+            y={pillY + 15.2 * k}
             fill="#f8fafc"
-            font-size={(compact ? 15 : 14) * k}
-            font-weight="700"
-            font-family="ui-monospace, Menlo, monospace"
+            font-size={(compact ? 13 : 12.5) * k}
+            font-weight="600"
+            font-family="IBM Plex Mono, ui-monospace, monospace"
           >
-            {det.label} · {det.family} · {det.distM.toFixed(2)}m
+            {tagText}
           </text>
         </g>
       {/each}
@@ -3038,6 +4175,65 @@
         {/each}
       </select>
     </label>
+  {:else if param.key === "model_path" || param.key === "labels_path"}
+    {@const pathKey = `${activePipe.id}|${node.uid}|${param.key}`}
+    {@const currentPath = param.text ?? ""}
+    {@const choices = pathDropdownOptions(param.key, currentPath)}
+    {@const isCustom = Boolean(customPathInputs[pathKey])}
+    <div class="param-sel-row">
+      <span class="param-sel-lbl">{param.key === "model_path" ? "Model" : "Labels"}</span>
+      {#if !isCustom}
+        <select
+          class="sel param-sel mono"
+          aria-label={param.label}
+          title={currentPath || param.placeholder || param.label}
+          value={currentPath}
+          onchange={(e) => {
+            const val = (e.currentTarget as HTMLSelectElement).value;
+            if (val === "__custom__") {
+              customPathInputs = { ...customPathInputs, [pathKey]: true };
+              return;
+            }
+            void applyModelPathChange(node, param, val);
+          }}
+        >
+          {#if choices.length === 0}
+            <option value="">No board files found</option>
+          {:else}
+            {#each choices as opt (opt.path)}
+              <option value={opt.path} title={opt.path}>{opt.label}</option>
+            {/each}
+          {/if}
+          <option value="__custom__">Custom path…</option>
+        </select>
+      {:else}
+        <div class="custom-path-row">
+          <input
+            class="inp mono param-sel"
+            type="text"
+            aria-label={param.label}
+            placeholder={param.placeholder ?? "/data/models/…"}
+            value={currentPath}
+            onchange={(e) => {
+              const val = (e.currentTarget as HTMLInputElement).value;
+              void applyModelPathChange(node, param, val);
+            }}
+          />
+          <button
+            type="button"
+            class="btn sm quiet"
+            title="Choose from discovered board files"
+            onclick={() => {
+              const next = { ...customPathInputs };
+              delete next[pathKey];
+              customPathInputs = next;
+            }}
+          >
+            List
+          </button>
+        </div>
+      {/if}
+    </div>
   {:else if param.text !== undefined}
     <label class="param-sel-row">
       <span class="param-sel-lbl">{param.label}</span>
@@ -3064,6 +4260,191 @@
       step={param.step}
       decimals={param.step < 1 ? 2 : 0}
       onchange={(v) => schedulePipelinePatch(node, param, v, false)}
+    />
+  {/if}
+{/snippet}
+
+{#snippet renderCamStdControl(ctl: StyxStandardControl)}
+  {@const resettable = canResetCamStandard(ctl)}
+  {#if ctl.controlType === "enum" && ctl.options}
+    <div class="cam-ctl-row">
+      <label class="cam-ctl-sel-wrap">
+        <span class="param-sel-lbl ell" title={ctl.range_text ? `${ctl.label} (${ctl.range_text})` : ctl.label}>{ctl.label}</span>
+        <select
+          class="sel mono cam-ctl-sel"
+          aria-label={ctl.label}
+          disabled={ctl.access === "ro"}
+          value={String(ctl.value)}
+          onchange={(e) => {
+            const v = (e.currentTarget as HTMLSelectElement).value;
+            ctl.value = v;
+            ctl.auto = v.toLowerCase() === "auto";
+            void pushCamStandardControl(ctl, v);
+          }}
+        >
+          {#each ctl.options as opt (opt)}
+            <option value={opt}>{opt}</option>
+          {/each}
+        </select>
+      </label>
+      {#if resettable}
+        <button
+          type="button"
+          class="cam-rst-btn"
+          title="Reset {ctl.label} to default"
+          aria-label="Reset {ctl.label} to default"
+          onclick={() => void resetCamStandardControl(ctl)}
+        >↺</button>
+      {/if}
+    </div>
+  {:else if ctl.controlType === "flag"}
+    <div class="cam-ctl-row">
+      <label class="cam-chk-lbl">
+        <input
+          type="checkbox"
+          checked={Boolean(ctl.value)}
+          disabled={ctl.access === "ro"}
+          onchange={(e) => {
+            const v = (e.currentTarget as HTMLInputElement).checked;
+            ctl.value = v;
+            void pushCamStandardControl(ctl, v);
+          }}
+        />
+        <span class="ell">{ctl.label}</span>
+      </label>
+      {#if resettable}
+        <button
+          type="button"
+          class="cam-rst-btn"
+          title="Reset {ctl.label} to default"
+          aria-label="Reset {ctl.label} to default"
+          onclick={() => void resetCamStandardControl(ctl)}
+        >↺</button>
+      {/if}
+    </div>
+  {:else if ctl.controlType === "text"}
+    <div class="cam-ctl-row">
+      <label class="cam-ctl-sel-wrap">
+        <span class="param-sel-lbl ell">{ctl.label}</span>
+        <input
+          class="inp mono cam-ctl-sel"
+          disabled={ctl.access === "ro"}
+          value={String(ctl.value)}
+          onchange={(e) => {
+            const v = (e.currentTarget as HTMLInputElement).value;
+            ctl.value = v;
+            void pushCamStandardControl(ctl, v);
+          }}
+        />
+      </label>
+    </div>
+  {:else}
+    {@const safeNum = toFiniteNumber(ctl.value) ?? ctl.min ?? 0}
+    {@const safeMin = ctl.min ?? 0}
+    {@const safeMax = ctl.max ?? Math.max(100, Math.abs(safeNum) * 2 || 100)}
+    <div class="cam-ctl-range" class:is-auto={ctl.auto}>
+      {#if ctl.supportsAuto || resettable}
+        <div class="cam-ctl-meta">
+          {#if ctl.supportsAuto}
+            <button
+              type="button"
+              class="cam-auto-pill mono"
+              class:on={ctl.auto}
+              disabled={ctl.access === "ro"}
+              onclick={() => void toggleCamStandardAuto(ctl)}
+            >
+              {ctl.auto ? "Auto" : "Manual"}
+            </button>
+          {/if}
+          <span class="sp"></span>
+          {#if resettable}
+            <button
+              type="button"
+              class="cam-rst-btn"
+              title="Reset {ctl.label} to default"
+              aria-label="Reset {ctl.label} to default"
+              onclick={() => void resetCamStandardControl(ctl)}
+            >↺</button>
+          {/if}
+        </div>
+      {/if}
+      <StudioControl
+        label={ctl.label}
+        value={safeNum}
+        min={safeMin}
+        max={safeMax}
+        step={ctl.step}
+        decimals={camDecimalsForStep(ctl.step)}
+        unit={ctl.unit}
+        disabled={ctl.access === "ro"}
+        onchange={(v) => {
+          ctl.auto = false;
+          ctl.value = v;
+          void pushCamStandardControl(ctl, v);
+        }}
+      />
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet renderCamDevControl(dctl: StyxDeviceControl)}
+  {@const resettable = canResetCamDevice(dctl)}
+  {#if dctl.kind === "bool"}
+    <div class="cam-ctl-row">
+      <label class="cam-chk-lbl">
+        <input
+          type="checkbox"
+          checked={Boolean(dctl.value)}
+          onchange={(e) => {
+            const v = (e.currentTarget as HTMLInputElement).checked;
+            dctl.value = v;
+            void pushCamDeviceControl(dctl, v);
+          }}
+        />
+        <span class="ell">{dctl.name}</span>
+      </label>
+      {#if resettable}
+        <button
+          type="button"
+          class="cam-rst-btn"
+          title="Reset {dctl.name} to default"
+          aria-label="Reset {dctl.name} to default"
+          onclick={() => void resetCamDeviceControl(dctl)}
+        >↺</button>
+      {/if}
+    </div>
+  {:else if dctl.kind === "menu" && dctl.menu && dctl.menu.length > 0}
+    <div class="cam-ctl-row">
+      <label class="cam-ctl-sel-wrap">
+        <span class="param-sel-lbl ell">{dctl.name}</span>
+        <select
+          class="sel mono cam-ctl-sel"
+          value={toFiniteNumber(dctl.value) ?? dctl.menu[0]?.value ?? 0}
+          onchange={(e) => {
+            const v = Number((e.currentTarget as HTMLSelectElement).value);
+            dctl.value = v;
+            void pushCamDeviceControl(dctl, v);
+          }}
+        >
+          {#each dctl.menu as opt (opt.value)}
+            <option value={opt.value}>{opt.label}</option>
+          {/each}
+        </select>
+      </label>
+    </div>
+  {:else}
+    {@const safeNum = toFiniteNumber(dctl.value) ?? dctl.min ?? 0}
+    <StudioControl
+      label={dctl.name}
+      value={safeNum}
+      min={dctl.min ?? 0}
+      max={dctl.max ?? Math.max(100, safeNum * 2 || 100)}
+      step={dctl.step}
+      decimals={0}
+      onchange={(v) => {
+        dctl.value = v;
+        void pushCamDeviceControl(dctl, v);
+      }}
     />
   {/if}
 {/snippet}
@@ -3367,77 +4748,162 @@
 
   <!-- Main Workspace Area -->
   <section class="panel fill pipe-main" style="min-height:0">
-    <!-- Single Clean Top Bar (zero wrapped orphan rows even at 1024×680) -->
-    <div class="ph pipe-ph" class:is-simple={viewMode === "simple"}>
-      <button
-        type="button"
-        class="btn sm {showLeftPanel ? '' : 'quiet'}"
-        title={showLeftPanel ? "Hide Graphs & Nodes drawer" : "Show Graphs & Nodes drawer"}
-        onclick={() => (showLeftPanel = !showLeftPanel)}
-      >
-        <Icon name="layers" />{showLeftPanel ? "Panel" : "Graphs"}
-      </button>
-
-      {#if viewMode === "simple"}
-        <div class="pipe-picker-wrap">
-          <span class="pipe-dot" style="background:{activePipe.color}"></span>
-          <select
-            class="sel pipe-picker"
-            aria-label="Active pipeline"
-            value={activePipe.id}
-            onchange={(e) => {
-              const nextId = (e.currentTarget as HTMLSelectElement).value;
-              activePipeId = nextId;
-              const found = pipelines.find((p) => p.id === nextId);
-              if (found) selectedNodeUid = found.nodes[1]?.uid ?? found.nodes[0]?.uid ?? "";
-            }}
-          >
-            {#each pipelines as p (p.id)}
-              <option value={p.id}>
-                {runningPipeIds.includes(p.id) ? "● " : ""}{p.name}
-              </option>
-            {/each}
-          </select>
-        </div>
-      {:else}
-        <span class="pipe-dot" style="background:{activePipe.color}"></span>
-        <h2 class="ell" style="max-width:155px">{activePipe.name}</h2>
-      {/if}
-
-      {#if isActiveRunning}
-        <span class="run-pill is-active" data-pipeline-status="active">
-          <span class="live-dot"></span>LIVE
-        </span>
-      {:else}
-        <span class="run-pill is-stored" data-pipeline-status="stored">STORED</span>
-      {/if}
-
-      <button
-        type="button"
-        class="btn sm {isActiveRunning ? 'quiet' : 'pri'}"
-        disabled={actionBusy}
-        onclick={() => togglePipelineRuntime(activePipe.id)}
-      >
-        <Icon name={isActiveRunning ? "stop" : "play"} />
-        {isActiveRunning ? "Stop" : "Activate"}
-      </button>
-
-      <span class="chip {isHeatmapLive ? 'ok' : 'neu'} mono" title={isHeatmapLive ? "Live per-frame board execution timing" : "Estimated frame processing time"}>
-        {totalMs.toFixed(1)} ms · {estFps} fps{isHeatmapLive ? " · live" : ""}
-      </span>
-
-      <span class="sp"></span>
-
-      {#if viewMode === "simple"}
+    <!-- ONE clean 40 px single-row top bar (zero badge collisions, zero wrapping at 1024×680) -->
+    <div class="ph pipe-ph">
+      <div class="ph-left">
         <button
           type="button"
-          class="btn sm {showOverlay ? 'pri' : 'quiet'}"
-          onclick={() => (showOverlay = !showOverlay)}
+          class="btn sm quiet ph-icon-btn"
+          title={showLeftPanel ? "Hide Graphs & Nodes drawer" : "Show Graphs & Nodes drawer"}
+          aria-label={showLeftPanel ? "Hide Graphs & Nodes drawer" : "Show Graphs & Nodes drawer"}
+          onclick={() => (showLeftPanel = !showLeftPanel)}
         >
-          <Icon name={showOverlay ? "eye" : "eyeOff"} />
-          {showOverlay ? "Overlay" : "Raw"}
+          <Icon name={showLeftPanel ? "sidebarClose" : "sidebarOpen"} />
         </button>
-      {:else}
+
+        <span class="pipe-dot" style="background:{activePipe.color}"></span>
+        <select
+          class="sel pipe-picker"
+          aria-label="Active pipeline"
+          title={activePipe.name}
+          value={activePipe.id}
+          onchange={(e) => selectPipelineById((e.currentTarget as HTMLSelectElement).value)}
+        >
+          {#each pipelines as p (p.id)}
+            <option value={p.id}>
+              {runningPipeIds.includes(p.id) ? "● " : ""}{p.name}
+            </option>
+          {/each}
+        </select>
+
+        {#if isActiveRunning}
+          <span class="status-pill live" data-pipeline-status="active">
+            <span class="live-dot"></span>Live
+          </span>
+        {:else}
+          <span class="status-pill idle" data-pipeline-status="stored">
+            <span class="idle-dot"></span>Idle
+          </span>
+        {/if}
+
+        {#if runningPipeIds.length > 0}
+          <div class="runs-pop-wrap">
+            <button
+              type="button"
+              class="runs-pill mono"
+              data-runs-toggle
+              aria-expanded={runsMenuOpen}
+              title="Switch or stop active running pipelines"
+              onclick={() => (runsMenuOpen = !runsMenuOpen)}
+            >
+              {runningPipeIds.length} live ▾
+            </button>
+            {#if runsMenuOpen}
+              <div class="runs-pop" data-runs-popover>
+                <div class="runs-pop-hdr mono">Running pipelines</div>
+                {#each runningPipeIds as rid (rid)}
+                  {@const rp = pipelines.find((p) => p.id === rid)}
+                  <div class="runs-pop-row" data-active-run={rid}>
+                    <button
+                      type="button"
+                      class="runs-pop-sel ell"
+                      class:on={rid === activePipe.id}
+                      onclick={() => {
+                        selectPipelineById(rid);
+                        runsMenuOpen = false;
+                      }}
+                    >
+                      <span class="live-dot-sm"></span>
+                      <span class="ell">{rp?.name ?? rid}</span>
+                    </button>
+                    {#if onNavigate && /(?:depth|stereo|mapping|slam|vo|apriltag|tag|loc)/i.test(rid)}
+                      <button
+                        type="button"
+                        class="runs-pop-stop"
+                        data-jump-result={rid}
+                        title="Open in Results"
+                        aria-label="Open {rp?.name ?? rid} in Results"
+                        onclick={() => {
+                          runsMenuOpen = false;
+                          onNavigate(/(?:depth|stereo|mapping|slam|vo)/i.test(rid) ? "depth3d" : "field");
+                        }}
+                      >
+                        →
+                      </button>
+                    {/if}
+                    <button
+                      type="button"
+                      class="runs-pop-stop"
+                      data-stop-run={rid}
+                      disabled={actionBusy}
+                      title="Stop {rp?.name ?? rid}"
+                      aria-label="Stop {rp?.name ?? rid}"
+                      onclick={() => void togglePipelineRuntime(rid)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </div>
+        {/if}
+      </div>
+
+      <div class="ph-right">
+        <div class="mode-seg" role="tablist" aria-label="Pipeline editor view">
+          <button
+            type="button"
+            class="btn sm {viewMode === 'simple' ? 'pri' : 'quiet'}"
+            data-pipe-mode="simple"
+            onclick={() => {
+              viewMode = "simple";
+              previewExpanded = false;
+            }}
+          >
+            Simple
+          </button>
+          <button
+            type="button"
+            class="btn sm {viewMode === 'graph' ? 'pri' : 'quiet'}"
+            data-pipe-mode="graph"
+            onclick={() => {
+              viewMode = "graph";
+              previewExpanded = false;
+            }}
+          >
+            Graph
+          </button>
+        </div>
+
+        <button
+          type="button"
+          class="btn sm {isActiveRunning ? 'quiet' : 'pri'}"
+          disabled={actionBusy}
+          onclick={() => togglePipelineRuntime(activePipe.id)}
+        >
+          <Icon name={isActiveRunning ? "stop" : "play"} />
+          {isActiveRunning ? "Stop" : "Start"}
+        </button>
+
+        <button
+          type="button"
+          class="btn sm quiet"
+          data-new-pipeline
+          onclick={openNewPipelineModal}
+        >
+          <Icon name="plus" />New
+        </button>
+      </div>
+    </div>
+
+    <!-- Graph-Mode-Only Compact Toolbar (Simple mode has ZERO second row!) -->
+    {#if viewMode === "graph"}
+      <div class="graph-subbar">
+        <span class="chip {isHeatmapLive ? 'ok' : 'neu'} mono" title={isHeatmapLive ? "Live per-frame board execution timing" : "Estimated frame processing time"}>
+          {totalMs.toFixed(1)} ms · {estFps} fps{isHeatmapLive ? " · live" : ""}
+        </span>
+        <span class="sp"></span>
         <button
           type="button"
           class="btn sm {showModelsModal ? 'pri' : 'quiet'}"
@@ -3447,43 +4913,6 @@
         >
           <Icon name="cube" />Models
         </button>
-      {/if}
-
-      <div class="mode-seg" role="tablist" aria-label="Pipeline editor view">
-        <button
-          type="button"
-          class="btn sm {viewMode === 'simple' ? 'pri' : 'quiet'}"
-          data-pipe-mode="simple"
-          onclick={() => {
-            viewMode = "simple";
-            previewExpanded = false;
-          }}
-        >
-          <Icon name="eye" />Simple
-        </button>
-        <button
-          type="button"
-          class="btn sm {viewMode === 'graph' ? 'pri' : 'quiet'}"
-          data-pipe-mode="graph"
-          onclick={() => {
-            viewMode = "graph";
-            previewExpanded = false;
-          }}
-        >
-          <Icon name="layers" />Graph
-        </button>
-      </div>
-
-      <button
-        type="button"
-        class="btn sm pri"
-        data-new-pipeline
-        onclick={openNewPipelineModal}
-      >
-        <Icon name="plus" />New
-      </button>
-
-      {#if viewMode === "graph"}
         <button
           type="button"
           class="btn sm {showHeatmap ? 'pri' : 'quiet'}"
@@ -3535,38 +4964,34 @@
         >
           Reset
         </button>
-      {/if}
-    </div>
-
-    <ActivePipelinesBar
-      {boardId}
-      currentTab="pipelines"
-      {onNavigate}
-      onSelectGraph={(g) => {
-        if (pipelines.some((p) => p.id === g)) activePipeId = g;
-      }}
-    />
+      </div>
+    {/if}
 
     {#if notice}
       <Notice tone={notice.tone} text={notice.text} style="margin:6px 10px 0" ondismiss={() => (notice = null)} />
     {/if}
 
     {#if viewMode === "simple"}
-      <!-- Clean, Spacious Pipeline-First Simple View (single top bar, zero redundant toolbars) -->
+      <!-- Unified Calm Cameras & Pipelines Simple View: Full-Height Video Canvas + ONE Right-Hand Panel -->
       <div
         class="simple-grid"
         class:expanded={previewExpanded}
         data-pipeline-simple-view
-        style={!previewExpanded ? `grid-template-columns: minmax(0, 1fr) 6px ${simpleTuneWidth}px` : undefined}
+        style={!previewExpanded ? `grid-template-columns: minmax(0, 1fr) 5px ${simpleTuneWidth}px` : undefined}
       >
         <div class="simple-stage-col">
           <div class="simple-video" data-pipeline-preview data-pipeline-preview-pane>
             {#if activePreviewSrc}
               <img
+                bind:this={camImgEl}
                 class="simple-img"
                 src={activePreviewSrc}
-                alt="Live pipeline preview"
-                onload={() => {
+                alt="Live camera preview"
+                onload={(e) => {
+                  const img = e.currentTarget as HTMLImageElement;
+                  if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                    naturalRes = `${img.naturalWidth}×${img.naturalHeight}`;
+                  }
                   if (usePipelinePreviewMjpeg) {
                     previewStreamLive = true;
                     camStatus = "live";
@@ -3585,197 +5010,62 @@
                 <div class="stage-hint faint">
                   <Icon name="camera" />
                   <span>
-                    {`${activePipe.cameraIds.join(" + ")} · awaiting live video frames`}
+                    {realCameras.length === 0
+                      ? "No camera detected on this board"
+                      : `${activeCamera?.name ?? activePipe.cameraIds.join(" + ")} · awaiting live video`}
                   </span>
                 </div>
               </div>
             {/if}
 
+            <!-- Subtle Geometric Overlays ONLY (zero giant opaque cards!) -->
             {#if showOverlay && tagsMatchActivePreview && liveDetections.length > 0}
               {@render annotatedOverlaySvg(false)}
             {/if}
             {#if showOverlay && mlMatchesActivePreview}
               <MlOverlay ml={liveMlPayload} camera={activeCamera} />
             {/if}
+            {#if showOverlay && isSelectedDepthPipe}
+              <div class="depth-tint-ov" aria-hidden="true"></div>
+            {/if}
 
-            <!-- Subtle floating stage corner actions (Expand + Pop-out) -->
-            <div class="stage-corner-acts">
-              <button
-                type="button"
-                class="stage-icon-btn"
-                title={previewExpanded ? "Restore split view" : "Expand preview pane"}
-                aria-label={previewExpanded ? "Restore split view" : "Expand preview pane"}
-                onclick={() => (previewExpanded = !previewExpanded)}
-              >
-                <Icon name={previewExpanded ? "minimize" : "maximize"} />
-              </button>
-              <button
-                type="button"
-                class="stage-icon-btn"
-                data-pipeline-popout
-                title="Pop out pipeline preview into standalone window"
-                aria-label="Pop out preview"
-                onclick={popoutPipelinePreview}
-              >
-                <Icon name="external" />
-              </button>
-            </div>
-
-            <div class="stage-hud mono">
-              <span class="hud-pill {isActiveRunning ? 'ok' : 'neu'}">
-                {#if previewStreamLive}
-                  LIVE
-                {:else if isActiveRunning}
-                  {isSelectedMlPipe ? "AI · RUNNING" : isSelectedDepthPipe ? "DEPTH · RUNNING" : "RUNNING"}
-                {:else}
-                  STORED
+            <!-- ONE clean compact top-right FPS / resolution pill (single line, zero collision) -->
+            <div class="stage-rate-pill mono" class:live={!paused && (previewStreamLive || camStatus === "live")}>
+              {#if !paused && isDetectionsLive && resultRate !== null && streamFps > 0}
+                <span data-pipeline-rates>camera {Math.round(streamFps)} fps · results {Math.round(resultRate)}/s</span>
+                {#if streamLatencyMs !== null}
+                  <span>·</span>
+                  <span data-stream-latency>{Math.round(streamLatencyMs)} ms</span>
                 {/if}
-              </span>
-              <span class="hud-pill neu">
-                {#if isSelectedMlPipe}
-                  {liveMlPayload?.classes?.length ? `${liveMlPayload.classes.length} classes` : liveMlPayload?.detections?.length ? `${liveMlPayload.detections.length} objects` : "Awaiting inference"}
-                {:else if isSelectedDepthPipe}
-                  Depth &amp; 3D Map
-                {:else}
-                  {`${pipelineKind === "fiducial" ? activeTagFamily : "HSV / Contour"} · ${liveDetections.length} ${liveDetections.length === 1 ? "tag" : "tags"}`}
-                {/if}
-              </span>
-              <span class="hud-pill {previewStreamLive || camStatus === 'live' ? 'ok' : 'neu'}" data-pipeline-rates>
-                {camStatus === "live" && streamFps > 0 ? `camera ${streamFps} fps` : `${estFps} fps est`}{resultRateText ? ` · ${resultRateText}` : ""}
-              </span>
-            </div>
-          </div>
-
-          {#if !previewExpanded}
-            <!-- Pointer-Captured Horizontal Splitter between Video Preview & Live Results -->
-            <div
-              class="split-bar-h"
-              class:dragging={activeSplitDrag === "simple-h"}
-              role="separator"
-              aria-orientation="horizontal"
-              aria-label="Resize pipeline preview height"
-              onpointerdown={(e) => startSplitDrag("simple-h", e)}
-              onpointermove={moveSplitDrag}
-              onpointerup={endSplitDrag}
-              onpointercancel={endSplitDrag}
-            >
-              <span class="split-grip-h"></span>
-            </div>
-
-            <!-- Modality-Aware Live Results Card -->
-            <div class="det-card" style="height:{simpleDetHeight}px">
-              {#if isSelectedMlPipe}
-                <div class="det-head">
-                  <b>Live AI Output</b>
-                  <span class="chip {liveMlPayload ? 'ok' : 'neu'} mono">
-                    {liveMlPayload ? `${liveMlFps > 0 ? `${liveMlFps} fps` : `${totalMs.toFixed(1)} ms`} · ${(liveMlPayload.accelerator ?? "CPU").toUpperCase()}` : "Standby"}
-                  </span>
-                  <span class="sp"></span>
-                  <button type="button" class="btn sm quiet" onclick={openModelsModal}>
-                    <Icon name="chip" />Models
-                  </button>
-                  <span class="faint mono" style="font-size:10.5px">
-                    Frame time: {totalMs.toFixed(2)} ms ({totalUs} µs)
-                  </span>
-                </div>
-                <div class="det-tbl mono">
-                  {#if liveMlPayload?.classes && liveMlPayload.classes.length > 0}
-                    <div class="det-row det-h">
-                      <span>Class</span><span>Confidence</span><span>Accel</span><span>Stage Timing</span><span>Camera</span>
-                    </div>
-                    {#each liveMlPayload.classes.slice(0, 5) as cls, idx (idx)}
-                      <div class="det-row">
-                        <b>{cls.label ?? `class ${cls.class_id ?? idx}`}</b>
-                        <span class="ok-txt">{Math.round((cls.confidence ?? 0) * 100)}%</span>
-                        <span>{(liveMlPayload.accelerator ?? "cpu").toUpperCase()}</span>
-                        <span>{liveMlInferUs > 0 ? `${(liveMlInferUs / 1000).toFixed(1)} ms infer` : "—"}</span>
-                        <span class="faint ell">{liveMlPayload.camera ?? activeCamera?.name ?? "—"}</span>
-                      </div>
-                    {/each}
-                  {:else if liveMlPayload?.detections && liveMlPayload.detections.length > 0}
-                    <div class="det-row det-h">
-                      <span>Object</span><span>Confidence</span><span>Box (x1, y1, x2, y2)</span><span>Accel</span><span>Camera</span>
-                    </div>
-                    {#each liveMlPayload.detections.slice(0, 5) as d, idx (idx)}
-                      <div class="det-row">
-                        <b>{d.label ?? `class ${d.class_id ?? idx}`}</b>
-                        <span class="ok-txt">{Math.round((d.confidence ?? 0) * 100)}%</span>
-                        <span>{Array.isArray(d.bbox) ? d.bbox.map((v) => Math.round(Number(v))).join(", ") : "—"}</span>
-                        <span>{(liveMlPayload.accelerator ?? "cpu").toUpperCase()}</span>
-                        <span class="faint ell">{liveMlPayload.camera ?? activeCamera?.name ?? "—"}</span>
-                      </div>
-                    {/each}
-                  {:else}
-                    <div class="faint" style="padding:10px 0;font-size:11px">
-                      {isActiveRunning ? "Waiting for live AI inference output from board…" : "Activate this AI pipeline to stream live classifications or bounding boxes."}
-                    </div>
-                  {/if}
-                </div>
-              {:else if isSelectedDepthPipe}
-                <div class="det-head">
-                  <b>Live Depth &amp; 3D Output</b>
-                  <span class="chip {isActiveRunning ? 'ok' : 'neu'} mono">
-                    {isActiveRunning ? "Streaming" : "Stored"}
-                  </span>
-                  <span class="sp"></span>
-                  {#if onNavigate}
-                    <button type="button" class="btn sm pri" onclick={() => onNavigate("depth3d")}>
-                      <Icon name="cube" />Open Depth Overlay →
-                    </button>
-                  {/if}
-                  <span class="faint mono" style="font-size:10.5px">
-                    Frame time: {totalMs.toFixed(2)} ms ({totalUs} µs)
-                  </span>
-                </div>
-                <div class="faint mono" style="padding:10px 12px;font-size:11px;line-height:1.5">
-                  Stereo depth grids &amp; 3D point clouds publish over Orion to the <b>3D &amp; Depth</b> workspace. Source camera: <b>{depthSourceCamera ?? activeCamera?.name ?? activePipe.cameraIds.join(", ")}</b>.
-                </div>
               {:else}
-                <div class="det-head">
-                  <b>Live Detections</b>
-                  <span class="chip {isDetectionsLive ? 'ok' : 'neu'} mono">
-                    {liveDetections.length} {liveDetections.length === 1 ? "tag" : "tags"}{isDetectionsLive ? " · live" : ""}
-                  </span>
-                  <span class="sp"></span>
-                  <span class="faint mono" style="font-size:10.5px">
-                    Frame time: {totalMs.toFixed(2)} ms ({totalUs} µs)
-                  </span>
-                </div>
-                <div class="det-tbl mono">
-                  <div class="det-row det-h">
-                    <span>Target</span><span>Family</span><span>Pose (X, Y, Z)</span><span>Yaw</span><span>Ham / Margin</span>
-                  </div>
-                  {#if liveDetections.length === 0}
-                    <div class="faint" style="padding:10px 0;font-size:11px">
-                      No fiducial targets currently detected in view.
-                    </div>
-                  {:else}
-                    {#each liveDetections as d (d.id)}
-                      <div class="det-row">
-                        <b>{d.label}</b>
-                        <span>{d.family}</span>
-                        <span>{d.poseX.toFixed(2)}, {d.poseY.toFixed(2)}, {d.poseZ.toFixed(2)} m</span>
-                        <span>{d.yawDeg.toFixed(1)}°</span>
-                        <span class="ok-txt">
-                          {d.hamming !== undefined ? `h:${d.hamming} · ` : ""}{d.margin.toFixed(1)}
-                        </span>
-                      </div>
-                    {/each}
-                  {/if}
-                </div>
+                <span data-stream-fps>{paused ? "Paused" : stageRateBadge}</span>
+                {#if !paused && streamLatencyMs !== null}
+                  <span>·</span>
+                  <span data-stream-latency>{Math.round(streamLatencyMs)} ms</span>
+                {/if}
               {/if}
             </div>
-          {/if}
+
+            {#if previewExpanded}
+              <button
+                type="button"
+                class="stage-restore-btn"
+                title="Show controls panel"
+                onclick={() => (previewExpanded = false)}
+              >
+                <Icon name="sliders" />Controls
+              </button>
+            {/if}
+          </div>
         </div>
 
         {#if !previewExpanded}
-          <!-- Pointer-Captured Vertical Splitter between Preview Stage & Graph I/O Parameters -->
           <div
             class="split-bar-v"
             class:dragging={activeSplitDrag === "simple-v"}
             role="separator"
             aria-orientation="vertical"
-            aria-label="Resize pipeline preview width"
+            aria-label="Resize controls panel width"
             onpointerdown={(e) => startSplitDrag("simple-v", e)}
             onpointermove={moveSplitDrag}
             onpointerup={endSplitDrag}
@@ -3784,161 +5074,346 @@
             <span class="split-grip-v"></span>
           </div>
 
-          <!-- Clean Primary Controls + Collapsed Advanced Disclosure -->
+          <!-- ONE Calm Right-Hand Simple Panel (280–310 px, collapsible): Output · Pipeline · Camera -->
           <aside class="simple-tune" data-pipeline-simple-io>
             <div class="tune-head">
-              <b>Controls</b>
-              <span class="sp"></span>
               <button
                 type="button"
-                class="btn sm {showModelsModal ? 'pri' : 'quiet'}"
-                data-models-btn
-                title="Manage on-board AI models (/data/models)"
-                onclick={openModelsModal}
+                class="btn sm quiet"
+                data-stream-pause
+                disabled={!activeCamera}
+                title={paused ? "Resume live video" : "Freeze current frame"}
+                onclick={togglePauseStream}
               >
-                <Icon name="cube" />Models
+                <Icon name={paused ? "play" : "pause"} />{paused ? "Resume" : "Pause"}
               </button>
               <button
                 type="button"
                 class="btn sm quiet"
-                title="Open underlying node graph editor"
-                onclick={() => (viewMode = "graph")}
+                disabled={!activeCamera || savingSnapshot}
+                title="Save camera snapshot"
+                onclick={() => void saveCameraSnapshot()}
               >
-                <Icon name="layers" />Graph
+                <Icon name="camera" />Snap
+              </button>
+              <button
+                type="button"
+                class="btn sm {showOverlay ? '' : 'quiet'}"
+                title={showOverlay ? "Hide geometric overlays" : "Show geometric overlays"}
+                onclick={() => (showOverlay = !showOverlay)}
+              >
+                <Icon name={showOverlay ? "eye" : "eyeOff"} />{showOverlay ? "Overlay" : "Raw"}
+              </button>
+              <span class="sp"></span>
+              <button
+                type="button"
+                class="btn sm quiet ph-icon-btn"
+                data-pipeline-popout
+                title="Pop out camera preview"
+                aria-label="Pop out preview"
+                onclick={popoutPipelinePreview}
+              >
+                <Icon name="external" />
+              </button>
+              <button
+                type="button"
+                class="btn sm quiet ph-icon-btn"
+                title="Collapse controls panel"
+                aria-label="Collapse controls panel"
+                onclick={() => (previewExpanded = true)}
+              >
+                <Icon name="maximize" />
               </button>
             </div>
+
             <div class="tune-scroll">
-              <!-- Graph Inputs (clean Camera / Sensor selectors) -->
-              {#if graphInputNodes.length > 0}
-                <div class="tune-group">
-                  <div class="tune-g-title">
-                    <span>Input Source</span>
+              <!-- 1. Compact Live Output Readout -->
+              <section class="sec-card">
+                <button
+                  type="button"
+                  class="sec-hdr"
+                  aria-expanded={openSecOutput}
+                  onclick={() => (openSecOutput = !openSecOutput)}
+                >
+                  <span class="sec-chev" class:open={openSecOutput}>▸</span>
+                  <span class="sec-title">Live Output</span>
+                  <span class="sp"></span>
+                  <span class="sec-meta mono">
+                    {#if isSelectedMlPipe}
+                      {#if liveMlPayload?.classes?.length}
+                        Top {Math.min(5, liveMlPayload.classes.length)}
+                      {:else if liveMlPayload?.detections?.length}
+                        {liveMlPayload.detections.length} obj
+                      {:else}
+                        {isActiveRunning ? "Waiting" : "Idle"}
+                      {/if}
+                    {:else if isSelectedDepthPipe}
+                      {isActiveRunning ? "Depth" : "Idle"}
+                    {:else}
+                      {liveDetections.length} {liveDetections.length === 1 ? "tag" : "tags"}
+                    {/if}
+                  </span>
+                </button>
+
+                {#if openSecOutput}
+                  <div class="sec-body">
+                    {#if isSelectedMlPipe}
+                      {#if liveMlPayload?.classes && liveMlPayload.classes.length > 0}
+                        <div class="ml-bar-list" data-ml-classes>
+                          {#each liveMlPayload.classes.slice(0, 5) as cls, idx (idx)}
+                            {@const pct = Math.max(0, Math.min(100, Math.round((cls.confidence ?? 0) * 100)))}
+                            <div class="ml-bar-row">
+                              <span class="ml-bar-lbl ell" title={cls.label ?? `class ${cls.class_id ?? idx}`}>
+                                {cls.label ?? `class ${cls.class_id ?? idx}`}
+                              </span>
+                              <div class="ml-bar-track">
+                                <div
+                                  class="ml-bar-fill"
+                                  style="width:{pct}%;background:{mlClassColor(cls.class_id, idx)}"
+                                ></div>
+                              </div>
+                              <span class="ml-bar-pct mono">{pct}%</span>
+                            </div>
+                          {/each}
+                        </div>
+                      {:else if liveMlPayload?.detections && liveMlPayload.detections.length > 0}
+                        <div class="out-det-list">
+                          {#each liveMlPayload.detections.slice(0, 6) as d, idx (idx)}
+                            <div class="out-det-row mono">
+                              <span class="out-dot" style="background:{mlClassColor(d.class_id, idx)}"></span>
+                              <span class="ell">{d.label ?? `class ${d.class_id ?? idx}`}</span>
+                              <span class="sp"></span>
+                              <span class="ok-txt">{Math.round((d.confidence ?? 0) * 100)}%</span>
+                            </div>
+                          {/each}
+                        </div>
+                      {:else}
+                        <div class="sec-empty">
+                          {isActiveRunning
+                            ? "Waiting for live inference output…"
+                            : "Start this pipeline to view live classifications or detections."}
+                        </div>
+                      {/if}
+                      {#if liveMlAccelLabel || liveMlTimingStages.length > 0}
+                        <div class="ml-meta-foot mono" data-ml-timing>
+                          {#if liveMlAccelLabel}
+                            <span class="ml-accel-tag">{liveMlAccelLabel}</span>
+                          {/if}
+                          {#each liveMlTimingStages as st (st.key)}
+                            <span>{st.label} {st.ms < 10 ? st.ms.toFixed(1) : Math.round(st.ms)}ms</span>
+                          {/each}
+                        </div>
+                      {/if}
+                    {:else if isSelectedDepthPipe}
+                      <div class="sec-empty">
+                        Depth stream active on <b>{depthSourceCamera ?? activeCamera?.name ?? activePipe.cameraIds.join(", ")}</b>.
+                      </div>
+                      {#if onNavigate}
+                        <button type="button" class="btn sm quiet" style="align-self:flex-start" onclick={() => onNavigate("depth3d")}>
+                          <Icon name="cube" />Open 3D &amp; Depth →
+                        </button>
+                      {/if}
+                    {:else if liveDetections.length > 0}
+                      <div class="out-det-list">
+                        {#each liveDetections.slice(0, 6) as d (d.id)}
+                          <div class="out-det-row mono">
+                            <b>{d.label}</b>
+                            <span class="faint">{d.distM.toFixed(2)}m</span>
+                            <span class="sp"></span>
+                            <span class="faint">{d.yawDeg.toFixed(1)}°</span>
+                            <span class="ok-txt">m:{d.margin.toFixed(0)}</span>
+                          </div>
+                        {/each}
+                      </div>
+                    {:else}
+                      <div class="sec-empty">
+                        {isActiveRunning ? "No targets currently in view." : "Start pipeline to stream live detections."}
+                      </div>
+                    {/if}
+                    {#if isActiveRunning}
+                      <div class="ml-meta-foot mono" data-pipeline-timing>
+                        <span>{totalMs.toFixed(1)} ms · {estFps} fps{isHeatmapLive ? " · live" : ""}</span>
+                      </div>
+                    {/if}
                   </div>
-                  <div class="tune-params">
-                    {#each graphInputNodes as srcNode (srcNode.uid)}
-                      {#if isSingleCamNode(srcNode.catalogId)}
-                        <label class="ie-field">
-                          <span class="ie-lbl">Camera</span>
+                {/if}
+              </section>
+
+              <!-- 2. Active Pipeline Controls -->
+              <section class="sec-card">
+                <div class="sec-hdr-row">
+                  <button
+                    type="button"
+                    class="sec-hdr"
+                    style="flex:1"
+                    aria-expanded={openSecPipeline}
+                    onclick={() => (openSecPipeline = !openSecPipeline)}
+                  >
+                    <span class="sec-chev" class:open={openSecPipeline}>▸</span>
+                    <span class="sec-title">Pipeline Controls</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="btn sm quiet sec-hdr-act"
+                    data-models-btn
+                    title="Manage on-board AI models (/data/models)"
+                    onclick={openModelsModal}
+                  >
+                    <Icon name="cube" />Models
+                  </button>
+                </div>
+
+                {#if openSecPipeline}
+                  <div class="sec-body">
+                    {#if simpleParamSplit.primary.length > 0}
+                      <div class="tune-params">
+                        {#each simpleParamSplit.primary as item (`${item.node.uid}-${item.param.key}`)}
+                          {@render paramEditor(item.node, item.param)}
+                        {/each}
+                      </div>
+                    {:else}
+                      <div class="sec-empty">No primary parameters exposed by this pipeline.</div>
+                    {/if}
+
+                    {#if simpleParamSplit.advanced.length > 0 || graphOutputNodes.length > 0}
+                      <details class="adv-disclosure">
+                        <summary class="adv-summary">
+                          <span>Advanced ({simpleParamSplit.advanced.length} params{graphOutputNodes.length > 0 ? ` · ${graphOutputNodes.length} outputs` : ""})</span>
+                        </summary>
+                        <div class="adv-body">
+                          {#each simpleParamSplit.advanced as item (`${item.node.uid}-${item.param.key}`)}
+                            {@render paramEditor(item.node, item.param)}
+                          {/each}
+                          {#if graphOutputNodes.length > 0}
+                            <div class="adv-outs">
+                              <span class="ie-lbl">Published Outputs</span>
+                              {#each graphOutputNodes as outNode (outNode.uid)}
+                                <div class="io-out-row mono">
+                                  <span class="ell">{outNode.name}</span>
+                                  <span class="faint">{outNode.inputs.map((i) => i.name).join(", ") || "stream"}</span>
+                                </div>
+                              {/each}
+                            </div>
+                          {/if}
+                        </div>
+                      </details>
+                    {/if}
+                  </div>
+                {/if}
+              </section>
+
+              <!-- 3. Camera Controls (Merged from Cameras workspace) -->
+              <section class="sec-card">
+                <button
+                  type="button"
+                  class="sec-hdr"
+                  aria-expanded={openSecCamera}
+                  onclick={() => (openSecCamera = !openSecCamera)}
+                >
+                  <span class="sec-chev" class:open={openSecCamera}>▸</span>
+                  <span class="sec-title">Camera Controls</span>
+                  <span class="sp"></span>
+                  <span class="sec-meta mono ell" style="max-width:110px">
+                    {activeCamera?.name ?? "None"}
+                  </span>
+                </button>
+
+                {#if openSecCamera}
+                  <div class="sec-body">
+                    {#if realCameras.length === 0}
+                      <div class="sec-empty">No cameras detected on this board.</div>
+                    {:else}
+                      <label class="param-sel-row">
+                        <span class="param-sel-lbl">Camera Source</span>
+                        <select
+                          class="sel param-sel mono"
+                          aria-label="Camera source"
+                          data-camera-select
+                          value={activeCamera?.id ?? ""}
+                          onchange={(e) => selectCameraSource((e.currentTarget as HTMLSelectElement).value)}
+                        >
+                          {#each realCameras as cam (cam.id)}
+                            <option value={cam.id}>
+                              {cam.id === activeCamera?.id && naturalRes ? `${cam.name} · ${naturalRes}` : cam.name}
+                            </option>
+                          {/each}
+                        </select>
+                      </label>
+
+                      {#if styxModes.length > 0}
+                        <label class="param-sel-row">
+                          <span class="param-sel-lbl">Resolution &amp; Format</span>
                           <select
-                            class="sel mono"
-                            value={nodeStringParam(srcNode, "camera", liveCameraOptions[0]?.id ?? "cam0")}
-                            onchange={(e) =>
-                              setNodeBindingParam(
-                                srcNode,
-                                "camera",
-                                "Camera Source",
-                                (e.currentTarget as HTMLSelectElement).value,
-                                liveCameraOptions.map((c) => c.id),
-                              )}
+                            class="sel param-sel mono"
+                            aria-label="Camera resolution and format"
+                            value={activeModeIndex}
+                            onchange={(e) => void switchCamMode(Number((e.currentTarget as HTMLSelectElement).value))}
                           >
-                            {#each liveCameraOptions as opt (opt.id)}
-                              <option value={opt.id}>{opt.label}</option>
-                            {/each}
-                          </select>
-                        </label>
-                      {:else if isStereoCamNode(srcNode.catalogId)}
-                        <label class="ie-field">
-                          <span class="ie-lbl">Left Camera</span>
-                          <select
-                            class="sel mono"
-                            value={nodeStringParam(srcNode, "left_camera", liveCameraOptions[0]?.id ?? "cam0")}
-                            onchange={(e) =>
-                              setNodeBindingParam(
-                                srcNode,
-                                "left_camera",
-                                "Left Camera",
-                                (e.currentTarget as HTMLSelectElement).value,
-                                liveCameraOptions.map((c) => c.id),
-                              )}
-                          >
-                            {#each liveCameraOptions as opt (opt.id)}
-                              <option value={opt.id}>{opt.label}</option>
-                            {/each}
-                          </select>
-                        </label>
-                        <label class="ie-field">
-                          <span class="ie-lbl">Right Camera</span>
-                          <select
-                            class="sel mono"
-                            value={nodeStringParam(srcNode, "right_camera", liveCameraOptions[1]?.id ?? liveCameraOptions[0]?.id ?? "cam1")}
-                            onchange={(e) =>
-                              setNodeBindingParam(
-                                srcNode,
-                                "right_camera",
-                                "Right Camera",
-                                (e.currentTarget as HTMLSelectElement).value,
-                                liveCameraOptions.map((c) => c.id),
-                              )}
-                          >
-                            {#each liveCameraOptions as opt (opt.id)}
-                              <option value={opt.id}>{opt.label}</option>
-                            {/each}
-                          </select>
-                        </label>
-                      {:else if isDynamicLemnosNode(srcNode.catalogId)}
-                        <label class="ie-field">
-                          <span class="ie-lbl">Sensor</span>
-                          <select
-                            class="sel mono"
-                            value={nodeStringParam(srcNode, "device", liveSensorOptions[0]?.id ?? "lemnos.imu")}
-                            onchange={(e) =>
-                              setNodeBindingParam(
-                                srcNode,
-                                "device",
-                                "Sensor Device",
-                                (e.currentTarget as HTMLSelectElement).value,
-                                liveSensorOptions.map((s) => s.id),
-                              )}
-                          >
-                            {#each liveSensorOptions as opt (opt.id)}
-                              <option value={opt.id}>{opt.label}</option>
+                            {#each styxModes as m (m.index)}
+                              <option value={m.index}>{m.label}</option>
                             {/each}
                           </select>
                         </label>
                       {/if}
-                    {/each}
-                  </div>
-                </div>
-              {/if}
 
-              <!-- Core Primary Parameters (calm, focused tuning) -->
-              {#if simpleParamSplit.primary.length > 0}
-                <div class="tune-group">
-                  <div class="tune-g-title">
-                    <span>Tuning</span>
-                  </div>
-                  <div class="tune-params">
-                    {#each simpleParamSplit.primary as item (`${item.node.uid}-${item.param.key}`)}
-                      {@render paramEditor(item.node, item.param)}
-                    {/each}
-                  </div>
-                </div>
-              {/if}
+                      {#if isStyxTopic}
+                        <div class="cam-quick-row">
+                          <button
+                            type="button"
+                            class="btn sm {recording ? 'danger' : 'quiet'}"
+                            disabled={!online}
+                            onclick={() => void toggleCamRecord()}
+                          >
+                            <Icon name={recording ? "stop" : "camera"} />{recording ? "Stop Rec" : "Record"}
+                          </button>
+                          {#if modifiedIspCount > 0}
+                            <button
+                              type="button"
+                              class="btn sm quiet"
+                              disabled={!online || resettingAllIsp}
+                              onclick={() => void resetAllCamIspDefaults()}
+                            >
+                              Reset ISP ({modifiedIspCount})
+                            </button>
+                          {/if}
+                        </div>
+                      {/if}
 
-              <!-- Secondary Parameters & Graph Outputs tucked neatly behind Advanced disclosure -->
-              {#if simpleParamSplit.advanced.length > 0 || graphOutputNodes.length > 0}
-                <details class="adv-disclosure">
-                  <summary class="adv-summary">
-                    <span>Advanced ({simpleParamSplit.advanced.length} params{graphOutputNodes.length > 0 ? ` · ${graphOutputNodes.length} outputs` : ""})</span>
-                  </summary>
-                  <div class="adv-body">
-                    {#each simpleParamSplit.advanced as item (`${item.node.uid}-${item.param.key}`)}
-                      {@render paramEditor(item.node, item.param)}
-                    {/each}
-                    {#if graphOutputNodes.length > 0}
-                      <div class="adv-outs">
-                        <span class="ie-lbl">Published Outputs</span>
-                        {#each graphOutputNodes as outNode (outNode.uid)}
-                          <div class="io-out-row mono">
-                            <span class="ell">{outNode.name}</span>
-                            <span class="faint">{outNode.inputs.map((i) => i.name).join(", ") || "stream"}</span>
+                      {#if styxLoading}
+                        <div class="sec-empty">Loading camera controls…</div>
+                      {:else if primaryIspControls.length > 0 || secondaryIspControls.length > 0 || ispDeviceControls.length > 0}
+                        {#if primaryIspControls.length > 0}
+                          <div class="tune-params">
+                            {#each primaryIspControls as ctl (ctl.name)}
+                              {@render renderCamStdControl(ctl)}
+                            {/each}
                           </div>
-                        {/each}
-                      </div>
+                        {/if}
+
+                        {#if secondaryIspControls.length > 0 || ispDeviceControls.length > 0}
+                          <details class="adv-disclosure" open={primaryIspControls.length === 0}>
+                            <summary class="adv-summary">
+                              <span>More camera settings ({secondaryIspControls.length + ispDeviceControls.length})</span>
+                            </summary>
+                            <div class="adv-body">
+                              {#each secondaryIspControls as ctl (ctl.name)}
+                                {@render renderCamStdControl(ctl)}
+                              {/each}
+                              {#each ispDeviceControls as dctl (dctl.id)}
+                                {@render renderCamDevControl(dctl)}
+                              {/each}
+                            </div>
+                          </details>
+                        {/if}
+                      {:else if !isStyxTopic && boardCameraActions.length === 0}
+                        <div class="sec-empty">No hardware camera controls exposed for this source.</div>
+                      {:else if !styxLoaded}
+                        <div class="sec-empty">No adjustable sensor controls reported by camera.</div>
+                      {/if}
                     {/if}
                   </div>
-                </details>
-              {/if}
+                {/if}
+              </section>
             </div>
           </aside>
         {/if}
@@ -4702,7 +6177,7 @@
           <Icon name="upload" />Upload Model / Labels
           <input
             type="file"
-            accept=".tflite,.onnx,.txt,.labels,.json"
+            accept=".rknn,.tflite,.onnx,.txt,.labels,.json"
             style="display:none"
             disabled={modelsBusy}
             data-models-upload-input
@@ -4729,20 +6204,20 @@
           <div class="faint" style="padding:20px;text-align:center">Loading models from {boardName}…</div>
         {:else if boardModels.length === 0}
           <div class="faint" style="padding:24px;text-align:center">
-            No AI models stored in <code>/data/models</code> yet. Click <b>Upload Model / Labels</b> above to deploy a <code>.tflite</code> model.
+            No AI models stored in <code>/data/models</code> yet. Click <b>Upload Model / Labels</b> above to deploy a model.
           </div>
         {:else}
           {#each boardModels as entry (entry.name)}
             <div class="model-row" data-model-row={entry.name}>
               <div class="model-meta">
                 <div class="model-name mono">
-                  <span class="chip {entry.kind === 'tflite' || entry.kind === 'onnx' ? 'acc' : 'neu'} mono" style="font-size:10px;padding:1px 5px">{entry.kind}</span>
+                  <span class="chip {entry.kind === 'rknn' || entry.kind === 'tflite' || entry.kind === 'onnx' ? 'acc' : 'neu'} mono" style="font-size:10px;padding:1px 5px">{entry.kind}</span>
                   <span class="ell">{entry.name}</span>
                 </div>
                 <div class="faint mono" style="font-size:11px">{entry.path} · {formatModelBytes(entry.size_bytes)}</div>
               </div>
               <div class="model-acts">
-                {#if entry.kind === "tflite" || entry.kind === "onnx"}
+                {#if entry.kind === "rknn" || entry.kind === "tflite" || entry.kind === "onnx"}
                   <button
                     type="button"
                     class="btn sm pri"
@@ -5430,7 +6905,7 @@
     color: var(--fg-muted);
   }
 
-  /* ── Main Header & Runtime Status ── */
+  /* ── Main Header (ONE clean 40 px single-row top bar) ── */
   .pipe-main {
     display: flex;
     flex-direction: column;
@@ -5440,56 +6915,641 @@
   }
   .pipe-ph {
     flex: none;
-    height: auto;
-    min-height: 38px;
-    padding: 5px 10px;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-  .pipe-ph.is-simple {
+    height: 40px;
+    min-height: 40px;
+    padding: 0 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
     flex-wrap: nowrap;
-    overflow-x: hidden;
+    gap: 8px;
+    position: relative;
+    z-index: 16;
   }
-  .pipe-picker-wrap {
-    display: inline-flex;
+  .ph-left {
+    min-width: 0;
+    flex: 1;
+    display: flex;
     align-items: center;
     gap: 6px;
-    min-width: 0;
+    overflow: visible;
+  }
+  .ph-right {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .ph-icon-btn {
+    padding: 0 6px;
+    flex-shrink: 0;
+  }
+  .pipe-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
   }
   .pipe-picker {
     height: 26px;
-    max-width: 196px;
+    min-width: 96px;
+    max-width: 200px;
+    flex: 0 1 196px;
     font-weight: 600;
     font-size: 12px;
     padding: 0 24px 0 8px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    overflow: hidden;
   }
-  .stage-corner-acts {
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .status-pill.live {
+    background: var(--ok-bg);
+    color: var(--ok-fg);
+    border: 1px solid rgba(16, 185, 129, 0.32);
+  }
+  .status-pill.idle {
+    background: var(--inset);
+    color: var(--fg-muted);
+    border: 1px solid var(--hairline);
+  }
+  .live-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--ok-fg);
+    flex-shrink: 0;
+  }
+  .idle-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--fg-faint);
+    flex-shrink: 0;
+  }
+  .live-dot-sm {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--ok-fg);
+    flex-shrink: 0;
+  }
+  .runs-pop-wrap {
+    position: relative;
+    flex-shrink: 0;
+  }
+  .runs-pill {
+    height: 22px;
+    padding: 0 7px;
+    border-radius: 999px;
+    border: 1px solid var(--hairline);
+    background: var(--inset);
+    color: var(--fg-muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .runs-pill:hover {
+    color: var(--fg);
+    border-color: var(--glass-border-strong);
+    background: var(--glass-hover);
+  }
+  .runs-pop {
     position: absolute;
-    top: 8px;
-    right: 8px;
-    z-index: 4;
+    left: 0;
+    top: calc(100% + 5px);
+    width: 220px;
+    padding: 5px;
+    border-radius: var(--r);
+    border: 1px solid var(--glass-border-strong);
+    background: var(--glass-strong, var(--glass));
+    backdrop-filter: blur(12px);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.36);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    z-index: 40;
+  }
+  .runs-pop-hdr {
+    padding: 3px 6px 4px;
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--fg-faint);
+  }
+  .runs-pop-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .runs-pop-sel {
+    flex: 1;
+    min-width: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    padding: 0 7px;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    font-size: 11.5px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .runs-pop-sel:hover,
+  .runs-pop-sel.on {
+    background: var(--glass-hover);
+  }
+  .runs-pop-stop {
+    width: 24px;
+    height: 24px;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--fg-muted);
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .runs-pop-stop:hover {
+    color: var(--err-fg);
+    background: color-mix(in srgb, var(--err-fg) 14%, transparent);
+  }
+  .mode-seg {
+    display: inline-flex;
+    gap: 2px;
+    padding: 2px;
+    border-radius: var(--r);
+    background: var(--bg);
+    border: 1px solid var(--hairline);
+    flex-shrink: 0;
+  }
+  .graph-subbar {
+    flex: none;
+    height: 32px;
+    padding: 0 10px;
     display: flex;
     align-items: center;
     gap: 5px;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--inset);
+    overflow-x: auto;
+    scrollbar-width: none;
   }
-  .stage-icon-btn {
-    width: 26px;
-    height: 26px;
-    border-radius: 5px;
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    background: rgba(10, 14, 22, 0.72);
+  .graph-subbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* ── Simple View & Clean Unobstructed Stage ── */
+  .simple-grid {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 5px 296px;
+    grid-template-rows: minmax(0, 1fr);
+    overflow: hidden;
+  }
+  .simple-grid.expanded {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  @media (max-width: 820px) {
+    .simple-grid {
+      grid-template-columns: minmax(0, 1fr) !important;
+      overflow-y: auto;
+    }
+    .split-bar-v {
+      display: none;
+    }
+    .simple-stage-col {
+      min-height: 240px;
+      border-bottom: 1px solid var(--hairline);
+    }
+  }
+  .simple-stage-col {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+  }
+  .simple-video {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    background: #06080c;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+  .simple-img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+  }
+  .stage-synthetic {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .stage-grid-bg {
+    position: absolute;
+    inset: 0;
+    background-color: #070a10;
+    background-image:
+      linear-gradient(to right, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+    background-size: 32px 32px;
+  }
+  .stage-hint {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: rgba(11, 15, 22, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+  }
+  .annot-svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 3;
+  }
+  .depth-tint-ov {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 2;
+    background: radial-gradient(circle at 50% 50%, rgba(6, 182, 212, 0.06) 0%, rgba(14, 116, 144, 0.18) 100%);
+    box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.28);
+  }
+  .stage-rate-pill {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    z-index: 8;
+    pointer-events: none;
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    background: rgba(9, 12, 18, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.14);
     color: #e2e8f0;
+    backdrop-filter: blur(6px);
+  }
+  .stage-rate-pill.live {
+    border-color: rgba(16, 185, 129, 0.42);
+    color: #a7f3d0;
+  }
+  .stage-restore-btn {
+    position: absolute;
+    right: 10px;
+    bottom: 10px;
+    z-index: 9;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(11, 15, 22, 0.84);
+    color: #f8fafc;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    backdrop-filter: blur(8px);
+  }
+  .stage-restore-btn:hover {
+    border-color: var(--accent);
+    background: rgba(18, 24, 36, 0.94);
+  }
+
+  /* Pointer-Captured Vertical Splitter */
+  .split-bar-v {
+    width: 5px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: ew-resize;
+    background: var(--inset);
+    border-left: 1px solid var(--hairline);
+    border-right: 1px solid var(--hairline);
+    touch-action: none;
+    user-select: none;
+    transition: background 0.12s;
+  }
+  .split-bar-v:hover,
+  .split-bar-v.dragging {
+    background: var(--accent-tint);
+  }
+  .split-grip-v {
+    width: 2px;
+    height: 36px;
+    border-radius: 999px;
+    background: var(--glass-border-strong);
+  }
+  .split-bar-v:hover .split-grip-v,
+  .split-bar-v.dragging .split-grip-v {
+    background: var(--accent);
+  }
+
+  .ok-txt {
+    color: var(--ok-fg);
+  }
+
+  /* ── Calm Right-Hand Simple Panel (280–310 px) ── */
+  .simple-tune {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+    background: var(--inset);
+  }
+  .tune-head {
+    flex: none;
+    height: 36px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 8px;
+    border-bottom: 1px solid var(--hairline);
+  }
+  .tune-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .sec-card {
+    flex: none;
+    border-radius: var(--r);
+    border: 1px solid var(--hairline);
+    background: var(--glass);
+    overflow: hidden;
+  }
+  .sec-hdr-row {
+    display: flex;
+    align-items: center;
+    padding-right: 6px;
+  }
+  .sec-hdr {
+    width: 100%;
+    height: 32px;
+    padding: 0 9px;
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    font-size: 11.5px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    text-align: left;
+    min-width: 0;
+  }
+  .sec-hdr:hover {
+    background: var(--glass-hover);
+  }
+  .sec-hdr-act {
+    flex-shrink: 0;
+  }
+  .sec-chev {
+    font-size: 10px;
+    color: var(--fg-faint);
+    transition: transform 120ms ease;
+    flex-shrink: 0;
+  }
+  .sec-chev.open {
+    transform: rotate(90deg);
+  }
+  .sec-title {
+    white-space: nowrap;
+  }
+  .sec-meta {
+    font-size: 10px;
+    color: var(--fg-muted);
+    white-space: nowrap;
+  }
+  .sec-body {
+    padding: 8px 9px 10px;
+    border-top: 1px solid var(--hairline);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .sec-empty {
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--fg-faint);
+  }
+  .ml-bar-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .ml-bar-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 56px 32px;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+  }
+  .ml-bar-lbl {
+    color: var(--fg);
+    font-weight: 500;
+  }
+  .ml-bar-track {
+    height: 5px;
+    border-radius: 99px;
+    background: var(--inset);
+    overflow: hidden;
+  }
+  .ml-bar-fill {
+    height: 100%;
+    border-radius: 99px;
+  }
+  .ml-bar-pct {
+    text-align: right;
+    font-size: 10.5px;
+    color: var(--fg-muted);
+  }
+  .ml-meta-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    padding-top: 6px;
+    border-top: 1px solid var(--hairline);
+    font-size: 10px;
+    color: var(--fg-faint);
+  }
+  .ml-accel-tag {
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-size: 9.5px;
+    font-weight: 700;
+    background: var(--ok-bg);
+    color: var(--ok-fg);
+  }
+  .out-det-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .out-det-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    padding: 3px 6px;
+    border-radius: var(--r-sm);
+    background: var(--inset);
+  }
+  .out-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .tune-params {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .param-sel-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .param-sel-lbl {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--fg-muted);
+  }
+  .param-sel {
+    width: 100%;
+    min-width: 0;
+  }
+  .custom-path-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .cam-quick-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .cam-ctl-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 5px;
+  }
+  .cam-ctl-sel-wrap {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .cam-ctl-sel {
+    width: 100%;
+    min-width: 0;
+  }
+  .cam-chk-lbl {
+    flex: 1;
+    min-width: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11.5px;
+    color: var(--fg);
+    cursor: pointer;
+  }
+  .cam-ctl-range {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .cam-ctl-range.is-auto {
+    opacity: 0.85;
+  }
+  .cam-ctl-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .cam-auto-pill {
+    height: 18px;
+    padding: 0 6px;
+    border-radius: 999px;
+    border: 1px solid var(--hairline);
+    background: var(--inset);
+    color: var(--fg-muted);
+    font-size: 9.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .cam-auto-pill.on {
+    background: var(--ok-bg);
+    color: var(--ok-fg);
+    border-color: rgba(16, 185, 129, 0.38);
+  }
+  .cam-rst-btn {
+    width: 22px;
+    height: 22px;
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-sm);
+    background: var(--inset);
+    color: var(--fg-muted);
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+    flex-shrink: 0;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    cursor: pointer;
-    backdrop-filter: blur(6px);
-    transition: background 110ms ease, border-color 110ms ease;
   }
-  .stage-icon-btn:hover {
-    background: rgba(20, 26, 38, 0.92);
-    border-color: var(--accent);
-    color: #fff;
+  .cam-rst-btn:hover {
+    color: var(--fg);
+    border-color: var(--glass-border-strong);
   }
   .adv-disclosure {
     border: 1px solid var(--hairline);
@@ -5498,7 +7558,7 @@
     overflow: hidden;
   }
   .adv-summary {
-    padding: 7px 10px;
+    padding: 6px 9px;
     font-size: 11px;
     font-weight: 600;
     color: var(--fg-muted);
@@ -5522,7 +7582,7 @@
     transform: rotate(90deg);
   }
   .adv-body {
-    padding: 8px 10px 10px;
+    padding: 8px 9px 9px;
     border-top: 1px solid var(--hairline);
     display: flex;
     flex-direction: column;
@@ -5534,345 +7594,6 @@
     gap: 4px;
     padding-top: 4px;
     border-top: 1px solid var(--hairline);
-  }
-  .pipe-dot {
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
-    flex-shrink: 0;
-  }
-  .run-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 2px 8px;
-    border-radius: 999px;
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.04em;
-    white-space: nowrap;
-  }
-  .run-pill.is-active {
-    background: var(--ok-bg);
-    color: var(--ok-fg);
-    border: 1px solid rgba(16, 185, 129, 0.35);
-  }
-  .run-pill.is-stored {
-    background: var(--inset);
-    color: var(--fg-muted);
-    border: 1px solid var(--glass-border);
-  }
-  .live-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--ok-fg);
-    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7);
-    animation: pulse-dot 1.8s infinite;
-  }
-  .live-dot-sm {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--ok-fg);
-    flex-shrink: 0;
-  }
-  @keyframes pulse-dot {
-    0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.65); }
-    70% { box-shadow: 0 0 0 6px rgba(16, 185, 129, 0); }
-    100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
-  }
-  .mode-seg {
-    display: inline-flex;
-    gap: 3px;
-    padding: 2px;
-    border-radius: var(--r);
-    background: var(--bg);
-    border: 1px solid var(--hairline);
-  }
-
-  /* ── Simple View & Annotated Stage ── */
-  .simple-grid {
-    flex: 1;
-    min-height: 0;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 6px 310px;
-    grid-template-rows: minmax(0, 1fr);
-    overflow: hidden;
-  }
-  .simple-grid.expanded {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  @media (max-width: 1020px) {
-    .simple-grid {
-      grid-template-columns: minmax(0, 1fr) !important;
-      overflow-y: auto;
-    }
-    .split-bar-v {
-      display: none;
-    }
-    .simple-stage-col {
-      border-right: 0;
-      border-bottom: 1px solid var(--hairline);
-    }
-  }
-  .simple-stage-col {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    min-width: 0;
-  }
-  .simple-cam-bar {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 5px;
-    padding: 6px 10px;
-    font-size: 11.5px;
-    border-bottom: 1px solid var(--hairline);
-    background: var(--inset);
-  }
-  .simple-video {
-    position: relative;
-    flex: 1;
-    min-height: 200px;
-    background: #06080c;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    overflow: hidden;
-  }
-  .simple-img {
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
-    display: block;
-  }
-  .simple-img.pixelated {
-    image-rendering: pixelated;
-  }
-  .stage-synthetic {
-    position: absolute;
-    inset: 0;
-    display: flex;
-    align-items: flex-end;
-    justify-content: center;
-    padding-bottom: 14px;
-  }
-  .stage-grid-bg {
-    position: absolute;
-    inset: 0;
-    background-color: #070a10;
-    background-image:
-      linear-gradient(to right, rgba(255, 255, 255, 0.04) 1px, transparent 1px),
-      linear-gradient(to bottom, rgba(255, 255, 255, 0.04) 1px, transparent 1px);
-    background-size: 32px 32px;
-  }
-  .stage-hint {
-    position: relative;
-    z-index: 1;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 11px;
-    padding: 4px 10px;
-    border-radius: 999px;
-    background: rgba(11, 15, 22, 0.8);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-  }
-  .annot-svg {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    pointer-events: none;
-    z-index: 2;
-  }
-  .stage-hud {
-    position: absolute;
-    top: 10px;
-    left: 10px;
-    z-index: 3;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    pointer-events: none;
-  }
-  .hud-pill {
-    font-size: 10px;
-    font-weight: 700;
-    padding: 3px 8px;
-    border-radius: 4px;
-    backdrop-filter: blur(6px);
-  }
-  .hud-pill.ok {
-    background: rgba(16, 185, 129, 0.22);
-    color: #34d399;
-    border: 1px solid rgba(16, 185, 129, 0.45);
-  }
-  .hud-pill.neu {
-    background: rgba(15, 23, 42, 0.78);
-    color: #e2e8f0;
-    border: 1px solid rgba(255, 255, 255, 0.14);
-  }
-
-  /* Pointer-Captured Drag Splitters */
-  .split-bar-h {
-    height: 7px;
-    flex-shrink: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    cursor: ns-resize;
-    background: var(--inset);
-    border-top: 1px solid var(--hairline);
-    border-bottom: 1px solid var(--hairline);
-    touch-action: none;
-    user-select: none;
-    transition: background 0.12s;
-  }
-  .split-bar-h:hover,
-  .split-bar-h.dragging {
-    background: var(--accent-tint);
-  }
-  .split-grip-h {
-    width: 44px;
-    height: 3px;
-    border-radius: 999px;
-    background: var(--glass-border-strong);
-  }
-  .split-bar-h:hover .split-grip-h,
-  .split-bar-h.dragging .split-grip-h {
-    background: var(--accent);
-  }
-  .split-bar-v {
-    width: 6px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    cursor: ew-resize;
-    background: var(--inset);
-    border-left: 1px solid var(--hairline);
-    border-right: 1px solid var(--hairline);
-    touch-action: none;
-    user-select: none;
-    transition: background 0.12s;
-  }
-  .split-bar-v:hover,
-  .split-bar-v.dragging {
-    background: var(--accent-tint);
-  }
-  .split-grip-v {
-    width: 3px;
-    height: 44px;
-    border-radius: 999px;
-    background: var(--glass-border-strong);
-  }
-  .split-bar-v:hover .split-grip-v,
-  .split-bar-v.dragging .split-grip-v {
-    background: var(--accent);
-  }
-
-  .det-card {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    overflow: hidden;
-    background: var(--glass);
-    flex-shrink: 0;
-  }
-  .det-head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 5px 12px;
-    font-size: 11.5px;
-    border-bottom: 1px solid var(--hairline);
-    flex-shrink: 0;
-  }
-  .det-tbl {
-    flex: 1;
-    min-height: 0;
-    padding: 4px 12px 8px;
-    font-size: 11px;
-    overflow: auto;
-  }
-  .det-row {
-    display: grid;
-    grid-template-columns: 64px 86px minmax(140px, 1.3fr) 62px minmax(88px, 0.9fr);
-    gap: 6px;
-    padding: 4px 0;
-    border-bottom: 1px solid var(--hairline);
-  }
-  .det-row.det-h {
-    color: var(--fg-faint);
-    font-size: 10px;
-    text-transform: uppercase;
-  }
-  .ok-txt {
-    color: var(--ok-fg);
-  }
-
-  .simple-tune {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    min-width: 0;
-    overflow: hidden;
-    background: var(--inset);
-  }
-  .tune-head {
-    flex: none;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 8px 12px;
-    font-size: 12px;
-    border-bottom: 1px solid var(--hairline);
-  }
-  .tune-scroll {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    overflow-x: hidden;
-    overscroll-behavior: contain;
-    padding: 10px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .tune-group {
-    flex: none;
-    padding: 8px 10px;
-    border-radius: var(--r);
-    border: 1px solid var(--hairline);
-    background: var(--glass);
-  }
-  .tune-g-title {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font-size: 11.5px;
-    font-weight: 600;
-    margin-bottom: 7px;
-  }
-  .tune-params {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-  .param-sel-row {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-  .param-sel-lbl {
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--fg-muted);
-  }
-  .param-sel {
-    width: 100%;
   }
 
   /* ── Source Pills ── */

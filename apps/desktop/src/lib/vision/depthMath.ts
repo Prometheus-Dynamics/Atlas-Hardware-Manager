@@ -134,8 +134,13 @@ export function sampleColormapRgb(map: DepthColormap, t: number): [number, numbe
   return turboColorRgb(x);
 }
 
-/** Build a 256×3 Uint8 RGB LUT for fast 2D heatmap canvas shading. */
+const u8LutCache = new Map<DepthColormap, Uint8Array>();
+const f32LutCache = new Map<DepthColormap, Float32Array>();
+
+/** Build (and cache) a 256×3 Uint8 RGB LUT for fast 2D heatmap canvas shading. */
 export function buildColormapLut(map: DepthColormap): Uint8Array {
+  const cached = u8LutCache.get(map);
+  if (cached) return cached;
   const lut = new Uint8Array(256 * 3);
   for (let i = 0; i < 256; i++) {
     const [r, g, b] = sampleColormapRgb(map, i / 255);
@@ -143,6 +148,22 @@ export function buildColormapLut(map: DepthColormap): Uint8Array {
     lut[i * 3 + 1] = Math.round(g * 255);
     lut[i * 3 + 2] = Math.round(b * 255);
   }
+  u8LutCache.set(map, lut);
+  return lut;
+}
+
+/** Build (and cache) a 256×3 Float32 [0..1] RGB LUT for zero-alloc 3D point-cloud coloring. */
+export function getColormapFloatLut(map: DepthColormap): Float32Array {
+  const cached = f32LutCache.get(map);
+  if (cached) return cached;
+  const lut = new Float32Array(256 * 3);
+  for (let i = 0; i < 256; i++) {
+    const [r, g, b] = sampleColormapRgb(map, i / 255);
+    lut[i * 3] = r;
+    lut[i * 3 + 1] = g;
+    lut[i * 3 + 2] = b;
+  }
+  f32LutCache.set(map, lut);
   return lut;
 }
 
@@ -179,17 +200,253 @@ export function inverseDepthByteToMeters(byte: number, minM: number, maxM: numbe
   return invZ > 1e-6 ? 1 / invZ : null;
 }
 
+// Module-level base64 decoding LUT (zero allocations per frame)
+const B64_LUT = new Int8Array(128).fill(-1);
+{
+  const alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  for (let i = 0; i < alpha.length; i++) {
+    B64_LUT[alpha.charCodeAt(i)] = i;
+  }
+  // URL-safe base64 aliases
+  B64_LUT["-".charCodeAt(0)] = 62;
+  B64_LUT["_".charCodeAt(0)] = 63;
+}
+
+let sharedScratchGrid = new Uint8Array(32_768);
+
+/**
+ * Decode a base64-encoded inverse-depth u8 grid directly into a pre-allocated `Uint8Array`
+ * with zero heap allocations. Returns the number of bytes written (or `-1` on invalid input).
+ */
+export function decodeDepthGridB64Into(
+  b64: string,
+  out: Uint8Array,
+  expectedLen?: number,
+): number {
+  const limit =
+    expectedLen && expectedLen > 0 ? Math.min(out.length, expectedLen) : out.length;
+  let written = 0;
+  let buf = 0;
+  let bits = 0;
+  for (let i = 0; i < b64.length && written < limit; i++) {
+    const code = b64.charCodeAt(i);
+    if (code === 61) break; // '=' padding
+    if (code === 32 || code === 10 || code === 13 || code === 9) continue;
+    if (code >= 128) return -1;
+    const v = B64_LUT[code]!;
+    if (v < 0) return -1;
+    buf = ((buf << 6) | v) & 0x3ffff;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out[written++] = (buf >>> bits) & 0xff;
+    }
+  }
+  return written;
+}
+
 /** Decode base64-encoded inverse-depth u8 grid (`depth.grid_b64`). */
 export function decodeDepthGridB64(b64: string, expectedLen?: number): Uint8Array | null {
-  try {
-    const bin = atob(b64);
-    const len = expectedLen && expectedLen > 0 ? Math.min(bin.length, expectedLen) : bin.length;
-    const out = new Uint8Array(len);
-    for (let i = 0; i < len; i++) out[i] = bin.charCodeAt(i);
-    return out;
-  } catch {
-    return null;
+  if (!b64) return null;
+  const approx = Math.ceil((b64.length * 3) / 4);
+  const cap = expectedLen && expectedLen > 0 ? Math.min(approx, expectedLen) : approx;
+  const out = new Uint8Array(cap);
+  const n = decodeDepthGridB64Into(b64, out, cap);
+  if (n < 0) return null;
+  return n === out.length ? out : out.subarray(0, n);
+}
+
+export interface UnprojectDepthGridParams {
+  /** Base64-encoded inverse-depth u8 grid (`grid_w * grid_h`). Optional if `gridBytes` is provided. */
+  gridB64?: string;
+  /** Pre-decoded inverse-depth u8 grid bytes (avoids redundant base64 decoding). */
+  gridBytes?: Uint8Array;
+  gridW: number;
+  gridH: number;
+  /** Full-resolution sensor image width/height in pixels matching `fx, fy, cx, cy`. */
+  width: number;
+  height: number;
+  /** Pinhole camera intrinsics in full-resolution pixel coordinates. */
+  fx: number;
+  fy: number;
+  cx: number;
+  cy: number;
+  /** Metric depth encoding range for u8 values `1..255`. */
+  minM: number;
+  maxM: number;
+  /** Optional row-major 3×4 camera-to-world matrix (`[m00,m01,m02,tx, m10,m11,m12,ty, m20,m21,m22,tz]`). */
+  worldFromCam?: readonly number[] | Float32Array | null;
+  /** Target coordinate convention before Three.js Y-up mapping. Default `"optical"`. */
+  coordFrame?: DepthCoordFrame;
+  /** Near/far metric depth clip range in meters (defaults to `minM`..`maxM`). */
+  minClipM?: number;
+  maxClipM?: number;
+  /** Colormap for initial vertex colors. Default `"turbo"`. */
+  colormap?: DepthColormap;
+  /** Optional caller-owned scratch byte buffer for base64 decoding. */
+  scratchBytes?: Uint8Array;
+  /** Point index offset to begin writing into output arrays (default `0`). */
+  writeOffset?: number;
+  /** Maximum number of points to emit (default `floor(positions.length / 3) - writeOffset`). */
+  maxPoints?: number;
+}
+
+/**
+ * Fast, zero-allocation unprojector for Eidos `export.depth_json` inverse-depth grids
+ * (`grid_w × grid_h`, up to `200×150 = 30,000` points).
+ *
+ * Unprojects every valid (`1..255`) inverse-depth pixel via full-res coordinates:
+ * `u = (gx + 0.5) * (width / grid_w)`, `v = (gy + 0.5) * (height / grid_h)`,
+ * `Xc = (u - cx) * z / fx`, `Yc = (v - cy) * z / fy`, `Zc = z`,
+ * optionally transforms by row-major 3×4 `world_from_cam`, maps into Three.js Y-up
+ * (`opticalToThree` or `fluToDepthThree`), clips to `[minClipM, maxClipM]`, and writes
+ * directly into pre-allocated `positions`, `colors`, and `distances` TypedArrays.
+ *
+ * Returns the number of valid 3D points written.
+ */
+export function unprojectDepthGridInto(
+  params: UnprojectDepthGridParams,
+  positions: Float32Array,
+  colors: Float32Array,
+  distances: Float32Array,
+): number {
+  const gridW = Math.floor(params.gridW);
+  const gridH = Math.floor(params.gridH);
+  const fx = params.fx;
+  const fy = params.fy;
+  const minM = params.minM;
+  const maxM = params.maxM;
+  if (
+    gridW <= 0 ||
+    gridH <= 0 ||
+    !Number.isFinite(fx) ||
+    !Number.isFinite(fy) ||
+    fx <= 0 ||
+    fy <= 0 ||
+    !Number.isFinite(minM) ||
+    !Number.isFinite(maxM) ||
+    minM <= 0 ||
+    maxM <= minM
+  ) {
+    return 0;
   }
+
+  const totalPx = gridW * gridH;
+  let bytes: Uint8Array;
+  if (params.gridBytes && params.gridBytes.length >= totalPx) {
+    bytes = params.gridBytes;
+  } else if (params.gridB64) {
+    let dst = params.scratchBytes;
+    if (!dst || dst.length < totalPx) {
+      if (sharedScratchGrid.length < totalPx) {
+        sharedScratchGrid = new Uint8Array(totalPx);
+      }
+      dst = sharedScratchGrid;
+    }
+    const decoded = decodeDepthGridB64Into(params.gridB64, dst, totalPx);
+    if (decoded < totalPx) return 0;
+    bytes = dst;
+  } else {
+    return 0;
+  }
+
+  const writeOffset = Math.max(0, Math.floor(params.writeOffset ?? 0));
+  const capByBuf = Math.min(
+    Math.floor(positions.length / 3) - writeOffset,
+    Math.floor(colors.length / 3) - writeOffset,
+    distances.length - writeOffset,
+  );
+  const maxPts =
+    params.maxPoints !== undefined ? Math.min(capByBuf, Math.max(0, Math.floor(params.maxPoints))) : capByBuf;
+  if (maxPts <= 0) return 0;
+
+  const fullW = params.width > 0 && Number.isFinite(params.width) ? params.width : gridW;
+  const fullH = params.height > 0 && Number.isFinite(params.height) ? params.height : gridH;
+  const cx = Number.isFinite(params.cx) ? params.cx : fullW * 0.5;
+  const cy = Number.isFinite(params.cy) ? params.cy : fullH * 0.5;
+  const scaleX = fullW / gridW;
+  const scaleY = fullH / gridH;
+  const invFx = 1 / fx;
+  const invFy = 1 / fy;
+
+  const farInv = 1 / maxM;
+  const nearInv = 1 / minM;
+  const invStep = (nearInv - farInv) / 254;
+
+  const clipNear = Math.max(0.02, Number.isFinite(params.minClipM) ? params.minClipM! : minM);
+  const clipFar = Math.max(clipNear + 0.05, Number.isFinite(params.maxClipM) ? params.maxClipM! : maxM);
+  const invClipSpan = 1 / (clipFar - clipNear);
+
+  const lut = getColormapFloatLut(params.colormap ?? "turbo");
+  const isFlu = params.coordFrame === "flu";
+
+  const wfc = params.worldFromCam;
+  let hasXform = false;
+  let m00 = 1, m01 = 0, m02 = 0, tx = 0;
+  let m10 = 0, m11 = 1, m12 = 0, ty = 0;
+  let m20 = 0, m21 = 0, m22 = 1, tz = 0;
+  if (wfc && wfc.length >= 12) {
+    m00 = wfc[0]!; m01 = wfc[1]!; m02 = wfc[2]!; tx = wfc[3]!;
+    m10 = wfc[4]!; m11 = wfc[5]!; m12 = wfc[6]!; ty = wfc[7]!;
+    m20 = wfc[8]!; m21 = wfc[9]!; m22 = wfc[10]!; tz = wfc[11]!;
+    hasXform =
+      Number.isFinite(m00) && Number.isFinite(m01) && Number.isFinite(m02) && Number.isFinite(tx) &&
+      Number.isFinite(m10) && Number.isFinite(m11) && Number.isFinite(m12) && Number.isFinite(ty) &&
+      Number.isFinite(m20) && Number.isFinite(m21) && Number.isFinite(m22) && Number.isFinite(tz);
+  }
+
+  let count = 0;
+  let pxIdx = 0;
+  for (let gy = 0; gy < gridH && count < maxPts; gy++) {
+    const vNorm = ((gy + 0.5) * scaleY - cy) * invFy;
+    for (let gx = 0; gx < gridW && count < maxPts; gx++, pxIdx++) {
+      const byte = bytes[pxIdx]!;
+      if (byte === 0) continue;
+
+      const invZ = farInv + (byte - 1) * invStep;
+      if (invZ <= 1e-6) continue;
+      const z = 1 / invZ;
+      if (z < clipNear || z > clipFar) continue;
+
+      const xc = ((gx + 0.5) * scaleX - cx) * invFx * z;
+      const yc = vNorm * z;
+      const zc = z;
+
+      let wx = xc;
+      let wy = yc;
+      let wz = zc;
+      if (hasXform) {
+        wx = m00 * xc + m01 * yc + m02 * zc + tx;
+        wy = m10 * xc + m11 * yc + m12 * zc + ty;
+        wz = m20 * xc + m21 * yc + m22 * zc + tz;
+      }
+
+      const ptIdx = writeOffset + count;
+      const b = ptIdx * 3;
+      if (isFlu) {
+        // fluToDepthThree(wx, wy, wz) -> [-wy, wz, -wx]
+        positions[b] = -wy;
+        positions[b + 1] = wz;
+        positions[b + 2] = -wx;
+      } else {
+        // opticalToThree(wx, wy, wz) -> [wx, -wy, -wz]
+        positions[b] = wx;
+        positions[b + 1] = -wy;
+        positions[b + 2] = -wz;
+      }
+
+      distances[ptIdx] = z;
+
+      const norm = 1 - Math.max(0, Math.min(1, (z - clipNear) * invClipSpan));
+      const li = Math.round(norm * 255) * 3;
+      colors[b] = lut[li]!;
+      colors[b + 1] = lut[li + 1]!;
+      colors[b + 2] = lut[li + 2]!;
+      count++;
+    }
+  }
+
+  return count;
 }
 
 /** Compute a soft 95th-percentile upper distance bound so stray stereo outliers don't blow up 3D framing. */

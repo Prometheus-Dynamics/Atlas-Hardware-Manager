@@ -311,15 +311,17 @@
   .ap-bar {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: 6px;
-    padding: 3px 10px;
-    min-height: 26px;
+    padding: 0 10px;
+    height: 30px;
+    min-height: 30px;
     border-bottom: 1px solid var(--hairline);
     background: transparent;
     font-size: 11px;
     position: relative;
     z-index: 12;
+    min-width: 0;
   }
   .ap-lbl {
     font-size: 9.5px;
@@ -328,21 +330,33 @@
     color: var(--fg-faint);
     margin-right: 2px;
     white-space: nowrap;
+    flex-shrink: 0;
   }
   .ap-empty {
     color: var(--fg-faint);
     font-size: 11px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .ap-chips {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: 5px;
+    min-width: 0;
+    flex: 1;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .ap-chips::-webkit-scrollbar {
+    display: none;
   }
   .ap-chip {
     display: inline-flex;
     align-items: center;
-    height: 24px;
+    flex-shrink: 0;
+    height: 22px;
     border-radius: 99px;
     border: 1px solid var(--border-strong);
     background: var(--bg-elev);
@@ -360,6 +374,7 @@
     font: inherit;
     font-size: 11px;
     cursor: pointer;
+    white-space: nowrap;
   }
   .ap-chip-main:hover {
     background: var(--glass-hover);
@@ -409,11 +424,13 @@
   .ap-add-wrap {
     position: relative;
     margin-left: auto;
+    flex-shrink: 0;
   }
   .ap-add-btn {
-    height: 24px;
+    height: 22px;
     padding: 0 8px;
     font-size: 11px;
+    white-space: nowrap;
   }
   .ap-menu {
     position: absolute;

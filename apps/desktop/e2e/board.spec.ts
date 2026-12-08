@@ -9,7 +9,7 @@ const BOARD = DEMO.running;
 async function openBoard(page: Page, bridge: Bridge, board: { name: string; id: string } = BOARD) {
   await demoSettled(page);
   await acted(bridge, "board.open", board.id, () => page.locator("aside.side").getByText(board.name, { exact: true }).click());
-  await expect(page.locator("header.top h1")).toHaveText(board.name);
+  await expect(page.locator("[data-board-heading]")).toHaveText(board.name);
 }
 
 const slot = (page: Page, id: string) => page.locator(`[data-slot="${id}"]`);
@@ -25,10 +25,14 @@ async function simNode(bridge: Bridge, change: Record<string, unknown>) {
 
 test("top bar, uncluttered vitals, Open Web UI, and Reboot transition work cleanly", async ({ app, bridge }) => {
   await openBoard(app, bridge);
-  const top = app.locator("header.top");
-  await expect(top.locator(".crumb")).toHaveText("Devices /");
-  await expect(top.locator(".chip.ok")).toHaveText("Online");
+  // Consolidated single workbench bar: no separate device header bar and no "Devices /" crumb.
+  await expect(app.locator("header.top")).toHaveCount(0);
+  const bar = app.locator("[data-workspace-bar]");
+  await expect(bar.locator("[data-board-heading]")).toHaveText(BOARD.name);
+  await expect(bar.locator(".dot.ok")).toBeVisible();
   await expect(app.locator("[data-open-web-ui]")).toBeVisible();
+  // Sidebar exposes a compact Locate icon button directly on online devices.
+  await expect(app.locator(`[data-sidebar-locate="${BOARD.id}"]`)).toBeVisible();
 
   const tiles = app.locator('[data-panel="readings"] .tile[data-reading]');
   await expect(tiles.first()).toBeVisible();
@@ -43,12 +47,12 @@ test("top bar, uncluttered vitals, Open Web UI, and Reboot transition work clean
   const before = await path.getAttribute("d");
   await expect.poll(async () => path.getAttribute("d"), SETTLE).not.toBe(before);
 
-  // Reboot transitions animated state and invokes board reboot action.
-  const reboot = top.getByRole("button", { name: "Reboot" });
+  // Reboot lives in Overview Quick Actions and transitions animated status in the workbench bar.
+  const reboot = app.locator("[data-board-actions]").getByRole("button", { name: "Reboot" });
   await expect(reboot).toBeEnabled();
   const beforeRuns = (await bridge.call("sim.node", { runs: "lemnos.reboot.call" })) as number;
   await acted(bridge, "board.action", BOARD.id, () => reboot.click());
-  await expect(top.locator('[data-reboot-state="rebooting"]')).toBeVisible();
+  await expect(bar.locator('[data-reboot-state="rebooting"]')).toBeVisible();
   expect(await bridge.call("sim.node", { runs: "lemnos.reboot.call" })).toBe(beforeRuns + 1);
 });
 
@@ -85,16 +89,16 @@ test("Hardware workspace displays unified interactive Canvas charts, controls, a
   await expect(app.locator("[data-panel-hardware]")).toBeVisible(SETTLE);
   await expect(app.locator("[data-hw-controls]")).toBeVisible();
   await expect(app.locator("[data-hw-charts] [data-chart]").first()).toBeVisible();
-  await expect(app.locator("[data-imu-viewer] canvas")).toBeVisible(SETTLE);
-  await expect(app.locator("[data-imu-viewer]")).toContainText("Roll");
-  await expect(app.locator("[data-imu-viewer]")).toContainText("Pitch");
+  await expect(app.locator("[data-panel-hardware] [data-imu-viewer] canvas")).toBeVisible(SETTLE);
+  await expect(app.locator("[data-panel-hardware] [data-imu-viewer]")).toContainText("Roll");
+  await expect(app.locator("[data-panel-hardware] [data-imu-viewer]")).toContainText("Pitch");
 });
 
-test("Workbench bar switches cleanly across Pipelines, Cameras, 3D & Depth, Calibration, and System sub-tabs", async ({ app, bridge }) => {
+test("Workbench bar switches cleanly across Cameras & Pipelines, Results, Calibration, and System sub-tabs", async ({ app, bridge }) => {
   await openBoard(app, bridge);
   await app.locator('[data-ws="pipelines"]').click();
   await expect(app.locator('[data-workspace="pipelines"]')).toBeVisible(SETTLE);
-  // Pipelines defaults to Simple view built dynamically from Graph I/O
+  // Cameras & Pipelines defaults to Simple view built dynamically from Graph I/O + Camera Controls
   await expect(app.locator("[data-pipeline-simple-view]")).toBeVisible();
   await expect(app.locator("[data-pipeline-simple-io]")).toBeVisible();
   await app.locator('[data-pipe-mode="graph"]').click();
@@ -104,10 +108,9 @@ test("Workbench bar switches cleanly across Pipelines, Cameras, 3D & Depth, Cali
   await app.locator('[data-node-library]').getByRole("button", { name: /Pose & Geometry/i }).click();
   await expect(app.locator('[data-node-library]')).toContainText("IMU Pose Fusion");
 
-  await app.locator('[data-ws="cameras"]').click();
-  await expect(app.locator('[data-workspace="cameras"]')).toBeVisible(SETTLE);
-
-  await app.locator('[data-ws="field"]').click();
+  await app.locator('[data-ws="results"]').click();
+  await expect(app.locator('[data-workspace="results"]')).toBeVisible(SETTLE);
+  await app.locator('[data-results-mode="field"]').click();
   await expect(app.locator('[data-workspace="field"]')).toBeVisible(SETTLE);
   // Localization never fabricates poses, detections, map points, or depth points when idle.
   await expect(app.locator('[data-workspace="field"] [data-loc-status="standby"]')).toBeVisible();
@@ -128,6 +131,11 @@ test("Workbench bar switches cleanly across Pipelines, Cameras, 3D & Depth, Cali
     await btn.click();
     await expect(btn).toHaveClass(/\bon\b/);
   }
+  // Results mode switcher also switches instantly to 3D Depth and Detections.
+  await app.locator('[data-results-mode="depth"]').click();
+  await expect(app.locator('[data-workspace="depth3d"]')).toBeVisible(SETTLE);
+  await app.locator('[data-results-mode="detections"]').click();
+  await expect(app.locator('[data-workspace="results"]')).toContainText(/Detections|Standby|No/i);
 
   await app.locator('[data-ws="calibration"]').click();
   await expect(app.locator('[data-workspace="calibration"]')).toBeVisible(SETTLE);
@@ -138,7 +146,7 @@ test("Workbench bar switches cleanly across Pipelines, Cameras, 3D & Depth, Cali
 
   await app.locator('[data-ws="system"]').click();
   await app.locator('[data-ws="hardware"]').click();
-  await expect(app.locator("[data-imu-viewer]")).toBeVisible(SETTLE);
+  await expect(app.locator("[data-panel-hardware] [data-imu-viewer]")).toBeVisible(SETTLE);
   // Zero two-tier tab bar!
   await expect(app.locator("[data-workspace-subbar]")).toHaveCount(0);
 
@@ -229,7 +237,7 @@ for (const size of SIZES) {
     expect(barOverflow).toBe(false);
     await app.locator('[data-ws="system"]').click();
     await app.locator('[data-ws="hardware"]').click();
-    await expect(app.locator("[data-imu-viewer]")).toBeVisible(SETTLE);
+    await expect(app.locator("[data-panel-hardware] [data-imu-viewer]")).toBeVisible(SETTLE);
     await expectNoOverflow(app);
   });
 }

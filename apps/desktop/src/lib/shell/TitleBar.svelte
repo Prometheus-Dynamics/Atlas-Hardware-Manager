@@ -7,10 +7,10 @@
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import Icon from "../ui/Icon.svelte";
   import { call } from "../api/client";
-  import type { Settings } from "../api/types";
+  import type { Device, Settings } from "../api/types";
   import { app, breadcrumb, inventory, logUiError, settings } from "../stores/app.svelte";
   import { go, route } from "../stores/route.svelte";
-  import { nameOf } from "../devices/state";
+  import { nameOf, stateOf } from "../devices/state";
   import { sidebarState, toggleSidebar } from "./sidebarState.svelte";
 
   type ResizeDir =
@@ -51,6 +51,30 @@
     return "dark";
   });
 
+  function singleVersionOf(dev: Device): string {
+    const prod = (dev.identity.versions["product"] ?? "").trim();
+    const os = (dev.identity.versions["os"] ?? dev.default_version ?? dev.identity.versions["firmware"] ?? "").trim();
+    if (!prod && !os) return "";
+    if (!prod) return os;
+    if (!os) return prod;
+    const prodLo = prod.toLowerCase();
+    const osLo = os.toLowerCase();
+    const osBare = osLo.replace(/^v(?=\d)/, "");
+    if (prodLo === osLo || prodLo.includes(osLo) || (osBare && prodLo.includes(osBare))) return prod;
+    if (osLo.includes(prodLo)) return os;
+    return `${prod} ${os}`;
+  }
+
+  const activeDevice = $derived.by((): Device | null => {
+    if (solo) return null;
+    if ((route.page === "board" || route.page === "systemcore") && route.arg) {
+      return devices.find((d) => d.id === route.arg) ?? null;
+    }
+    return null;
+  });
+  const activeDeviceState = $derived(activeDevice ? stateOf(activeDevice) : null);
+  const activeDeviceVersion = $derived(activeDevice ? singleVersionOf(activeDevice) : "");
+
   const activeCrumb = $derived.by(() => {
     if (solo) return title || "Atlas Window";
     switch (route.page) {
@@ -75,8 +99,7 @@
       case "board":
       case "systemcore": {
         const dev = devices.find((d) => d.id === route.arg);
-        const label = dev ? nameOf(dev) : route.arg || (route.page === "systemcore" ? "SystemCore" : "Board");
-        return route.tab ? `${label} / ${route.tab}` : label;
+        return dev ? nameOf(dev) : route.arg || (route.page === "systemcore" ? "SystemCore" : "Board");
       }
       default:
         return "Atlas";
@@ -219,6 +242,20 @@
 
     {#if solo}
       <span class="tb-crumb ell" data-tauri-drag-region>{activeCrumb}</span>
+    {:else if activeDevice && activeDeviceState}
+      <button
+        type="button"
+        class="tb-dev-id"
+        data-titlebar-device={activeDevice.id}
+        title="{nameOf(activeDevice)} · {activeDeviceState.word}{activeDeviceVersion ? ` · ${activeDeviceVersion}` : ''} — Back to All Devices"
+        onclick={() => go("devices")}
+      >
+        <span class="dot {activeDeviceState.dot} {activeDeviceState.tone === 'ok' ? 'pulse' : ''}"></span>
+        <span class="tb-dev-name ell">{nameOf(activeDevice)}</span>
+        {#if activeDeviceVersion}
+          <span class="tb-dev-ver mono ell">{activeDeviceVersion}</span>
+        {/if}
+      </button>
     {:else}
       <button
         type="button"
@@ -477,6 +514,43 @@
     color: var(--fg);
     background: var(--glass-hover);
   }
+  .tb-dev-id {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 290px;
+    min-width: 0;
+    height: 24px;
+    padding: 0 8px;
+    border-radius: var(--r);
+    border: 1px solid var(--hairline);
+    background: var(--inset);
+    color: var(--fg);
+    font: inherit;
+    font-size: 11px;
+    cursor: pointer;
+    transition: border-color 110ms ease, background 110ms ease;
+  }
+  .tb-dev-id:hover {
+    border-color: var(--glass-border-strong);
+    background: var(--glass-hover);
+  }
+  .tb-dev-name {
+    font-weight: 600;
+    min-width: 0;
+    flex: 0 1 auto;
+  }
+  .tb-dev-ver {
+    font-size: 10px;
+    color: var(--fg-muted);
+    padding: 0 5px;
+    height: 16px;
+    line-height: 16px;
+    border-radius: 99px;
+    background: var(--neutral-bg);
+    max-width: 140px;
+    flex: 0 1 auto;
+  }
   .tb-crumb {
     font-size: 11.5px;
     color: var(--fg-muted);
@@ -621,13 +695,19 @@
 
   @media (max-width: 1080px) {
     .tb {
-      grid-template-columns: auto minmax(150px, 260px) auto;
+      grid-template-columns: minmax(0, 1fr) minmax(150px, 240px) auto;
     }
     .tb-pill-lbl {
       display: none;
     }
     .tb-crumb-pill {
       max-width: 140px;
+    }
+    .tb-dev-id {
+      max-width: 210px;
+    }
+    .tb-dev-ver {
+      max-width: 96px;
     }
   }
 </style>

@@ -3,8 +3,7 @@
   const loadImuViewer = () => import("./ImuViewer.svelte");
   const loadPipelines = () => import("../vision/PipelinesWorkspace.svelte");
   const loadCameras = () => import("../vision/CamerasWorkspace.svelte");
-  const loadField3D = () => import("../vision/Field3DWorkspace.svelte");
-  const loadDepth3D = () => import("../vision/Depth3DWorkspace.svelte");
+  const loadResults = () => import("../vision/ResultsWorkspace.svelte");
   const loadCalibration = () => import("../vision/CalibrationWorkspace.svelte");
   const loadOrionTopics = () => import("../vision/OrionTopicsWorkspace.svelte");
 </script>
@@ -430,7 +429,7 @@
   const bootsShown = $derived(bootsAll ? boots : boots.slice(0, BOOTS_SHOWN));
 
   // In standalone On-Board Web Mode (1 single board, no peer fleet), the Sidebar acts as the
-  // board's primary navigation rail, so we hide the duplicate horizontal `.ws-bar`.
+  // board's primary navigation rail, so we omit duplicate tab buttons in the compact workbench bar.
   const fleetGroups = $derived(tree(inventory()));
   const isStandaloneWeb = $derived(
     IS_WEB_MODE &&
@@ -440,13 +439,27 @@
       pageOf(fleetGroups.boards[0]!) === "board",
   );
 
+  const singleVersion = $derived.by(() => {
+    if (!device) return "";
+    const prod = (device.identity.versions["product"] ?? "").trim();
+    const os = (device.identity.versions["os"] ?? device.default_version ?? device.identity.versions["firmware"] ?? "").trim();
+    if (!prod && !os) return "";
+    if (!prod) return os;
+    if (!os) return prod;
+    const prodLo = prod.toLowerCase();
+    const osLo = os.toLowerCase();
+    const osBare = osLo.replace(/^v(?=\d)/, "");
+    if (prodLo === osLo || prodLo.includes(osLo) || (osBare && prodLo.includes(osBare))) return prod;
+    if (osLo.includes(prodLo)) return os;
+    return `${prod} ${os}`;
+  });
+
   // ----- capability-gated workbench tabs ---------------------------------------------------
   type Workspace =
     | "overview"
     | "pipelines"
     | "cameras"
-    | "field"
-    | "depth3d"
+    | "results"
     | "calibration"
     | "hardware"
     | "files"
@@ -454,13 +467,43 @@
     | "logs"
     | "slots"
     | "orion";
+  type LegacyWorkspace = Workspace | "field" | "depth3d";
+  type PipelinesMode = "simple" | "graph" | "cameras";
+  type ResultsMode = "depth" | "field" | "split" | "detections";
   type WsIcon = "chip" | "bolt" | "camera" | "locate" | "cube" | "gear" | "activity" | "folder" | "terminal" | "log" | "drive" | "link";
+
   let workspace = $state<Workspace>("overview");
+  let pipelinesInitialMode = $state<PipelinesMode>("simple");
+  let resultsInitialMode = $state<ResultsMode>("field");
   let systemMenuOpen = $state(false);
   let systemBtnEl = $state<HTMLButtonElement | null>(null);
   let systemMenuPos = $state<{ top: number; left: number; rightAlign: boolean }>({ top: 0, left: 0, rightAlign: false });
 
-  const SYSTEM_TABS: ReadonlySet<Workspace> = new Set(["hardware", "files", "terminal", "logs", "slots", "orion"]);
+  // Keep-alive 3D container tracking per board `id` so switching Overview (IMU) / Results /
+  // Calibration never tears down and recreates WebGL contexts.
+  let visitedForId = $state("");
+  let visitedOverview = $state(true);
+  let visitedResults = $state(false);
+  let visitedCalibration = $state(false);
+
+  $effect(() => {
+    const currentId = id;
+    const ws = workspace;
+    untrack(() => {
+      if (visitedForId !== currentId) {
+        visitedForId = currentId;
+        visitedOverview = ws === "overview";
+        visitedResults = ws === "results";
+        visitedCalibration = ws === "calibration";
+      } else {
+        if (ws === "overview" && !visitedOverview) visitedOverview = true;
+        if (ws === "results" && !visitedResults) visitedResults = true;
+        if (ws === "calibration" && !visitedCalibration) visitedCalibration = true;
+      }
+    });
+  });
+
+  const SYSTEM_TABS: ReadonlySet<Workspace> = new Set(["hardware", "orion", "files", "logs", "slots", "terminal"]);
 
   function toggleSystemMenu() {
     if (systemMenuOpen) {
@@ -469,10 +512,12 @@
     }
     if (systemBtnEl && typeof window !== "undefined") {
       const r = systemBtnEl.getBoundingClientRect();
-      const menuW = 196;
+      const menuW = 212;
+      const estH = (systemTabs.length + 5) * 29 + 24;
       const rightAlign = r.left + menuW > window.innerWidth - 12;
+      const top = Math.max(8, Math.min(window.innerHeight - estH - 8, Math.round(r.bottom + 5)));
       systemMenuPos = {
-        top: Math.round(r.bottom + 5),
+        top,
         left: rightAlign ? Math.max(8, Math.round(r.right - menuW)) : Math.round(r.left),
         rightAlign,
       };
@@ -505,19 +550,34 @@
 
   // Keep `workspace` synced when navigating via Sidebar `?tab=` links or Ctrl+K Command Palette.
   $effect(() => {
-    const t = route.tab as Workspace;
-    if (route.page === "board" && route.arg === id && t && workspaces.some((w) => w.id === t)) {
-      selectWorkspace(t, false);
+    const t = route.tab as LegacyWorkspace;
+    if (route.page === "board" && route.arg === id && t) {
+      if (t === "field" || t === "depth3d" || t === "cameras" || workspaces.some((w) => w.id === t)) {
+        selectWorkspace(t, false);
+      }
     } else if (route.page === "board" && route.arg === id && route.tab === "" && isStandaloneWeb) {
       workspace = "overview";
     }
   });
 
-  function selectWorkspace(next: Workspace, syncRoute = true) {
-    workspace = next;
+  function selectWorkspace(next: LegacyWorkspace, syncRoute = true) {
+    let resolved: Workspace;
+    if (next === "cameras" && hasVisionStudio) {
+      pipelinesInitialMode = "cameras";
+      resolved = "pipelines";
+    } else if (next === "field") {
+      resultsInitialMode = "field";
+      resolved = hasVisionStudio ? "results" : "overview";
+    } else if (next === "depth3d") {
+      resultsInitialMode = "depth";
+      resolved = hasVisionStudio ? "results" : "overview";
+    } else {
+      resolved = next as Workspace;
+    }
+    workspace = resolved;
     systemMenuOpen = false;
     if (syncRoute && isStandaloneWeb) {
-      go("board", id, next);
+      go("board", id, resolved);
     }
   }
 
@@ -541,6 +601,68 @@
           return n.includes("daedalus") || n.includes("eidos") || n.includes("styx");
         })),
   );
+
+  // Compact Active Pipelines summary for Overview (refreshed on enter + pipeline change events).
+  type OverviewPipelineRun = { graph: string; label: string; rateHz?: number };
+  let overviewRuns = $state<OverviewPipelineRun[]>([]);
+  function friendlyPipelineLabel(graph: string): string {
+    const lo = graph.toLowerCase();
+    if (lo === "apriltag-live" || lo.includes("apriltag")) return "AprilTag";
+    if (lo === "stereo-depth-live") return "Stereo Depth";
+    if (lo === "stereo-mapping-3d-live") return "Stereo 3D Map";
+    if (lo === "mono-depth-live") return "Mono Depth";
+    if (lo === "mapping-3d-live") return "3D Mapping";
+    if (lo === "ml-detect-live" || lo.includes("yolo")) return "AI Detect";
+    if (lo === "ml-classify-live" || lo.includes("classify")) return "AI Classify";
+    return graph;
+  }
+  async function refreshOverviewPipelines(targetId: string) {
+    try {
+      const raw = await call<unknown>("board.pipeline.list", { id: targetId });
+      if (id !== targetId || !raw || typeof raw !== "object") return;
+      const obj = raw as Record<string, unknown>;
+      const list = Array.isArray(obj.active_runs)
+        ? obj.active_runs
+        : Array.isArray(obj.runs) && obj.runs.length > 0
+          ? obj.runs
+          : obj.active && typeof obj.active === "object"
+            ? [obj.active]
+            : [];
+      const out: OverviewPipelineRun[] = [];
+      const seen = new Set<string>();
+      for (const item of list) {
+        if (!item || typeof item !== "object") continue;
+        const r = item as Record<string, unknown>;
+        const graph = typeof r.graph === "string" ? r.graph.trim() : typeof r.name === "string" ? r.name.trim() : "";
+        if (!graph || seen.has(graph)) continue;
+        seen.add(graph);
+        out.push({
+          graph,
+          label: friendlyPipelineLabel(graph),
+          rateHz: typeof r.rate_hz === "number" && r.rate_hz > 0 ? r.rate_hz : undefined,
+        });
+      }
+      overviewRuns = out;
+    } catch {
+      if (id === targetId) overviewRuns = [];
+    }
+  }
+  $effect(() => {
+    const targetId = id;
+    if (!hasVisionStudio || !online || workspace !== "overview" || !targetId) {
+      if (!online || !hasVisionStudio) overviewRuns = [];
+      return;
+    }
+    untrack(() => void refreshOverviewPipelines(targetId));
+    const onChanged = (e: Event) => {
+      const ce = e as CustomEvent<{ boardId?: string }>;
+      if (!ce.detail?.boardId || ce.detail.boardId === targetId) {
+        void refreshOverviewPipelines(targetId);
+      }
+    };
+    window.addEventListener("atlas:pipelines-changed", onChanged);
+    return () => window.removeEventListener("atlas:pipelines-changed", onChanged);
+  });
 
   const hasSlotsCapability = $derived(
     device?.role !== "controller" && board?.slots?.state !== "none",
@@ -569,63 +691,59 @@
       { id: "overview", label: "Overview", icon: "chip" },
     ];
     if (hostedDevice) {
-      if (hostedModules.includes("vision")) out.push({ id: "pipelines", label: "Pipelines", icon: "bolt" });
-      if (
+      if (hostedModules.includes("vision")) {
+        out.push({ id: "pipelines", label: "Cameras & Pipelines", icon: "bolt" });
+        out.push({ id: "results", label: "Results", icon: "cube" });
+      } else if (
         hostedModules.includes("camera") ||
         cameras.length > 0 ||
         hosted?.offers?.includes("board.camera.frame")
       ) {
         out.push({ id: "cameras", label: "Cameras", icon: "camera" });
       }
-      if (hostedModules.includes("vision")) {
-        out.push({ id: "field", label: "Localization", icon: "locate" });
-        out.push({ id: "depth3d", label: "Depth & 3D Map", icon: "cube" });
-      }
       if (hostedModules.includes("board") || hostedModules.includes("hardware")) {
         out.push({ id: "hardware", label: "Hardware", icon: "activity" });
       }
       if (hostedModules.includes("board")) out.push({ id: "logs", label: "Logs", icon: "log" });
-      if (hostedModules.includes("slots")) out.push({ id: "slots", label: "OS & Slots", icon: "drive" });
+      if (hostedModules.includes("slots")) out.push({ id: "slots", label: "Updates & Slots", icon: "drive" });
       return out;
     }
     if (hasVisionStudio) {
-      out.push({ id: "pipelines", label: "Pipelines", icon: "bolt" });
-    }
-    out.push({ id: "cameras", label: "Cameras", icon: "camera" });
-    if (hasVisionStudio) {
-      out.push({ id: "field", label: "Localization", icon: "locate" });
-      out.push({ id: "depth3d", label: "Depth & 3D Map", icon: "cube" });
+      out.push({ id: "pipelines", label: "Cameras & Pipelines", icon: "bolt" });
+      out.push({ id: "results", label: "Results", icon: "cube" });
       out.push({ id: "calibration", label: "Calibration", icon: "gear" });
+    } else {
+      out.push({ id: "cameras", label: "Cameras", icon: "camera" });
     }
     out.push({ id: "hardware", label: "Hardware", icon: "activity" });
+    out.push({ id: "orion", label: "Network & NT4", icon: "link" });
     if (device?.role !== "controller") {
-      out.push({ id: "files", label: "Files", icon: "folder" });
-      out.push({ id: "terminal", label: "Terminal", icon: "terminal" });
+      out.push({ id: "files", label: "Files & Models", icon: "folder" });
     }
     out.push({ id: "logs", label: "Logs", icon: "log" });
     if (hasSlotsCapability) {
-      out.push({ id: "slots", label: "OS & Slots", icon: "drive" });
+      out.push({ id: "slots", label: "Updates & Slots", icon: "drive" });
     }
-    out.push({ id: "orion", label: isPhotonVision ? "Orion & System" : "Orion & NT4", icon: "link" });
+    if (device?.role !== "controller") {
+      out.push({ id: "terminal", label: "Terminal", icon: "terminal" });
+    }
     return out;
   });
 
-  // Single-tier navigation for Linux/HeliOS boards (zero two-tier tab bars, zero scrollbars at 1024×680):
-  // Primary vision/board tabs are direct 1-click buttons; secondary system utilities live inside one
-  // clean `System ▾` popover menu. Hosted MCU boards keep their compact flat list (`Overview | Hardware | Logs`).
+  // Clean 5-slot single-tier navigation for Linux/HeliOS boards (zero stacked bars, zero scrollbars
+  // at 1024×680): Overview | Cameras & Pipelines | Results | Calibration | System ▾.
+  // Non-vision boards get Overview | Cameras | System ▾. Hosted MCUs keep their compact flat list.
   const primaryTabs = $derived.by((): { id: Workspace; label: string; icon: WsIcon }[] => {
     if (hostedDevice) return workspaces;
     const out: { id: Workspace; label: string; icon: WsIcon }[] = [
       { id: "overview", label: "Overview", icon: "chip" },
     ];
     if (hasVisionStudio) {
-      out.push({ id: "pipelines", label: "Pipelines", icon: "bolt" });
-    }
-    out.push({ id: "cameras", label: "Cameras", icon: "camera" });
-    if (hasVisionStudio) {
-      out.push({ id: "field", label: "Localization", icon: "locate" });
-      out.push({ id: "depth3d", label: "Depth", icon: "cube" });
+      out.push({ id: "pipelines", label: "Cameras & Pipelines", icon: "bolt" });
+      out.push({ id: "results", label: "Results", icon: "cube" });
       out.push({ id: "calibration", label: "Calibration", icon: "gear" });
+    } else {
+      out.push({ id: "cameras", label: "Cameras", icon: "camera" });
     }
     return out;
   });
@@ -635,6 +753,7 @@
     return workspaces.filter((w) => SYSTEM_TABS.has(w.id));
   });
   const activeSystemTab = $derived(systemTabs.find((w) => w.id === workspace) ?? null);
+  const activeWorkspaceLabel = $derived(workspaces.find((w) => w.id === workspace)?.label ?? "Overview");
   const showNavStack = $derived(!isStandaloneWeb);
 
   $effect(() => {
@@ -1528,7 +1647,7 @@
 {/snippet}
 
 {#if !app.ready}
-  <Page title="Board" crumb="Devices /" grid="grid-template-rows:134px minmax(0,1fr); grid-template-columns:minmax(0,1fr);">
+  <Page title="Board" crumb="" grid="grid-template-rows:134px minmax(0,1fr); grid-template-columns:minmax(0,1fr);">
     <section class="panel">
       <div class="ph"><h2>Vitals</h2></div>
       <div class="pb flush tiles">{#each { length: 4 } as _, i (i)}{@render loadingTile()}{/each}</div>
@@ -1536,7 +1655,7 @@
     <section class="panel"><div class="ph"><h2>Board Console</h2></div><div class="pb"><Skel rows={5} row="" style="height:22px" /></div></section>
   </Page>
 {:else if !device}
-  <Page title="Board" crumb="Devices /" grid="grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr);">
+  <Page title="Board" crumb="" grid="grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr);">
     <section class="panel">
       <div class="pb" style="display:flex;min-height:0;padding:0">
         <div class="empty-box"><div>Atlas has no record of this board.</div></div>
@@ -1546,149 +1665,484 @@
 {:else}
   <Page
     title={nameOf(device)}
-    crumb="Devices /"
-    grid={!showNavStack
-      ? workspace === "overview"
-        ? "grid-template-rows:auto minmax(0,1fr); grid-template-columns:minmax(0,1fr);"
-        : "grid-template-rows:minmax(0,1fr); grid-template-columns:minmax(0,1fr);"
-      : workspace === "overview"
-        ? "grid-template-rows:auto auto minmax(0,1fr); grid-template-columns:minmax(0,1fr);"
-        : "grid-template-rows:auto minmax(0,1fr); grid-template-columns:minmax(0,1fr);"}
+    crumb=""
+    hideHeader={true}
+    grid="grid-template-rows:auto minmax(0,1fr); grid-template-columns:minmax(0,1fr);"
   >
-    {#snippet chips()}
-      {#if rebootPhase === "rebooting"}
-        <span class="chip warn" data-reboot-state="rebooting"><span class="dot spin"></span>Rebooting…</span>
-      {:else if rebootPhase === "offline"}
-        <span class="chip warn" data-reboot-state="offline"><span class="dot warn pulse"></span>Offline · waiting for boot…</span>
-      {:else if rebootPhase === "reconnecting"}
-        <span class="chip info" data-reboot-state="reconnecting"><span class="dot spin"></span>Reconnecting…</span>
-      {:else if rebootPhase === "online"}
-        <span class="chip ok" data-reboot-state="online"><span class="dot ok"></span>Back online</span>
-      {:else if word}
-        <span class="chip {word.tone}"><span class="dot {word.dot} {word.tone === 'ok' ? 'pulse' : ''}"></span>{word.word}</span>
-      {/if}
-      {#if softwareRestart}
-        <span class="chip {softwareRestart.tone} ell" style="max-width:420px" data-software-restart-said={softwareRestart.tone} title={softwareRestart.text}>
-          <span class="dot {softwareRestart.tone}"></span>{softwareRestart.text}
-        </span>
-      {/if}
-      {#if locating}
-        <span class="chip acc" data-locate-active><span class="dot acc pulse"></span>Locating board…</span>
-      {/if}
-      {#if runningSlot}<span class="chip neu hide-narrow">{slotName(runningSlot.id, true)}</span>{/if}
-      {#if device.identity.versions["os"]}<span class="chip neu hide-narrow">{device.identity.versions["product"] ?? ""} {device.identity.versions["os"]}</span>{/if}
-      {#each reach as r, idx (`${idx}-${r}`)}<span class="chip neu" class:hide-narrow={idx > 0}>{r}</span>{/each}
-    {/snippet}
-
-    {#snippet actions()}
-      {#if board?.busy}
-        <span class="chip warn" data-board-busy><span class="dot warn"></span>Busy · {board.busy.for_s} s</span>
-        <button class="btn sm" data-busy-stop onclick={() => call("board.busy.stop", { id }).catch(() => {})}>Stop</button>
-      {/if}
-      <button class="btn" class:dis={!canLocate} disabled={!canLocate || !!busy} onclick={triggerLocate}>
-        <Icon name="locate" />{locating ? "Locating…" : "Locate"}
-      </button>
-      {#if softwareRestartOffered}
-        <button class="btn" data-software-restart disabled={!!busy} onclick={restartSoftware}>
-          <Icon name="retry" />{busy === "software-restart" ? "Restarting…" : "Restart Software"}
-        </button>
-      {/if}
-      {#if !hostedDevice}
-      <button class="btn" class:dis={!reboot} disabled={!reboot || !!busy} onclick={triggerReboot}>
-        <Icon name="power" />{rebootPhase === "rebooting" ? "Rebooting…" : "Reboot"}
-      </button>
-      {/if}
-      <!-- A served microcontroller's Update is its Espressif row on the Flash page, as a Raze's is its OS row. -->
-      {#if !IS_WEB_MODE}
-        <button class="btn pri" data-open-update onclick={() => go("flash", id)}>
-          <Icon name="bolt" />Update
-        </button>
-      {/if}
-    {/snippet}
-
-    <!-- Clean Single-Tier Workbench Bar (zero two-tier menus, zero scrollbar at 1024×680) -->
-    {#if showNavStack}
-      <nav class="ws-bar" aria-label="Device workspaces" data-workspace-bar>
-        {#each primaryTabs as tab (tab.id)}
-          <button
-            type="button"
-            class="ws-tab"
-            class:on={workspace === tab.id}
-            data-ws={tab.id}
-            onclick={() => selectWorkspace(tab.id)}
-          >
-            <Icon name={tab.icon} />
-            <span>{tab.label}</span>
-          </button>
-        {/each}
-
-        {#if systemTabs.length > 0}
-          <button
-            type="button"
-            bind:this={systemBtnEl}
-            class="ws-tab ws-sys-btn"
-            class:on={activeSystemTab !== null}
-            class:open={systemMenuOpen}
-            data-ws="system"
-            aria-haspopup="menu"
-            aria-expanded={systemMenuOpen}
-            onclick={toggleSystemMenu}
-          >
-            <Icon name={activeSystemTab?.icon ?? "activity"} />
-            <span>{activeSystemTab ? `System · ${activeSystemTab.label}` : "System"}</span>
-            <span class="ws-caret" aria-hidden="true">▾</span>
-          </button>
+    <!-- Single Compact 38 px Workbench Bar: Identity on left + 5 Clean Single-Tier Tabs on right -->
+    <div class="wb-bar" data-workspace-bar>
+      <div class="wb-id">
+        {#if rebootPhase === "rebooting"}
+          <span class="chip warn" data-reboot-state="rebooting"><span class="dot spin"></span>Rebooting…</span>
+        {:else if rebootPhase === "offline"}
+          <span class="chip warn" data-reboot-state="offline"><span class="dot warn pulse"></span>Offline · booting…</span>
+        {:else if rebootPhase === "reconnecting"}
+          <span class="chip info" data-reboot-state="reconnecting"><span class="dot spin"></span>Reconnecting…</span>
+        {:else if rebootPhase === "online"}
+          <span class="chip ok" data-reboot-state="online"><span class="dot ok"></span>Back online</span>
+        {:else if word}
+          <span
+            class="dot {word.dot} {word.tone === 'ok' ? 'pulse' : ''}"
+            title={word.word}
+            data-board-status-dot={word.tone}
+          ></span>
         {/if}
-      </nav>
+        <h1 class="wb-name ell" data-board-heading>{nameOf(device)}</h1>
+        {#if !online && rebootPhase === "idle"}
+          <span class="chip off">Offline</span>
+        {/if}
+        {#if singleVersion}
+          <span class="chip neu mono wb-ver hide-narrow" title={singleVersion}>{singleVersion}</span>
+        {/if}
+        {#if locating}
+          <span class="chip acc" data-locate-active><span class="dot acc pulse"></span>Locating…</span>
+        {/if}
+        {#if softwareRestart}
+          <span
+            class="chip {softwareRestart.tone} ell"
+            style="max-width:220px"
+            data-software-restart-said={softwareRestart.tone}
+            title={softwareRestart.text}
+          >
+            <span class="dot {softwareRestart.tone}"></span>{softwareRestart.text}
+          </span>
+        {/if}
+        {#if board?.busy}
+          <span class="chip warn" data-board-busy><span class="dot warn"></span>Busy · {board.busy.for_s}s</span>
+          <button type="button" class="btn sm" data-busy-stop onclick={() => call("board.busy.stop", { id }).catch(() => {})}>Stop</button>
+        {/if}
+      </div>
 
-      {#if systemMenuOpen && systemTabs.length > 0}
-        <div
-          class="ws-sys-menu"
-          role="menu"
-          aria-label="System utilities"
-          data-system-menu
-          style="top:{systemMenuPos.top}px;left:{systemMenuPos.left}px"
-        >
-          {#each systemTabs as sub (sub.id)}
+      {#if showNavStack}
+        <span class="wb-sep" aria-hidden="true"></span>
+        <nav class="ws-tabs" aria-label="Device workspaces">
+          {#each primaryTabs as tab (tab.id)}
+            <button
+              type="button"
+              class="ws-tab"
+              class:on={workspace === tab.id}
+              data-ws={tab.id}
+              onclick={() => {
+                if (tab.id === "pipelines") pipelinesInitialMode = "simple";
+                selectWorkspace(tab.id);
+              }}
+            >
+              <Icon name={tab.icon} />
+              <span>{tab.label}</span>
+            </button>
+          {/each}
+
+          {#if systemTabs.length > 0}
+            <button
+              type="button"
+              bind:this={systemBtnEl}
+              class="ws-tab ws-sys-btn"
+              class:on={activeSystemTab !== null}
+              class:open={systemMenuOpen}
+              data-ws="system"
+              aria-haspopup="menu"
+              aria-expanded={systemMenuOpen}
+              onclick={toggleSystemMenu}
+            >
+              <Icon name={activeSystemTab?.icon ?? "activity"} />
+              <span class="ell">{activeSystemTab ? `System · ${activeSystemTab.label}` : "System"}</span>
+              <span class="ws-caret" aria-hidden="true">▾</span>
+            </button>
+          {/if}
+        </nav>
+
+        {#if systemMenuOpen && systemTabs.length > 0}
+          <div
+            class="ws-sys-menu"
+            role="menu"
+            aria-label="System utilities"
+            data-system-menu
+            style="top:{systemMenuPos.top}px;left:{systemMenuPos.left}px"
+          >
+            <div class="ws-sys-hdr mono">System</div>
+            {#each systemTabs as sub (sub.id)}
+              <button
+                type="button"
+                role="menuitem"
+                class="ws-sys-item"
+                class:on={workspace === sub.id}
+                data-ws={sub.id}
+                onclick={() => selectWorkspace(sub.id)}
+              >
+                <Icon name={sub.icon} />
+                <span>{sub.label}</span>
+                {#if workspace === sub.id}<span class="ws-sys-check" aria-hidden="true">●</span>{/if}
+              </button>
+            {/each}
+
+            <div class="ws-sys-sep" role="separator"></div>
+            <div class="ws-sys-hdr mono">Maintenance</div>
             <button
               type="button"
               role="menuitem"
               class="ws-sys-item"
-              class:on={workspace === sub.id}
-              data-ws={sub.id}
-              onclick={() => selectWorkspace(sub.id)}
+              data-sys-action="locate"
+              disabled={!canLocate || !!busy}
+              onclick={() => {
+                systemMenuOpen = false;
+                void triggerLocate();
+              }}
             >
-              <Icon name={sub.icon} />
-              <span>{sub.label}</span>
-              {#if workspace === sub.id}<span class="ws-sys-check" aria-hidden="true">●</span>{/if}
+              <Icon name="locate" />
+              <span>{locating ? "Locating…" : "Locate"}</span>
             </button>
-          {/each}
+            {#if !IS_WEB_MODE && online && webUiUrl}
+              <button
+                type="button"
+                role="menuitem"
+                class="ws-sys-item"
+                data-sys-action="web-ui"
+                onclick={() => {
+                  systemMenuOpen = false;
+                  void openWebUi();
+                }}
+              >
+                <Icon name="external" />
+                <span>Web UI</span>
+              </button>
+            {/if}
+            {#if softwareRestartOffered}
+              <button
+                type="button"
+                role="menuitem"
+                class="ws-sys-item"
+                data-sys-action="restart-software"
+                disabled={!!busy}
+                onclick={() => {
+                  systemMenuOpen = false;
+                  void restartSoftware();
+                }}
+              >
+                <Icon name="retry" />
+                <span>{busy === "software-restart" ? "Restarting…" : "Restart Software"}</span>
+              </button>
+            {/if}
+            {#if !hostedDevice}
+              <button
+                type="button"
+                role="menuitem"
+                class="ws-sys-item"
+                data-sys-action="reboot"
+                disabled={!reboot || !!busy}
+                onclick={() => {
+                  systemMenuOpen = false;
+                  void triggerReboot();
+                }}
+              >
+                <Icon name="power" />
+                <span>{rebootPhase === "rebooting" ? "Rebooting…" : "Reboot"}</span>
+              </button>
+            {/if}
+            {#if !IS_WEB_MODE}
+              <button
+                type="button"
+                role="menuitem"
+                class="ws-sys-item ws-sys-pri"
+                data-sys-action="update"
+                onclick={() => {
+                  systemMenuOpen = false;
+                  go("flash", id);
+                }}
+              >
+                <Icon name="bolt" />
+                <span>Flash &amp; Update</span>
+              </button>
+            {/if}
+          </div>
+        {/if}
+      {:else}
+        <span class="grow"></span>
+        <span class="chip neu">{activeWorkspaceLabel}</span>
+        {#each reach as r, idx (`${idx}-${r}`)}<span class="chip neu" class:hide-narrow={idx > 0}>{r}</span>{/each}
+      {/if}
+    </div>
+
+    <!-- Keep-Alive Heavy 3D Workspaces (Overview IMU, Results, Calibration) — instant < 5 ms tab switch -->
+    {#key id}
+      {#if visitedOverview}
+        <div class="ws-pane ws-overview" class:ws-hidden={workspace !== "overview"} data-keepalive="overview">
+          <!-- Overview: Compact Vitals + Quick Actions + Metadata + Active Pipelines Summary -->
+          <section class="panel" data-panel="readings">
+            <div class="ph vitals-ph">
+              <h2>Vitals</h2>
+              {#if !online}<span class="kicker">offline · waiting for reconnection</span>
+              {:else if stale}<span class="kicker ell" data-stale>{stale.reason}</span>
+              {:else if tiles.length > 0}<span class="kicker">live · last 60 s</span>{/if}
+              {#if stale && online}
+                <span class="chip warn" data-stale-chip><span class="dot warn"></span>Stale</span>
+              {/if}
+              <span class="grow"></span>
+              <div class="ov-actions" data-board-actions>
+                <button
+                  type="button"
+                  class="btn sm"
+                  class:dis={!canLocate}
+                  disabled={!canLocate || !!busy}
+                  onclick={triggerLocate}
+                >
+                  <Icon name="locate" />{locating ? "Locating…" : "Locate"}
+                </button>
+                {#if !IS_WEB_MODE && online && webUiUrl}
+                  <button
+                    type="button"
+                    class="btn sm"
+                    data-open-web-ui
+                    data-board-app-url={webUiUrl}
+                    title="Open on-board Web UI"
+                    onclick={openWebUi}
+                  >
+                    <Icon name="external" />Web UI
+                  </button>
+                {/if}
+                {#if softwareRestartOffered}
+                  <button
+                    type="button"
+                    class="btn sm"
+                    data-software-restart
+                    disabled={!!busy}
+                    onclick={restartSoftware}
+                  >
+                    <Icon name="retry" />{busy === "software-restart" ? "Restarting…" : "Restart Software"}
+                  </button>
+                {/if}
+                {#if !hostedDevice}
+                  <button
+                    type="button"
+                    class="btn sm"
+                    class:dis={!reboot}
+                    disabled={!reboot || !!busy}
+                    onclick={triggerReboot}
+                  >
+                    <Icon name="power" />{rebootPhase === "rebooting" ? "Rebooting…" : "Reboot"}
+                  </button>
+                {/if}
+                <!-- A served microcontroller's Update is its Espressif row on the Flash page, as a Raze's is its OS row. -->
+                {#if !IS_WEB_MODE}
+                  <button type="button" class="btn sm pri" data-open-update onclick={() => go("flash", id)}>
+                    <Icon name="bolt" />Update
+                  </button>
+                {/if}
+              </div>
+            </div>
+
+            {#if tiles.length > 0 && online}
+              <div class="pb flush tiles">
+                {#each tiles as tile, i (tile.key)}
+                  <div class="tile" data-reading={tile.name}>
+                    <div class="lbl">{tile.label}</div>
+                    <div class="val" style={tile.over ? "color:var(--err-fg)" : ""}>{tile.valueText} <small>{tile.unitText}</small></div>
+                    <div class="foot">{tile.footText}</div>
+                    <Spark values={tile.history} series={stale ? "offline" : i + 1} />
+                  </div>
+                {/each}
+              </div>
+            {:else if online && reading}
+              <div class="pb flush tiles" data-tiles="loading">
+                {#each { length: 4 } as _, i (i)}{@render loadingTile()}{/each}
+              </div>
+            {:else}
+              <div class="pb flush" style="padding:10px 12px" data-tiles={online ? "none" : "offline"}>
+                <div class="faint">{unread || "This board reports no vitals readings yet."}</div>
+              </div>
+            {/if}
+
+            <div class="board-meta" data-board-info>
+              {#if online && boardHealth && boardHealth.total_count > 0}
+                {@const tone = boardHealth.status === "ok" ? "ok" : boardHealth.status === "degraded" ? "warn" : boardHealth.status === "faulted" ? "err" : "neu"}
+                <span class="chip {tone}" data-board-health={boardHealth.status}>
+                  <span class="dot {tone}"></span>
+                  {boardHealth.status === "ok" ? `Health OK (${boardHealth.ok_count}/${boardHealth.total_count})` : `${boardHealth.status}: ${boardHealth.issues.map((i) => i.device).slice(0, 2).join(", ")}`}
+                </span>
+              {/if}
+              {#if runningSlot}
+                <span class="chip neu hide-narrow">{slotName(runningSlot.id, true)}</span>
+              {/if}
+              {#each reach as r, idx (`${idx}-${r}`)}
+                <span class="chip neu" class:hide-narrow={idx > 0}>{r}</span>
+              {/each}
+              {#if device.ip}
+                <span class="meta-item">
+                  <span class="faint">IP</span>
+                  <span class="mono" data-board-ip>{device.ip}</span>
+                  <button type="button" class="btn sm quiet" onclick={() => device.ip && copyText("ip", device.ip)}>
+                    {copied === "ip" ? "Copied" : "Copy IP"}
+                  </button>
+                </span>
+              {/if}
+              {#if device.mdns_host}
+                <span class="meta-item ell">
+                  <span class="faint">mDNS</span>
+                  <span class="mono ell" data-board-mdns>{device.mdns_host}</span>
+                  <button type="button" class="btn sm quiet" onclick={() => device.mdns_host && copyText("mdns", device.mdns_host)}>
+                    {copied === "mdns" ? "Copied" : "Copy mDNS"}
+                  </button>
+                </span>
+              {/if}
+              {#if hasVisionStudio && online}
+                <div class="ov-pipes" data-overview-pipelines>
+                  {#if overviewRuns.length > 0}
+                    {#each overviewRuns as run (run.graph)}
+                      <button
+                        type="button"
+                        class="ov-pipe-pill active"
+                        title="Open {run.graph} in Results"
+                        onclick={() => selectWorkspace("results")}
+                      >
+                        <span class="dot ok pulse"></span>
+                        <span>{run.label}</span>
+                        {#if run.rateHz}<span class="mono ov-pipe-hz">{Math.round(run.rateHz)} Hz</span>{/if}
+                      </button>
+                    {/each}
+                  {:else}
+                    <button
+                      type="button"
+                      class="ov-pipe-pill idle"
+                      title="Open Cameras & Pipelines"
+                      onclick={() => selectWorkspace("pipelines")}
+                    >
+                      <Icon name="bolt" />
+                      <span>Pipelines idle</span>
+                    </button>
+                  {/if}
+                </div>
+              {/if}
+              {#if hostedDevice}
+                {@const chip = device.identity.attributes["hosted.chip"]}
+                {@const firmware = device.identity.versions["firmware"]}
+                {#if chip}<span class="meta-item"><span class="faint">Chip</span><span class="mono" data-hosted-chip>{chip}</span></span>{/if}
+                {#if firmware}<span class="meta-item"><span class="faint">Firmware</span><span class="mono" data-hosted-firmware>{firmware}</span></span>{/if}
+                {#if hosted?.port}<span class="meta-item ell"><span class="faint">Port</span><span class="mono ell" data-hosted-port>{hosted.port}</span></span>{/if}
+                {#if hostedModules.length > 0}<span class="meta-item"><span class="faint">Modules</span><span class="mono" data-hosted-modules>{hostedModules.join(" ")}</span></span>{/if}
+                {#if online && hosted?.fast}<span class="meta-item"><span class="faint">Up</span><span class="mono" data-hosted-uptime>{uptime(hosted.fast.ts_ms).slice(0, -4)}</span></span>{/if}
+                {#if hosted?.last_fault && hosted.last_fault.kind === null}
+                  {@const words = hosted.last_fault}
+                  <button
+                    type="button"
+                    class="meta-item last-words"
+                    data-last-words
+                    aria-expanded={faultShown}
+                    onclick={() => (faultOpenFor = { at: words.at_ms, open: !faultShown })}
+                  >
+                    <span class="faint">Last words</span><span class="mono">{clock(words.at_ms)}</span>
+                  </button>
+                {:else if hosted?.last_fault}
+                  {@const fault = hosted.last_fault}
+                  <button
+                    type="button"
+                    class="chip fault-chip {fault.current ? 'err' : 'neu'}"
+                    class:previous={!fault.current}
+                    data-last-fault={fault.current ? "current" : "previous"}
+                    data-fault-kind={fault.kind}
+                    aria-expanded={faultShown}
+                    onclick={() => (faultOpenFor = { at: fault.at_ms, open: !faultShown })}
+                  >
+                    <span class="dot {fault.current ? 'err' : ''}"></span>{fault.current ? "Last fault" : "Previous fault"} · {fault.kind} {clock(fault.at_ms)}
+                  </button>
+                {/if}
+                {#if hosted?.last_panic}
+                  <button type="button" class="chip fault-chip neu" data-last-panic aria-expanded={panicShown} onclick={() => (panicShown = !panicShown)}>
+                    <span class="dot err"></span>Previous boot panicked
+                  </button>
+                {/if}
+              {/if}
+              <span class="grow"></span>
+              {#if device.serial}
+                <span class="meta-item ell">
+                  <span class="faint">Serial</span>
+                  <span class="mono faint ell" data-board-serial>{device.serial}</span>
+                </span>
+              {/if}
+            </div>
+            {#if hosted?.last_fault && faultShown}
+              <pre class="fault-text mono" data-fault-text>{hosted.last_fault.text}</pre>
+            {/if}
+            {#if hosted?.last_panic && panicShown}
+              <pre class="fault-text mono" data-panic-text>{hosted.last_panic}</pre>
+            {/if}
+          </section>
+
+          <!-- Executive Overview Dashboard: Live 3D IMU + Expanded Live Board Log -->
+          <div class="ov-grid" class:solo={hostedDevice} data-panel="overview-dash">
+            {#if !hostedDevice}
+              <div class="ov-left">
+                <Lazy
+                  load={loadImuViewer}
+                  boardId={id}
+                  {isRaze}
+                  hardware={board?.hardware ?? []}
+                  hasImu={hasImuHardware}
+                  active={workspace === "overview"}
+                />
+              </div>
+            {/if}
+
+            <section class="panel fill" style="min-height:0">
+              <div class="ph">
+                <h2>Live Board Log</h2>
+                <span class="chip neu mono">{liveLogRows.length} events</span>
+                <span class="grow"></span>
+                <button type="button" class="btn sm quiet" onclick={() => selectWorkspace("logs")}>
+                  <Icon name="log" />Full Log View
+                </button>
+              </div>
+              <div class="pb log-scroll" style="flex:1;min-height:0">
+                {#each liveLogRows.slice(0, 60) as row (row.key)}
+                  <div class="log-ln">
+                    <span class="log-time mono">{row.time}</span>
+                    {#if row.unit}<span class="unit-tag mono">{row.unit}</span>{/if}
+                    <span class="log-lvl lv-{row.level} mono">{row.level}</span>
+                    <span class="log-msg mono">{row.text}</span>
+                  </div>
+                {:else}
+                  <div class="empty-box" style="margin:0">{unread || "No recent board events yet."}</div>
+                {/each}
+              </div>
+            </section>
+          </div>
         </div>
       {/if}
-    {/if}
+
+      {#if visitedResults && hasVisionStudio}
+        <div class="ws-pane" class:ws-hidden={workspace !== "results"} data-keepalive="results">
+          <Lazy
+            load={loadResults}
+            boardId={id}
+            boardName={nameOf(device)}
+            {cameras}
+            active={workspace === "results"}
+            initialMode={resultsInitialMode}
+            onNavigate={(ws: LegacyWorkspace) => selectWorkspace(ws)}
+          />
+        </div>
+      {/if}
+
+      {#if visitedCalibration && hasVisionStudio}
+        <div class="ws-pane" class:ws-hidden={workspace !== "calibration"} data-keepalive="calibration">
+          <Lazy load={loadCalibration} boardId={id} boardName={nameOf(device)} {cameras} />
+        </div>
+      {/if}
+    {/key}
 
     {#if workspace === "pipelines"}
-      <Lazy load={loadPipelines} boardId={id} boardName={nameOf(device)} {online} hardware={board?.hardware ?? []} {cameras} appUrl={webUiUrl} onNavigate={(ws: Workspace) => selectWorkspace(ws)} />
+      <Lazy
+        load={loadPipelines}
+        boardId={id}
+        boardName={nameOf(device)}
+        {online}
+        hardware={board?.hardware ?? []}
+        {cameras}
+        actions={board?.actions ?? []}
+        initialMode={pipelinesInitialMode}
+        appUrl={webUiUrl}
+        onNavigate={(ws: LegacyWorkspace) => selectWorkspace(ws)}
+      />
     {:else if workspace === "cameras"}
-      <Lazy load={loadCameras} boardId={id} {online} {cameras} actions={board?.actions ?? []} appUrl={webUiUrl} onNavigate={(ws: Workspace) => selectWorkspace(ws)} />
-    {:else if workspace === "field"}
-      <Lazy
-        load={loadField3D}
-        boardId={id}
-        boardName={nameOf(device)}
-        {cameras}
-        onNavigate={(ws: Workspace) => selectWorkspace(ws)}
-      />
-    {:else if workspace === "depth3d"}
-      <Lazy
-        load={loadDepth3D}
-        boardId={id}
-        boardName={nameOf(device)}
-        {cameras}
-        onNavigate={(ws: Workspace) => selectWorkspace(ws)}
-      />
-    {:else if workspace === "calibration"}
-      <Lazy load={loadCalibration} boardId={id} boardName={nameOf(device)} {cameras} />
+      <Lazy load={loadCameras} boardId={id} {online} {cameras} actions={board?.actions ?? []} appUrl={webUiUrl} onNavigate={(ws: LegacyWorkspace) => selectWorkspace(ws)} />
     {:else if workspace === "hardware"}
       <section class="panel fill" style="min-height:0;overflow:hidden" data-panel="hardware">
         <Lazy
@@ -2104,7 +2558,7 @@
             <button
               type="button"
               class="btn sm"
-              onclick={() => (workspace = "terminal")}
+              onclick={() => selectWorkspace("terminal")}
             >
               <Icon name="terminal" />Open Terminal
             </button>
@@ -2347,178 +2801,78 @@
         hardware={board?.hardware ?? []}
         actions={board?.actions ?? []}
       />
-    {:else}
-      <!-- Overview: Vitals + Metadata (NO "updated X s ago", NO Slots clutter) -->
-      <section class="panel" data-panel="readings">
-        <div class="ph">
-          <h2>Vitals</h2>
-          {#if !online}<span class="kicker">offline · waiting for reconnection</span>
-          {:else if stale}<span class="kicker ell" data-stale>{stale.reason}</span>
-          {:else if tiles.length > 0}<span class="kicker">live · last 60 s</span>{/if}
-          <span class="grow"></span>
-          {#if stale && online}
-            <span class="chip warn" data-stale-chip><span class="dot warn"></span>Stale · last read shown</span>
-          {/if}
-        </div>
-
-        {#if tiles.length > 0 && online}
-          <div class="pb flush tiles">
-            {#each tiles as tile, i (tile.key)}
-              <div class="tile" data-reading={tile.name}>
-                <div class="lbl">{tile.label}</div>
-                <div class="val" style={tile.over ? "color:var(--err-fg)" : ""}>{tile.valueText} <small>{tile.unitText}</small></div>
-                <div class="foot">{tile.footText}</div>
-                <Spark values={tile.history} series={stale ? "offline" : i + 1} />
-              </div>
-            {/each}
-          </div>
-        {:else if online && reading}
-          <div class="pb flush tiles" data-tiles="loading">
-            {#each { length: 4 } as _, i (i)}{@render loadingTile()}{/each}
-          </div>
-        {:else}
-          <div class="pb flush" style="padding:10px 12px" data-tiles={online ? "none" : "offline"}>
-            <div class="faint">{unread || "This board reports no vitals readings yet."}</div>
-          </div>
-        {/if}
-
-        <div class="board-meta" data-board-info>
-          {#if online && boardHealth && boardHealth.total_count > 0}
-            {@const tone = boardHealth.status === "ok" ? "ok" : boardHealth.status === "degraded" ? "warn" : boardHealth.status === "faulted" ? "err" : "neu"}
-            <span class="chip {tone}" data-board-health={boardHealth.status}>
-              <span class="dot {tone}"></span>
-              {boardHealth.status === "ok" ? `Health OK (${boardHealth.ok_count}/${boardHealth.total_count})` : `${boardHealth.status}: ${boardHealth.issues.map((i) => i.device).slice(0, 2).join(", ")}`}
-            </span>
-          {/if}
-          {#if device.ip}
-            <span class="meta-item">
-              <span class="faint">IP</span>
-              <span class="mono" data-board-ip>{device.ip}</span>
-              <button type="button" class="btn sm quiet" onclick={() => device.ip && copyText("ip", device.ip)}>
-                {copied === "ip" ? "Copied" : "Copy IP"}
-              </button>
-            </span>
-          {/if}
-          {#if device.mdns_host}
-            <span class="meta-item ell">
-              <span class="faint">mDNS</span>
-              <span class="mono ell" data-board-mdns>{device.mdns_host}</span>
-              <button type="button" class="btn sm quiet" onclick={() => device.mdns_host && copyText("mdns", device.mdns_host)}>
-                {copied === "mdns" ? "Copied" : "Copy mDNS"}
-              </button>
-            </span>
-          {/if}
-          {#if !IS_WEB_MODE && online && webUiUrl}
-            <button type="button" class="btn sm pri" data-open-web-ui data-board-app-url={webUiUrl} onclick={openWebUi}>
-              <Icon name="external" />Open Web UI
-            </button>
-          {/if}
-          {#if hostedDevice}
-            {@const chip = device.identity.attributes["hosted.chip"]}
-            {@const firmware = device.identity.versions["firmware"]}
-            {#if chip}<span class="meta-item"><span class="faint">Chip</span><span class="mono" data-hosted-chip>{chip}</span></span>{/if}
-            {#if firmware}<span class="meta-item"><span class="faint">Firmware</span><span class="mono" data-hosted-firmware>{firmware}</span></span>{/if}
-            {#if hosted?.port}<span class="meta-item ell"><span class="faint">Port</span><span class="mono ell" data-hosted-port>{hosted.port}</span></span>{/if}
-            {#if hostedModules.length > 0}<span class="meta-item"><span class="faint">Modules</span><span class="mono" data-hosted-modules>{hostedModules.join(" ")}</span></span>{/if}
-            {#if online && hosted?.fast}<span class="meta-item"><span class="faint">Up</span><span class="mono" data-hosted-uptime>{uptime(hosted.fast.ts_ms).slice(0, -4)}</span></span>{/if}
-            {#if hosted?.last_fault && hosted.last_fault.kind === null}
-              <!-- What the board printed as its session ended, saying no fault (a reset it was asked for): a plain
-                   line, never a fault chip. -->
-              {@const words = hosted.last_fault}
-              <button
-                type="button"
-                class="meta-item last-words"
-                data-last-words
-                aria-expanded={faultShown}
-                onclick={() => (faultOpenFor = { at: words.at_ms, open: !faultShown })}
-              >
-                <span class="faint">Last words</span><span class="mono">{clock(words.at_ms)}</span>
-              </button>
-            {:else if hosted?.last_fault}
-              {@const fault = hosted.last_fault}
-              <button
-                type="button"
-                class="chip fault-chip {fault.current ? 'err' : 'neu'}"
-                class:previous={!fault.current}
-                data-last-fault={fault.current ? "current" : "previous"}
-                data-fault-kind={fault.kind}
-                aria-expanded={faultShown}
-                onclick={() => (faultOpenFor = { at: fault.at_ms, open: !faultShown })}
-              >
-                <span class="dot {fault.current ? 'err' : ''}"></span>{fault.current ? "Last fault" : "Previous fault"} · {fault.kind} {clock(fault.at_ms)}
-              </button>
-            {/if}
-            {#if hosted?.last_panic}
-              <!-- The board's own record of the panic before this boot (it keeps it across the restart), whether or not
-                   the port's last words caught the printed text. -->
-              <button type="button" class="chip fault-chip neu" data-last-panic aria-expanded={panicShown} onclick={() => (panicShown = !panicShown)}>
-                <span class="dot err"></span>Previous boot panicked
-              </button>
-            {/if}
-          {/if}
-          <span class="grow"></span>
-          {#if device.serial}
-            <span class="meta-item ell">
-              <span class="faint">Serial</span>
-              <span class="mono faint ell" data-board-serial>{device.serial}</span>
-            </span>
-          {/if}
-        </div>
-        {#if hosted?.last_fault && faultShown}
-          <!-- The board's own bytes: plain text, never read for meaning. -->
-          <pre class="fault-text mono" data-fault-text>{hosted.last_fault.text}</pre>
-        {/if}
-        {#if hosted?.last_panic && panicShown}
-          <pre class="fault-text mono" data-panic-text>{hosted.last_panic}</pre>
-        {/if}
-      </section>
-
-      <!-- Executive Overview Dashboard: Live 3D IMU + Expanded Live Board Log -->
-      <div class="ov-grid" class:solo={hostedDevice} data-panel="overview-dash">
-        {#if !hostedDevice}
-        <div class="ov-left">
-          <Lazy load={loadImuViewer} boardId={id} {isRaze} hardware={board?.hardware ?? []} hasImu={hasImuHardware} />
-        </div>
-        {/if}
-
-        <section class="panel fill" style="min-height:0">
-          <div class="ph">
-            <h2>Live Board Log</h2>
-            <span class="chip neu mono">{liveLogRows.length} events</span>
-            <span class="grow"></span>
-            <button type="button" class="btn sm quiet" onclick={() => (workspace = "logs")}>
-              <Icon name="log" />Full Log View
-            </button>
-          </div>
-          <div class="pb log-scroll" style="flex:1;min-height:0">
-            {#each liveLogRows.slice(0, 60) as row (row.key)}
-              <div class="log-ln">
-                <span class="log-time mono">{row.time}</span>
-                {#if row.unit}<span class="unit-tag mono">{row.unit}</span>{/if}
-                <span class="log-lvl lv-{row.level} mono">{row.level}</span>
-                <span class="log-msg mono">{row.text}</span>
-              </div>
-            {:else}
-              <div class="empty-box" style="margin:0">{unread || "No recent board events yet."}</div>
-            {/each}
-          </div>
-        </section>
-      </div>
     {/if}
   </Page>
 {/if}
 
 <style>
-  .ws-bar {
+  .wb-bar {
+    height: 38px;
     display: flex;
     align-items: center;
-    gap: 4px;
-    padding: 3px;
+    gap: 8px;
+    padding: 0 8px 0 10px;
     border-radius: var(--r);
     border: 1px solid var(--glass-border);
     background: var(--glass);
-    overflow-x: hidden;
+    overflow: hidden;
+    min-width: 0;
     flex: none;
+  }
+  .wb-id {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    flex: 0 1 auto;
+    overflow: hidden;
+  }
+  .wb-name {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.2;
+    max-width: 180px;
+    min-width: 0;
+    color: var(--fg);
+  }
+  .wb-ver {
+    font-size: 10px;
+    max-width: 170px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .wb-sep {
+    width: 1px;
+    height: 16px;
+    background: var(--hairline);
+    flex: none;
+  }
+  .ws-tabs {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    margin-left: auto;
+    min-width: 0;
+    flex: 0 1 auto;
+    overflow: hidden;
+  }
+  .ws-pane {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+  }
+  .ws-pane.ws-overview {
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: var(--gap);
+  }
+  .ws-pane.ws-hidden {
+    display: none !important;
   }
   .ws-caret {
     font-size: 9px;
@@ -2526,13 +2880,16 @@
     margin-left: 1px;
     transition: transform 120ms ease;
   }
+  .ws-sys-btn {
+    max-width: 196px;
+  }
   .ws-sys-btn.open .ws-caret {
     transform: rotate(180deg);
   }
   .ws-sys-menu {
     position: fixed;
     z-index: 260;
-    min-width: 188px;
+    min-width: 204px;
     padding: 5px;
     border-radius: var(--r);
     border: 1px solid var(--glass-border-strong, var(--border-strong));
@@ -2543,12 +2900,25 @@
     flex-direction: column;
     gap: 2px;
   }
+  .ws-sys-hdr {
+    padding: 3px 9px 2px;
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--fg-faint);
+  }
+  .ws-sys-sep {
+    height: 1px;
+    background: var(--hairline);
+    margin: 4px 4px;
+  }
   .ws-sys-item {
     display: flex;
     align-items: center;
     gap: 8px;
     width: 100%;
-    height: 29px;
+    height: 27px;
     padding: 0 9px;
     border: 1px solid transparent;
     border-radius: 4px;
@@ -2560,9 +2930,13 @@
     cursor: pointer;
     transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
   }
-  .ws-sys-item:hover {
+  .ws-sys-item:hover:not(:disabled) {
     color: var(--fg);
     background: var(--glass-hover);
+  }
+  .ws-sys-item:disabled {
+    opacity: 0.45;
+    cursor: default;
   }
   .ws-sys-item.on {
     color: var(--accent-text);
@@ -2570,31 +2944,20 @@
     border-color: var(--accent);
     font-weight: 600;
   }
+  .ws-sys-item.ws-sys-pri {
+    color: var(--accent-text);
+  }
   .ws-sys-check {
     margin-left: auto;
     font-size: 7px;
     color: var(--accent);
   }
-  @media (max-width: 1180px) {
-    .hide-narrow {
-      display: none;
-    }
-    .ws-bar {
-      gap: 2px;
-    }
-    .ws-tab {
-      height: 24px;
-      padding: 0 7px;
-      gap: 4px;
-      font-size: 11px;
-    }
-  }
   .ws-tab {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     height: 26px;
-    padding: 0 11px;
+    padding: 0 10px;
     border: 1px solid transparent;
     border-radius: 4px;
     background: transparent;
@@ -2603,6 +2966,7 @@
     font-weight: 500;
     white-space: nowrap;
     cursor: pointer;
+    min-width: 0;
     transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
   }
   .ws-tab:hover {
@@ -2618,6 +2982,82 @@
     background: var(--accent-tint);
     border-color: var(--accent);
     font-weight: 600;
+  }
+  .vitals-ph {
+    height: auto;
+    min-height: 32px;
+    padding: 4px 12px;
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .ov-actions {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+    flex: none;
+  }
+  .ov-pipes {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    min-width: 0;
+  }
+  .ov-pipe-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 20px;
+    padding: 0 7px;
+    border-radius: 99px;
+    border: 1px solid var(--glass-border-strong);
+    background: var(--glass);
+    color: var(--fg);
+    font: inherit;
+    font-size: 10.5px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: border-color 110ms ease, background 110ms ease, color 110ms ease;
+  }
+  .ov-pipe-pill:hover {
+    border-color: var(--accent);
+    background: var(--glass-hover);
+  }
+  .ov-pipe-pill.idle {
+    color: var(--fg-muted);
+    border-color: var(--hairline);
+    background: transparent;
+  }
+  .ov-pipe-hz {
+    font-size: 9.5px;
+    color: var(--ok);
+  }
+  @media (max-width: 1220px) {
+    .hide-narrow {
+      display: none;
+    }
+    .wb-bar {
+      gap: 6px;
+      padding: 0 6px 0 8px;
+    }
+    .wb-name {
+      max-width: 118px;
+      font-size: 12.5px;
+    }
+    .ws-tabs {
+      gap: 2px;
+    }
+    .ws-tab {
+      height: 24px;
+      padding: 0 7px;
+      gap: 4px;
+      font-size: 11px;
+    }
+    .ws-sys-btn {
+      max-width: 148px;
+    }
   }
   .board-meta {
     display: flex;

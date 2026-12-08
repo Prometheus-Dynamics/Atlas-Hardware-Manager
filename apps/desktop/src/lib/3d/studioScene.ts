@@ -174,9 +174,91 @@ type SharedLensGeos = {
 };
 let cachedLensGeos: SharedLensGeos | null = null;
 
-// Cache parsed /models/raze-case.glb and /models/systemcore.glb once so all 3D views share base geometry buffers.
-let razeGlbTemplatePromise: Promise<THREE.Group | null> | null = null;
+// Module-level GLB Scene Cache: every GLB URL (raze-case.glb, systemcore.glb, etc.) is fetched
+// and parsed ONCE per session; subsequent mounts receive `cached.clone(true)` sharing GPU buffers.
+const glbSceneCache = new Map<string, Promise<THREE.Group>>();
+let razeGlbTemplatePromise: Promise<{ group: THREE.Group; edges: Map<string, THREE.EdgesGeometry> } | null> | null = null;
 let systemcoreGlbTemplatePromise: Promise<{ group: THREE.Group; edges: Map<string, THREE.EdgesGeometry> } | null> | null = null;
+
+function markMaterialTexturesShared(mat: THREE.Material): void {
+  const std = mat as THREE.MeshStandardMaterial;
+  const texFields = [
+    std.map,
+    std.bumpMap,
+    std.normalMap,
+    std.roughnessMap,
+    std.metalnessMap,
+    std.emissiveMap,
+    std.alphaMap,
+    std.aoMap,
+    std.lightMap,
+    std.displacementMap,
+  ];
+  for (const tex of texFields) {
+    if (tex) markShared(tex);
+  }
+}
+
+function getCachedGlbTemplate(url: string): Promise<THREE.Group> {
+  const existing = glbSceneCache.get(url);
+  if (existing) return existing;
+  const promise = new GLTFLoader()
+    .setMeshoptDecoder(MeshoptDecoder)
+    .loadAsync(url)
+    .then((gltf) => {
+      gltf.scene.traverse((node) => {
+        const renderable = node as THREE.Mesh & THREE.LineSegments;
+        if (renderable.geometry) {
+          markShared(renderable.geometry);
+        }
+        if (renderable.material) {
+          const mats = Array.isArray(renderable.material) ? renderable.material : [renderable.material];
+          for (const m of mats) {
+            markShared(m);
+            markMaterialTexturesShared(m);
+          }
+        }
+      });
+      return gltf.scene;
+    })
+    .catch((err) => {
+      glbSceneCache.delete(url);
+      throw err;
+    });
+  glbSceneCache.set(url, promise);
+  return promise;
+}
+
+/**
+ * Fetches and parses a GLB scene once per session (cached in `glbSceneCache`) and returns
+ * a cloned instance sharing the template's `BufferGeometry` and `Texture` GPU buffers.
+ * Set `cloneMaterials: true` only when the caller intends to mutate material properties per instance.
+ */
+export async function loadCachedGlbScene(
+  url: string,
+  opts?: { cloneMaterials?: boolean },
+): Promise<THREE.Group> {
+  const template = await getCachedGlbTemplate(url);
+  const instance = template.clone(true);
+  if (opts?.cloneMaterials) {
+    instance.traverse((node) => {
+      const renderable = node as THREE.Mesh & THREE.LineSegments;
+      if (!renderable.material) return;
+      if (Array.isArray(renderable.material)) {
+        renderable.material = renderable.material.map((m) => {
+          const cloned = m.clone();
+          cloned.userData = { ...cloned.userData, [SHARED_FLAG]: false };
+          return cloned;
+        });
+      } else {
+        const cloned = renderable.material.clone();
+        cloned.userData = { ...cloned.userData, [SHARED_FLAG]: false };
+        renderable.material = cloned;
+      }
+    });
+  }
+  return instance;
+}
 type SharedSystemcoreMats = {
   body: THREE.MeshStandardMaterial;
   multi: THREE.MeshStandardMaterial[];
@@ -847,7 +929,7 @@ export function createStudioLighting(
   const shadowOpacity = opts.shadowOpacity ?? 0.38;
   const gridOpacity = opts.gridOpacity ?? 0.36;
   const gridAccentColor = opts.gridAccentColor ?? "#e5484d";
-  const maxPixelRatio = opts.maxPixelRatio ?? 1.5;
+  const maxPixelRatio = Math.min(1.5, opts.maxPixelRatio ?? 1.5);
 
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -1178,24 +1260,37 @@ export function createStudioRobotMesh(opts: StudioRobotOptions = {}): THREE.Grou
 // 3. Cached Raze Camera CAD Model + Optical Lens Assembly Loader
 // ---------------------------------------------------------------------------
 
-function getRazeTemplate(): Promise<THREE.Group | null> {
+function getRazeTemplate(): Promise<{ group: THREE.Group; edges: Map<string, THREE.EdgesGeometry> } | null> {
   if (!razeGlbTemplatePromise) {
-    razeGlbTemplatePromise = new GLTFLoader()
-      .setMeshoptDecoder(MeshoptDecoder)
-      .loadAsync("/models/raze-case.glb")
-      .then((gltf) => {
-        gltf.scene.traverse((node) => {
+    razeGlbTemplatePromise = getCachedGlbTemplate("/models/raze-case.glb")
+      .then((rawScene) => {
+        const processed = rawScene.clone(true);
+        const edges = new Map<string, THREE.EdgesGeometry>();
+        let idx = 0;
+        processed.traverse((node) => {
           const mesh = node as THREE.Mesh;
           if (mesh.isMesh) {
+            const key = mesh.name || `raze_${idx++}`;
+            mesh.userData = { ...mesh.userData, razeEdgeKey: key };
             mesh.geometry = markShared(toCreasedNormals(mesh.geometry, Math.PI / 6));
+            const part = mesh.name || mesh.parent?.name || "";
+            if (part === "TOP" || part === "BOTTOM") {
+              edges.set(key, markShared(new THREE.EdgesGeometry(mesh.geometry, 35)));
+            }
             // The board's parts carry their own material from the model (devices/tools/case_model.py on dev: each
             // edge part coloured by its KiCad footprint, the PCB green). Every copy draws with it, so none frees it.
-            for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) markShared(m);
+            for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+              markShared(m);
+              markMaterialTexturesShared(m);
+            }
           }
         });
-        return gltf.scene;
+        return { group: processed, edges };
       })
-      .catch(() => null);
+      .catch(() => {
+        razeGlbTemplatePromise = null;
+        return null;
+      });
   }
   return razeGlbTemplatePromise;
 }
@@ -1235,7 +1330,7 @@ export async function loadRazeCameraMesh(opts: RazeCameraOptions = {}): Promise<
       BUTTON: mats.button,
     };
 
-    const instance = template.clone(true);
+    const instance = template.group.clone(true);
     instance.traverse((node) => {
       const mesh = node as THREE.Mesh;
       if (!mesh.isMesh) return;
@@ -1247,7 +1342,11 @@ export async function loadRazeCameraMesh(opts: RazeCameraOptions = {}): Promise<
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       if (edgeLines && (part === "TOP" || part === "BOTTOM")) {
-        mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry, 35), mats.edgeLine));
+        const key = String(mesh.userData?.razeEdgeKey ?? mesh.name ?? "");
+        const edgeGeo = template.edges.get(key);
+        if (edgeGeo) {
+          mesh.add(new THREE.LineSegments(edgeGeo, mats.edgeLine));
+        }
       }
     });
     group.add(instance);
@@ -1742,27 +1841,32 @@ function buildSystemcoreMultiMaterialGeometry(src: THREE.BufferGeometry): THREE.
 
 function getSystemcoreTemplate(): Promise<{ group: THREE.Group; edges: Map<string, THREE.EdgesGeometry> } | null> {
   if (!systemcoreGlbTemplatePromise) {
-    systemcoreGlbTemplatePromise = new GLTFLoader()
-      .setMeshoptDecoder(MeshoptDecoder)
-      .loadAsync("/models/systemcore.glb")
-      .then((gltf) => {
+    systemcoreGlbTemplatePromise = getCachedGlbTemplate("/models/systemcore.glb")
+      .then((rawScene) => {
+        const processed = rawScene.clone(true);
         const edges = new Map<string, THREE.EdgesGeometry>();
         let idx = 0;
-        gltf.scene.traverse((node) => {
+        processed.traverse((node) => {
           const mesh = node as THREE.Mesh;
           if (mesh.isMesh) {
             const key = mesh.name || `sc_${idx++}`;
-            mesh.userData.scEdgeKey = key;
+            mesh.userData = { ...mesh.userData, scEdgeKey: key };
             const creased = toCreasedNormals(mesh.geometry, Math.PI / 6);
             mesh.geometry = markShared(buildSystemcoreMultiMaterialGeometry(creased));
             creased.dispose();
             edges.set(key, markShared(new THREE.EdgesGeometry(mesh.geometry, 35)));
-            for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) markShared(m);
+            for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+              markShared(m);
+              markMaterialTexturesShared(m);
+            }
           }
         });
-        return { group: gltf.scene, edges };
+        return { group: processed, edges };
       })
-      .catch(() => null);
+      .catch(() => {
+        systemcoreGlbTemplatePromise = null;
+        return null;
+      });
   }
   return systemcoreGlbTemplatePromise;
 }
@@ -1896,6 +2000,9 @@ function disposeMaterial(mat: THREE.Material): void {
     std.metalnessMap,
     std.emissiveMap,
     std.alphaMap,
+    std.aoMap,
+    std.lightMap,
+    std.displacementMap,
   ];
   for (const tex of texFields) {
     if (tex && !isShared(tex)) {

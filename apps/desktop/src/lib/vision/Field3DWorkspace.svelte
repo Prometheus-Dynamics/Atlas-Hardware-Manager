@@ -37,7 +37,13 @@
   import { makeTag36h11Canvas } from "./tag36h11";
   import { mountTransform, transformMount, type Transform } from "./calibrationMath";
   import { filterRealCameras, resolveMjpegUrl, startCameraStream } from "./cameraStream";
-  import { buildColormapLut, decodeDepthGridB64, detectPayloadFrame, verticalFovDegFromIntrinsics } from "./depthMath";
+  import {
+    buildColormapLut,
+    decodeDepthGridB64Into,
+    detectPayloadFrame,
+    getColormapFloatLut,
+    verticalFovDegFromIntrinsics,
+  } from "./depthMath";
   import ActivePipelinesBar, { type ResultTab } from "./ActivePipelinesBar.svelte";
   import {
     OPTICAL_TO_ROBOT_Q,
@@ -62,11 +68,15 @@
     boardName,
     cameras = [],
     onNavigate,
+    active = true,
+    embedded = false,
   }: {
     boardId?: string;
     boardName: string;
     cameras?: BoardCamera[];
     onNavigate?: (ws: ResultTab) => void;
+    active?: boolean;
+    embedded?: boolean;
   } = $props();
 
   const FIELD_L = 16.54;
@@ -177,6 +187,10 @@
   let depthCanvasEl = $state<HTMLCanvasElement | null>(null);
   let latestDepthGrid: { bytes: Uint8Array; w: number; h: number } | null = null;
   let depthOffscreenCanvas: HTMLCanvasElement | null = null;
+  let depthPreviewImgData: ImageData | null = null;
+  let depthPreviewImgW = 0;
+  let depthPreviewImgH = 0;
+  let scratchDepthGrid = new Uint8Array(32_768);
 
   function renderFieldDepthPreview() {
     const canvas = depthCanvasEl;
@@ -192,7 +206,12 @@
     const octx = depthOffscreenCanvas.getContext("2d");
     if (!octx) return;
     const lut = buildColormapLut("turbo");
-    const imgData = octx.createImageData(grid.w, grid.h);
+    if (!depthPreviewImgData || depthPreviewImgW !== grid.w || depthPreviewImgH !== grid.h) {
+      depthPreviewImgData = octx.createImageData(grid.w, grid.h);
+      depthPreviewImgW = grid.w;
+      depthPreviewImgH = grid.h;
+    }
+    const imgData = depthPreviewImgData;
     const px = imgData.data;
     for (let i = 0; i < grid.w * grid.h; i++) {
       const b = grid.bytes[i] ?? 0;
@@ -1043,20 +1062,20 @@
     const maxM = typeof d.max_m === "number" && Number.isFinite(d.max_m) && d.max_m > minM ? d.max_m : 6.0;
     depthRangeM = [round2(minM), round2(maxM)];
 
-    // 1. Direct inverse-depth u8 grid (`grid_b64`, `grid_w`, `grid_h`, e.g. 160x120) -> smooth full-bleed Turbo preview
-    if (
-      typeof d.grid_b64 === "string" &&
-      d.grid_b64.length > 0 &&
-      typeof d.grid_w === "number" &&
-      typeof d.grid_h === "number" &&
-      d.grid_w > 0 &&
-      d.grid_h > 0
-    ) {
-      const decoded = decodeDepthGridB64(d.grid_b64, d.grid_w * d.grid_h);
-      if (decoded) {
-        latestDepthGrid = { bytes: decoded, w: d.grid_w, h: d.grid_h };
+    // 1. Direct inverse-depth u8 grid (`grid_b64`, `grid_w`, `grid_h`, e.g. 200x150) -> zero-alloc decode + preview
+    const gridW = typeof d.grid_w === "number" && d.grid_w > 0 ? Math.floor(d.grid_w) : 0;
+    const gridH = typeof d.grid_h === "number" && d.grid_h > 0 ? Math.floor(d.grid_h) : 0;
+    const gridNeed = gridW * gridH;
+    let decodedGridLen = 0;
+    if (typeof d.grid_b64 === "string" && d.grid_b64.length > 0 && gridNeed > 0) {
+      if (scratchDepthGrid.length < gridNeed) {
+        scratchDepthGrid = new Uint8Array(gridNeed);
+      }
+      decodedGridLen = decodeDepthGridB64Into(d.grid_b64, scratchDepthGrid, gridNeed);
+      if (decodedGridLen >= gridNeed) {
+        latestDepthGrid = { bytes: scratchDepthGrid, w: gridW, h: gridH };
         hasDepthGrid = true;
-        renderFieldDepthPreview();
+        if (active) renderFieldDepthPreview();
       }
     }
 
@@ -1071,25 +1090,6 @@
       depthPreviewSrc = null;
     }
 
-    const pts = Array.isArray(d.points) ? (d.points as unknown[]) : [];
-    const span = Math.max(0.1, maxM - minM);
-    let count = 0;
-
-    // 3. Fallback 2D projection into the sidebar depth canvas ONLY when neither `grid_b64` nor `preview_base64` is sent.
-    const canSplat = !depthPreviewSrc && !latestDepthGrid && depthCanvasEl !== null && pts.length > 0;
-    const cw = canSplat ? depthCanvasEl!.width : 0;
-    const ch = canSplat ? depthCanvasEl!.height : 0;
-    const ctx = canSplat ? depthCanvasEl!.getContext("2d") : null;
-    const imgData = ctx ? ctx.createImageData(cw, ch) : null;
-    if (imgData) {
-      for (let i = 0; i < imgData.data.length; i += 4) {
-        imgData.data[i] = 11;
-        imgData.data[i + 1] = 15;
-        imgData.data[i + 2] = 23;
-        imgData.data[i + 3] = 255;
-      }
-    }
-
     const detectedDepthFrame = detectPayloadFrame(d, "optical");
     const depthFrameStr = typeof d.frame === "string" ? d.frame.toLowerCase() : "";
     const depthCamName = typeof d.camera === "string" && d.camera ? d.camera : rigCams[0]?.id ?? "cam0";
@@ -1101,91 +1101,169 @@
     const cosH = Math.cos(hRad);
     const sinH = Math.sin(hRad);
 
-    for (let i = 0; i < pts.length && count < MAX_DEPTH_PTS; i++) {
-      const p = pts[i];
-      if (!Array.isArray(p) || p.length < 3) continue;
-      const x = Number(p[0]), y = Number(p[1]), z = Number(p[2]);
-      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
-      const b = count * 3;
-      let fx = x, fy = y, fz = z;
-      let rx = x, ry = y, rz = z;
-      if (isDepthOptical) {
-        const rt = rotateVecByQuat(depthMountQ, x, y, z);
-        rx = rt[0] + depthCam.x;
-        ry = rt[1] + depthCam.y;
-        rz = rt[2] + depthCam.z;
-        fx = liveState.hasPose ? liveState.x + rx * cosH - ry * sinH : rx;
-        fy = liveState.hasPose ? liveState.y + rx * sinH + ry * cosH : FIELD_W * 0.5 + ry;
-        fz = rz;
-      } else if (isDepthField) {
-        const dx = x - liveState.x;
-        const dy = y - liveState.y;
-        rx = dx * cosH + dy * sinH;
-        ry = -dx * sinH + dy * cosH;
-        rz = z;
-      } else {
-        // Robot-local FLU depth cloud (works immediately in Robot Space with zero AprilTags!)
-        rx = x;
-        ry = y;
-        rz = z;
-        fx = liveState.hasPose ? liveState.x + rx * cosH - ry * sinH : rx;
-        fy = liveState.hasPose ? liveState.y + rx * sinH + ry * cosH : FIELD_W * 0.5 + ry;
-        fz = rz;
-      }
-      stageDepthPos[b] = fx;
-      stageDepthPos[b + 1] = fz;
-      stageDepthPos[b + 2] = FIELD_W - fy;
-      stageRobotDepthPos[b] = rx;
-      stageRobotDepthPos[b + 1] = rz;
-      stageRobotDepthPos[b + 2] = -ry;
+    const span = Math.max(0.1, maxM - minM);
+    const invSpan = 1 / span;
+    const turboLut = getColormapFloatLut("turbo");
+    let count = 0;
 
-      const dist = Math.hypot(rx, ry, rz);
-      const normD = Math.max(0, Math.min(1, (dist - minM) / span));
-      const [tr, tg, tb] = turboRgb(1 - normD);
-      let cr = tr, cg = tg, cb = tb;
-      if (p.length >= 6 && Number.isFinite(Number(p[3]))) {
-        const rRaw = Number(p[3]), gRaw = Number(p[4]), bRaw = Number(p[5]);
-        if (rRaw !== 0 || gRaw !== 0 || bRaw !== 0) {
-          const sc = rRaw > 1 || gRaw > 1 || bRaw > 1 ? 1 / 255 : 1;
-          cr = Math.max(0, Math.min(1, rRaw * sc));
-          cg = Math.max(0, Math.min(1, gRaw * sc));
-          cb = Math.max(0, Math.min(1, bRaw * sc));
+    // 3. Prefer dense `grid_b64` unprojection when `fx/fy` are present (up to 30,000 points, zero allocs!).
+    const fxCam = typeof d.fx === "number" && Number.isFinite(d.fx) && d.fx > 0 ? d.fx : 0;
+    const fyCam = typeof d.fy === "number" && Number.isFinite(d.fy) && d.fy > 0 ? d.fy : 0;
+    if (decodedGridLen >= gridNeed && gridNeed > 0 && fxCam > 0 && fyCam > 0) {
+      const fullW = typeof d.width === "number" && Number.isFinite(d.width) && d.width > 0 ? d.width : gridW;
+      const fullH = typeof d.height === "number" && Number.isFinite(d.height) && d.height > 0 ? d.height : gridH;
+      const cxCam = typeof d.cx === "number" && Number.isFinite(d.cx) ? d.cx : fullW * 0.5;
+      const cyCam = typeof d.cy === "number" && Number.isFinite(d.cy) ? d.cy : fullH * 0.5;
+      const scaleX = fullW / gridW;
+      const scaleY = fullH / gridH;
+      const invFx = 1 / fxCam;
+      const invFy = 1 / fyCam;
+      const farInv = 1 / maxM;
+      const nearInv = 1 / minM;
+      const invStep = (nearInv - farInv) / 254;
+      const mqW = depthMountQ[0], mqX = depthMountQ[1], mqY = depthMountQ[2], mqZ = depthMountQ[3];
+      let pxIdx = 0;
+      for (let gy = 0; gy < gridH && count < MAX_DEPTH_PTS; gy++) {
+        const vNorm = ((gy + 0.5) * scaleY - cyCam) * invFy;
+        for (let gx = 0; gx < gridW && count < MAX_DEPTH_PTS; gx++, pxIdx++) {
+          const byte = scratchDepthGrid[pxIdx]!;
+          if (byte === 0) continue;
+          const invZ = farInv + (byte - 1) * invStep;
+          if (invZ <= 1e-6) continue;
+          const z = 1 / invZ;
+          if (z < minM || z > maxM) continue;
+          const xc = ((gx + 0.5) * scaleX - cxCam) * invFx * z;
+          const yc = vNorm * z;
+          const zc = z;
+
+          // Inline quaternion vector rotation by `depthMountQ`: v' = v + 2*q_xyz x (q_xyz x v + q_w * v)
+          const tx0 = 2 * (mqY * zc - mqZ * yc);
+          const ty0 = 2 * (mqZ * xc - mqX * zc);
+          const tz0 = 2 * (mqX * yc - mqY * xc);
+          const rx = xc + mqW * tx0 + (mqY * tz0 - mqZ * ty0) + depthCam.x;
+          const ry = yc + mqW * ty0 + (mqZ * tx0 - mqX * tz0) + depthCam.y;
+          const rz = zc + mqW * tz0 + (mqX * ty0 - mqY * tx0) + depthCam.z;
+
+          const fx = liveState.hasPose ? liveState.x + rx * cosH - ry * sinH : rx;
+          const fy = liveState.hasPose ? liveState.y + rx * sinH + ry * cosH : FIELD_W * 0.5 + ry;
+          const fz = rz;
+
+          const b = count * 3;
+          stageDepthPos[b] = fx;
+          stageDepthPos[b + 1] = fz;
+          stageDepthPos[b + 2] = FIELD_W - fy;
+          stageRobotDepthPos[b] = rx;
+          stageRobotDepthPos[b + 1] = rz;
+          stageRobotDepthPos[b + 2] = -ry;
+
+          const li = Math.round((1 - Math.max(0, Math.min(1, (z - minM) * invSpan))) * 255) * 3;
+          stageDepthCol[b] = turboLut[li]!;
+          stageDepthCol[b + 1] = turboLut[li + 1]!;
+          stageDepthCol[b + 2] = turboLut[li + 2]!;
+          count++;
         }
       }
-      stageDepthCol[b] = cr;
-      stageDepthCol[b + 1] = cg;
-      stageDepthCol[b + 2] = cb;
+    } else {
+      const pts = Array.isArray(d.points) ? (d.points as unknown[]) : [];
+      // Fallback 2D projection into the sidebar depth canvas ONLY when neither `grid_b64` nor `preview_base64` is sent.
+      const canSplat = active && !depthPreviewSrc && !latestDepthGrid && depthCanvasEl !== null && pts.length > 0;
+      const cw = canSplat ? depthCanvasEl!.width : 0;
+      const ch = canSplat ? depthCanvasEl!.height : 0;
+      const ctx = canSplat ? depthCanvasEl!.getContext("2d") : null;
+      const imgData = ctx ? ctx.createImageData(cw, ch) : null;
+      if (imgData) {
+        for (let i = 0; i < imgData.data.length; i += 4) {
+          imgData.data[i] = 11;
+          imgData.data[i + 1] = 15;
+          imgData.data[i + 2] = 23;
+          imgData.data[i + 3] = 255;
+        }
+      }
 
-      if (imgData && cw > 0 && ch > 0) {
-        // Project into forward-looking azimuth/elevation viewport for live 2D stereo depth preview.
-        const az = Math.atan2(-ry, Math.max(0.05, Math.hypot(rx, ry))) / 0.8;
-        const el = Math.atan2(rz - 0.5, Math.max(0.05, Math.hypot(rx, ry))) / 0.6;
-        const u = Math.round((0.5 + az * 0.5) * (cw - 1));
-        const v = Math.round((0.5 - el * 0.5) * (ch - 1));
-        if (u >= 0 && u < cw && v >= 0 && v < ch) {
-          const r8 = Math.round(tr * 255);
-          const g8 = Math.round(tg * 255);
-          const b8 = Math.round(tb * 255);
-          // Splat a crisp 3x3 block so sparse point-only fallbacks still read cleanly inside the preview box
-          for (let dy = -1; dy <= 1; dy++) {
-            const py = v + dy;
-            if (py < 0 || py >= ch) continue;
-            for (let dx = -1; dx <= 1; dx++) {
-              const px = u + dx;
-              if (px < 0 || px >= cw) continue;
-              const off = (py * cw + px) * 4;
-              imgData.data[off] = r8;
-              imgData.data[off + 1] = g8;
-              imgData.data[off + 2] = b8;
-              imgData.data[off + 3] = 255;
+      for (let i = 0; i < pts.length && count < MAX_DEPTH_PTS; i++) {
+        const p = pts[i];
+        if (!Array.isArray(p) || p.length < 3) continue;
+        const x = Number(p[0]), y = Number(p[1]), z = Number(p[2]);
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+        const b = count * 3;
+        let fx = x, fy = y, fz = z;
+        let rx = x, ry = y, rz = z;
+        if (isDepthOptical) {
+          const rt = rotateVecByQuat(depthMountQ, x, y, z);
+          rx = rt[0] + depthCam.x;
+          ry = rt[1] + depthCam.y;
+          rz = rt[2] + depthCam.z;
+          fx = liveState.hasPose ? liveState.x + rx * cosH - ry * sinH : rx;
+          fy = liveState.hasPose ? liveState.y + rx * sinH + ry * cosH : FIELD_W * 0.5 + ry;
+          fz = rz;
+        } else if (isDepthField) {
+          const dx = x - liveState.x;
+          const dy = y - liveState.y;
+          rx = dx * cosH + dy * sinH;
+          ry = -dx * sinH + dy * cosH;
+          rz = z;
+        } else {
+          // Robot-local FLU depth cloud (works immediately in Robot Space with zero AprilTags!)
+          rx = x;
+          ry = y;
+          rz = z;
+          fx = liveState.hasPose ? liveState.x + rx * cosH - ry * sinH : rx;
+          fy = liveState.hasPose ? liveState.y + rx * sinH + ry * cosH : FIELD_W * 0.5 + ry;
+          fz = rz;
+        }
+        stageDepthPos[b] = fx;
+        stageDepthPos[b + 1] = fz;
+        stageDepthPos[b + 2] = FIELD_W - fy;
+        stageRobotDepthPos[b] = rx;
+        stageRobotDepthPos[b + 1] = rz;
+        stageRobotDepthPos[b + 2] = -ry;
+
+        const dist = Math.hypot(rx, ry, rz);
+        const li = Math.round((1 - Math.max(0, Math.min(1, (dist - minM) * invSpan))) * 255) * 3;
+        const tr = turboLut[li]!, tg = turboLut[li + 1]!, tb = turboLut[li + 2]!;
+        let cr = tr, cg = tg, cb = tb;
+        if (p.length >= 6 && Number.isFinite(Number(p[3]))) {
+          const rRaw = Number(p[3]), gRaw = Number(p[4]), bRaw = Number(p[5]);
+          if (rRaw !== 0 || gRaw !== 0 || bRaw !== 0) {
+            const sc = rRaw > 1 || gRaw > 1 || bRaw > 1 ? 1 / 255 : 1;
+            cr = Math.max(0, Math.min(1, rRaw * sc));
+            cg = Math.max(0, Math.min(1, gRaw * sc));
+            cb = Math.max(0, Math.min(1, bRaw * sc));
+          }
+        }
+        stageDepthCol[b] = cr;
+        stageDepthCol[b + 1] = cg;
+        stageDepthCol[b + 2] = cb;
+
+        if (imgData && cw > 0 && ch > 0) {
+          const az = Math.atan2(-ry, Math.max(0.05, Math.hypot(rx, ry))) / 0.8;
+          const el = Math.atan2(rz - 0.5, Math.max(0.05, Math.hypot(rx, ry))) / 0.6;
+          const u = Math.round((0.5 + az * 0.5) * (cw - 1));
+          const v = Math.round((0.5 - el * 0.5) * (ch - 1));
+          if (u >= 0 && u < cw && v >= 0 && v < ch) {
+            const r8 = Math.round(tr * 255);
+            const g8 = Math.round(tg * 255);
+            const b8 = Math.round(tb * 255);
+            for (let dy = -1; dy <= 1; dy++) {
+              const py = v + dy;
+              if (py < 0 || py >= ch) continue;
+              for (let dx = -1; dx <= 1; dx++) {
+                const px = u + dx;
+                if (px < 0 || px >= cw) continue;
+                const off = (py * cw + px) * 4;
+                imgData.data[off] = r8;
+                imgData.data[off + 1] = g8;
+                imgData.data[off + 2] = b8;
+                imgData.data[off + 3] = 255;
+              }
             }
           }
         }
+        count++;
       }
-      count++;
-    }
 
-    if (ctx && imgData) ctx.putImageData(imgData, 0, 0);
+      if (ctx && imgData) ctx.putImageData(imgData, 0, 0);
+    }
     depthPointCount = count;
     uploadDepthPointsFn?.(stageDepthPos, stageRobotDepthPos, stageDepthCol, count);
     markDirtyFn?.(false);
@@ -1287,6 +1365,8 @@
   let focusTagIn3DFn: ((key: TagKey) => void) | null = null;
   let reframeTagSpaceFn: (() => void) | null = null;
   let markDirtyFn: ((shadowDirty?: boolean) => void) | null = null;
+  let syncActiveFn: (() => void) | null = null;
+  let resizeThreeFn: (() => void) | null = null;
 
   function round2(v: number): number {
     return Math.round(v * 100) / 100;
@@ -1492,7 +1572,7 @@
   // Stream live 2D camera video when Camera POV is active with Overlay or Split mode (prefers zero-base64 MJPEG).
   $effect(() => {
     const wantVideo =
-      workspaceMode === "live" && coordSpace === "pov" && povVideoMode !== "off";
+      active && workspaceMode === "live" && coordSpace === "pov" && povVideoMode !== "off";
     const cam = activePovBoardCam;
     const bid = boardId;
     if (!wantVideo || !cam || !bid) {
@@ -1970,6 +2050,39 @@
     rebuildRobotChassisFn?.();
   });
 
+  // Keep-alive pause/resume when hidden (`active = false`) and demand-driven repaint on UI state changes.
+  $effect(() => {
+    const isAct = active;
+    syncActiveFn?.();
+    if (isAct) {
+      requestAnimationFrame(() => {
+        resizeThreeFn?.();
+        markDirtyFn?.(false);
+      });
+    }
+  });
+
+  $effect(() => {
+    void prefs.quality3d;
+    void prefs.showFrustums;
+    void coordSpace;
+    void workspaceMode;
+    void focusedTagKey;
+    void selectedTagKey;
+    void camView;
+    void isolatedCamId;
+    void showFieldLayer;
+    void envKind;
+    void povCamId;
+    void povVideoMode;
+    void povLiveSrc;
+    void showMapLayer;
+    void showDepthLayer;
+    void showTrajLayer;
+    void gizmoMode;
+    markDirtyFn?.(true);
+  });
+
   onMount(() => {
     let gone = false;
     let teardown = () => {};
@@ -2071,6 +2184,11 @@
         let focusAnimActive = false;
         let focusMoveCam = false;
         let ringPulseUntil = 0;
+        let raf = 0;
+        let inView = true;
+        let lastRenderMs = 0;
+        let lastStepMs = performance.now();
+        let scheduleLoop = () => {};
         const focusTargetGoal = new THREE.Vector3();
         const focusCamGoal = new THREE.Vector3();
         const prevCamPos = new THREE.Vector3();
@@ -2078,6 +2196,7 @@
         const markDirty = (updateShadow = false) => {
           needsRender = true;
           if (updateShadow) shadowDirty = true;
+          scheduleLoop();
         };
         markDirtyFn = markDirty;
 
@@ -2086,15 +2205,18 @@
           focusAnimActive = false;
           dampingActive = true;
           needsRender = true;
+          scheduleLoop();
         });
         controls.addEventListener("change", () => {
           dampingActive = true;
           needsRender = true;
+          scheduleLoop();
         });
         controls.addEventListener("end", () => {
           isOrbiting = false;
           dampingActive = true;
           needsRender = true;
+          scheduleLoop();
         });
 
         // Crisp Local RGB Origin Axes (visible in Robot Space & Tag Space at strict (0, 0, 0))
@@ -3120,13 +3242,15 @@
 
         const resize = () => {
           if (!hostEl) return;
-          const w = Math.max(1, hostEl.clientWidth);
-          const h = Math.max(1, hostEl.clientHeight);
+          const w = hostEl.clientWidth;
+          const h = hostEl.clientHeight;
+          if (w <= 0 || h <= 0) return;
           renderer.setSize(w, h, false);
           camera.aspect = w / h;
           camera.updateProjectionMatrix();
           markDirty(false);
         };
+        resizeThreeFn = resize;
         const ro = new ResizeObserver(resize);
         ro.observe(hostEl);
         resize();
@@ -3148,13 +3272,12 @@
         let lastShowDepthLayer = showDepthLayer;
         let lastShowTrajLayer = showTrajLayer;
         let lastGizmoMode: GizmoMode = gizmoMode;
-        let raf = 0;
-        let inView = true;
-        let lastRenderMs = 0;
-        let lastStepMs = performance.now();
 
-        const loop = (now: number) => {
-          if (gone) return;
+        const wantRun = () => !gone && active && inView && !document.hidden;
+
+        function loop(now: number) {
+          raf = 0;
+          if (!wantRun()) return;
           const minFrameMs = 1000 / Math.max(30, prefs.fpsCap || 60);
           if (now - lastRenderMs < minFrameMs - 1.5) {
             raf = requestAnimationFrame(loop);
@@ -3204,7 +3327,7 @@
           const ringAnimating = now < ringPulseUntil;
           if (!needsRender && !gizmoDragging && !isOrbiting && !dampingActive && !focusAnimActive && !ringAnimating) {
             lastStepMs = now;
-            raf = requestAnimationFrame(loop);
+            // Demand-driven: stop scheduling rAF while completely idle!
             return;
           }
 
@@ -3701,20 +3824,34 @@
               robotInTagPose = { x: nextX, y: nextY, z: nextZ, distM: nextD };
             }
           }
-          raf = requestAnimationFrame(loop);
+          const stillActive =
+            needsRender ||
+            gizmoDragging ||
+            isOrbiting ||
+            dampingActive ||
+            focusAnimActive ||
+            now < ringPulseUntil;
+          if (stillActive && wantRun()) {
+            raf = requestAnimationFrame(loop);
+          }
+        }
+
+        scheduleLoop = () => {
+          if (!raf && wantRun()) {
+            lastStepMs = performance.now();
+            raf = requestAnimationFrame(loop);
+          }
         };
 
         const syncRun = () => {
-          const want = inView && !document.hidden;
-          if (want && !raf) {
+          if (wantRun()) {
             markDirty(false);
-            lastStepMs = performance.now();
-            raf = requestAnimationFrame(loop);
-          } else if (!want && raf) {
+          } else if (raf) {
             cancelAnimationFrame(raf);
             raf = 0;
           }
         };
+        syncActiveFn = syncRun;
         const io = new IntersectionObserver(([entry]) => {
           inView = entry?.isIntersecting ?? true;
           syncRun();
@@ -3725,11 +3862,16 @@
 
         teardown = () => {
           cancelAnimationFrame(raf);
+          raf = 0;
+          scheduleLoop = () => {};
           markDirtyFn = null;
+          syncActiveFn = null;
+          resizeThreeFn = null;
           rebuildCamsFn = null;
           uploadMapPointsFn = null;
           uploadDepthPointsFn = null;
           uploadTrajPointsFn = null;
+          uploadTagTrajPointsFn = null;
           mapGeo.dispose();
           mapPointsMat.dispose();
           depthGeo.dispose();
@@ -3779,7 +3921,8 @@
 </script>
 
 <section
-  class="panel fill"
+  class="panel fill field-ws"
+  class:embedded
   style="min-height:0;overflow:hidden"
   data-workspace="field"
   data-env-kind={envKind}
@@ -3894,7 +4037,9 @@
     >
       <Icon name="upload" />Assets
     </button>
-    <PrefsControls showQuality={true} compact={true} />
+    {#if !embedded}
+      <PrefsControls showQuality={true} compact={true} />
+    {/if}
   </div>
 
   {#if showAssets}
@@ -3951,7 +4096,9 @@
     </div>
   {/if}
 
-  <ActivePipelinesBar {boardId} currentTab="field" {onNavigate} />
+  {#if !embedded}
+    <ActivePipelinesBar {boardId} currentTab="field" {onNavigate} />
+  {/if}
 
   {#if notice}
     <Notice tone={notice.tone} text={notice.text} style="margin:6px 10px 0" ondismiss={clearNotice} />
@@ -4876,6 +5023,28 @@
     color: var(--accent-text);
     border-color: var(--accent);
     background: var(--accent-tint);
+  }
+  .field-ws.embedded {
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: transparent;
+    container-type: inline-size;
+  }
+  .field-ws.embedded .field-ph {
+    min-height: 34px;
+    padding: 4px 10px;
+  }
+  @container (max-width: 680px) {
+    .field-ws.embedded .field-dock.live-drawer,
+    .field-ws.embedded .field-dock.editor-drawer {
+      top: auto;
+      left: 8px;
+      right: 8px;
+      bottom: 8px;
+      width: auto;
+      max-height: 40%;
+    }
   }
   .field-split {
     position: relative;

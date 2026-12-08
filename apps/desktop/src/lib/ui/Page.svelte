@@ -9,29 +9,34 @@
 
   let {
     title,
-    crumb,
+    crumb = "",
     grid,
+    hideHeader = false,
     chips,
     actions,
     children,
   }: {
     title: string;
-    crumb: string;
+    crumb?: string;
     /** The body's `grid-template-rows` and `grid-template-columns`, as the mockup has them. */
     grid: string;
+    /** Omit `<header class="top">` so workspaces with their own compact top bar start immediately. */
+    hideHeader?: boolean;
     chips?: Snippet;
     actions?: Snippet;
     children: Snippet;
   } = $props();
 </script>
 
-<div class="main">
-  <header class="top">
-    <h1>{title}</h1>
-    <span class="crumb">{crumb}</span>
-    <div class="grow">{@render chips?.()}</div>
-    <div class="right">{@render actions?.()}</div>
-  </header>
+<div class="main" class:no-header={hideHeader}>
+  {#if !hideHeader}
+    <header class="top">
+      <h1>{title}</h1>
+      {#if crumb}<span class="crumb">{crumb}</span>{/if}
+      <div class="grow">{@render chips?.()}</div>
+      <div class="right">{@render actions?.()}</div>
+    </header>
+  {/if}
   {#if app.unreachable && !app.ready}
     <div class="body" style="grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr);">
       <section class="panel" data-panel="unreachable">
@@ -52,3 +57,9 @@
     </div>
   {/if}
 </div>
+
+<style>
+  .main.no-header {
+    grid-template-rows: minmax(0, 1fr);
+  }
+</style>

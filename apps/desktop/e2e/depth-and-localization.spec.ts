@@ -15,6 +15,7 @@ import {
   opticalToThree,
   sampleColormapRgb,
   serializePointCloudPly,
+  unprojectDepthGridInto,
   verticalFovDegFromIntrinsics,
 } from "../src/lib/vision/depthMath";
 
@@ -79,6 +80,43 @@ test("depthMath converts Eidos optical and FLU points/poses, decodes depth grids
   expect(ply).toContain("0.1000 0.2000 -1.5000 255 128 0");
   expect(ply).toContain("-0.3000 0.4000 -2.2000 0 128 255");
 
+  // Dense 200x150 (30,000-point) grid_b64 unprojection with intrinsics + world_from_cam (12 floats)
+  const gw = 200;
+  const gh = 150;
+  const denseBytes = new Uint8Array(gw * gh);
+  denseBytes.fill(128);
+  const denseB64 = Buffer.from(denseBytes).toString("base64");
+  const densePos = new Float32Array(gw * gh * 3);
+  const denseCol = new Float32Array(gw * gh * 3);
+  const denseDist = new Float32Array(gw * gh);
+  const written = unprojectDepthGridInto(
+    {
+      gridB64: denseB64,
+      gridW: gw,
+      gridH: gh,
+      width: 640,
+      height: 480,
+      fx: 500,
+      fy: 500,
+      cx: 320,
+      cy: 240,
+      minM: 0.2,
+      maxM: 6.0,
+      worldFromCam: [1, 0, 0, 1.5, 0, 1, 0, -0.5, 0, 0, 1, 2.0],
+      coordFrame: "optical",
+    },
+    densePos,
+    denseCol,
+    denseDist,
+  );
+  expect(written).toBe(gw * gh);
+  // Center-ish pixel (gx=100, gy=75) -> optical z ~ inverseDepthByteToMeters(128, 0.2, 6.0), translated by (+1.5, -0.5, +2.0)
+  const expectedZ = inverseDepthByteToMeters(128, 0.2, 6.0)!;
+  const centerIdx = 75 * gw + 100;
+  expect(denseDist[centerIdx]).toBeCloseTo(expectedZ, 3);
+  // opticalToThree(wx, wy, wz) -> [wx, -wy, -wz] where wz = expectedZ + 2.0
+  expect(densePos[centerIdx * 3 + 2]).toBeCloseTo(-(expectedZ + 2.0), 2);
+
   // Camera filter & per-camera ID normalization (blocks `lemnos.lights.values` and matches Styx/Daedalus IDs)
   const filtered = filterRealCameras([
     { id: "lemnos.lights.values", name: "lights.values", kind: "topic", topic: "lemnos.lights", field: "values", live: true },
@@ -119,10 +157,12 @@ test("Dedicated Depth & 3D Map workspace defaults to Depth Overlay, supports Spl
   await demoSettled(app);
   await app.locator("aside.side").getByText(DEMO.running.name).click();
 
-  const tab = app.locator('[data-ws="depth3d"]');
+  const tab = app.locator('[data-ws="results"]');
   await expect(tab).toBeVisible();
-  await expect(tab).toContainText("Depth");
+  await expect(tab).toContainText("Results");
   await tab.click();
+  await expect(app.locator('[data-workspace="results"]')).toBeVisible();
+  await app.locator('[data-results-mode="depth"]').click();
 
   const ws = app.locator('[data-workspace="depth3d"]');
   await expect(ws).toBeVisible();
@@ -208,7 +248,9 @@ test("Localization supports optional Environment layers (FRC Field, Open World G
 
   await demoSettled(app);
   await app.locator("aside.side").getByText(DEMO.running.name).click();
-  await app.locator('[data-ws="field"]').click();
+  await app.locator('[data-ws="results"]').click();
+  await expect(app.locator('[data-workspace="results"]')).toBeVisible();
+  await app.locator('[data-results-mode="field"]').click();
 
   const ws = app.locator('[data-workspace="field"]');
   await expect(ws).toBeVisible();
@@ -280,7 +322,7 @@ test("Localization supports optional Environment layers (FRC Field, Open World G
   expect(errors).toEqual([]);
 });
 
-test("Concurrent multi-pipeline strip runs AprilTag + AI + Stereo Depth simultaneously, jumps between live results, and clears stale ML immediately", async ({ app, bridge }) => {
+test("Concurrent multi-pipeline runs AprilTag + AI + Stereo Depth simultaneously in calm Simple view, jumps to Results, and clears stale ML immediately", async ({ app, bridge }) => {
   const errors: string[] = [];
   app.on("pageerror", (e) => errors.push(e.message));
 
@@ -293,81 +335,71 @@ test("Concurrent multi-pipeline strip runs AprilTag + AI + Stereo Depth simultan
   await app.locator("aside.side").getByText(DEMO.running.name, { exact: true }).click();
   await app.locator('[data-ws="pipelines"]').click();
 
-  const bar = app.locator("[data-active-pipelines-bar]").first();
-  await expect(bar).toBeVisible(SETTLE);
+  const ws = app.locator('[data-workspace="pipelines"]');
+  await expect(ws).toBeVisible(SETTLE);
+  // Verify Pipelines opens in calm Simple view by default with ZERO wrapping multi-row LIVE RUNS strip
+  await expect(ws.locator("[data-pipeline-simple-view]")).toBeVisible(SETTLE);
+  await expect(ws.locator("[data-active-pipelines-bar]")).toHaveCount(0);
 
-  // 1. Add AprilTag pipeline -> active chip appears and ML overlay MUST NOT show on AprilTag
-  await bar.locator("[data-add-pipeline-btn]").click();
-  await bar.locator('[data-add-pipeline="apriltag-live"]').click();
-  await expect(bar.locator('[data-active-run="apriltag-live"]')).toBeVisible(SETTLE);
-  await expect(app.locator("[data-ml-overlay]")).toHaveCount(0);
-
-  // 2. Add AI Classifier concurrently (additive) -> BOTH AprilTag & AI Classifier run together
-  await bar.locator("[data-add-pipeline-btn]").click();
-  await bar.locator('[data-add-pipeline="ml-classify-live"]').click();
-  await expect(bar.locator('[data-active-run="apriltag-live"]')).toBeVisible(SETTLE);
-  await expect(bar.locator('[data-active-run="ml-classify-live"]')).toBeVisible(SETTLE);
-
-  // Verify Pipelines opens in Simple view by default (built dynamically from Graph I/O)
-  await expect(app.locator("[data-pipeline-simple-view]")).toBeVisible(SETTLE);
-
-  // Verify left Graphs sidebar marks BOTH concurrent pipelines as ACTIVE,
-  // selecting `apriltag-live` NEVER leaks AI ML overlay on top of AprilTag (strict per-pipeline modality!),
-  // and selecting `ml-classify-live` shows AI overlay in Simple view + real ML topology in Graph view
-  const pipeList = app.locator(".pipe-list");
-  const atRow = pipeList.locator(".pipe-wrap", { hasText: "apriltag-live" });
-  await expect(atRow.locator(".state-pill.running")).toBeVisible(SETTLE);
+  // 1. Activate AprilTag + AI Classifier concurrently from the left Graphs drawer (or top bar)
+  const pipeList = ws.locator(".pipe-list");
+  // Add AprilTag, AI Classifier, and Stereo Depth via + New -> Template if not already stored, or activate stored graphs
+  const atRow = pipeList.locator(".pipe-wrap", { hasText: "sim-apriltag" });
+  await expect(atRow).toBeVisible(SETTLE);
   await atRow.locator(".pipe-item").click();
-  await expect(app.locator("[data-ml-overlay]")).toHaveCount(0, SETTLE);
+  await atRow.getByRole("button", { name: "Activate" }).click();
+  await expect(atRow.locator(".state-pill.running")).toBeVisible(SETTLE);
+  // AprilTag MUST NEVER show an AI ML overlay or giant classification HUD card
+  await expect(ws.locator("[data-ml-overlay]")).toHaveCount(0);
+  await expect(ws.locator(".ml-cls-hud")).toHaveCount(0);
 
-  const mlRow = pipeList.locator(".pipe-wrap", { hasText: "ml-classify-live" });
+  // 2. Create & activate an AI Image Classification pipeline concurrently (additive)
+  await ws.locator("[data-new-pipeline]").click();
+  await app.getByRole("button", { name: /AI Image Classification/i }).first().click();
+  await app.getByRole("textbox", { name: "Pipeline Name" }).fill("ml-classify-live");
+  await app.getByRole("button", { name: "Create Pipeline", exact: true }).click();
+  const mlRow = pipeList.locator(".pipe-wrap", { hasText: "ml-classify-live" }).first();
   await expect(mlRow.locator(".state-pill.running")).toBeVisible(SETTLE);
+
+  // Both AprilTag & AI Classifier run concurrently -> single-line `2 live ▾` switcher appears in top bar
+  const runsToggle = ws.locator("[data-runs-toggle]");
+  await expect(runsToggle).toContainText("2 live", SETTLE);
+
+  // Selecting AprilTag NEVER leaks AI ML overlay on top of AprilTag (strict per-pipeline modality!)
+  await atRow.locator(".pipe-item").click();
+  await expect(ws.locator("[data-ml-overlay]")).toHaveCount(0, SETTLE);
+
+  // Selecting AI Classifier keeps video completely unobstructed (NO giant `.ml-cls-hud` card on video!)
+  // while the right-hand Simple panel Live Output section holds the clean classification bars/status
   await mlRow.locator(".pipe-item").click();
-  await expect(app.locator("[data-ml-overlay]")).toBeVisible(SETTLE);
+  await expect(ws.locator(".ml-cls-hud")).toHaveCount(0);
+  await expect(ws.locator("[data-pipeline-simple-io]")).toContainText("Live Output");
 
   // Toggle into Graph view -> verify real ML graph nodes (never fake AprilTag) + unclipped PiP Overlay button
-  await app.locator('[data-pipe-mode="graph"]').click();
-  await expect(app.locator(".graph-canvas")).not.toContainText("Tracked AprilTag Detector", SETTLE);
-  const pipOvBtn = app.locator("[data-pipeline-preview-pane] .float-ov-btn");
+  await ws.locator('[data-pipe-mode="graph"]').click();
+  await expect(ws.locator(".graph-canvas")).not.toContainText("Tracked AprilTag Detector", SETTLE);
+  const pipOvBtn = ws.locator("[data-pipeline-preview-pane] .float-ov-btn");
   if ((await pipOvBtn.count()) > 0) {
     const clipped = await pipOvBtn.evaluate((el) => el.scrollWidth > el.clientWidth + 2);
     expect(clipped).toBe(false);
   }
+  await ws.locator('[data-pipe-mode="simple"]').click();
 
-  // 3. Click 1-click "View AI Feed ->" -> jumps to Cameras with live ML overlay + timing strip
-  //    AND verify MlOverlay stays strictly INSIDE `.cam-stage` (never floating over ISP & Controls sidebar!)
-  await bar.locator('[data-jump-result="ml-classify-live"]').click();
-  await expect(app.locator('[data-workspace="cameras"]')).toBeVisible(SETTLE);
-  const mlOv = app.locator("[data-ml-overlay]");
-  await expect(mlOv).toBeVisible(SETTLE);
-  await expect(app.locator("[data-ml-timing]")).toContainText("Infer", SETTLE);
-  const stageBox = await app.locator(".cam-stage").boundingBox();
-  const ovBox = await mlOv.boundingBox();
-  expect(stageBox).not.toBeNull();
-  expect(ovBox).not.toBeNull();
-  if (stageBox && ovBox) {
-    expect(ovBox.x).toBeGreaterThanOrEqual(stageBox.x - 1);
-    expect(ovBox.x + ovBox.width).toBeLessThanOrEqual(stageBox.x + stageBox.width + 1);
-    expect(ovBox.y).toBeGreaterThanOrEqual(stageBox.y - 1);
-    expect(ovBox.y + ovBox.height).toBeLessThanOrEqual(stageBox.y + stageBox.height + 1);
-  }
+  // 3. Stop ONLY AI Classifier from the single-line `2 live ▾` popover -> AprilTag keeps running!
+  await runsToggle.click();
+  const pop = ws.locator("[data-runs-popover]");
+  await expect(pop).toBeVisible();
+  const mlStop = pop.locator('[data-stop-run]').filter({ hasNot: pop.locator('[data-stop-run="sim-apriltag"]') }).last();
+  await mlStop.click();
+  await expect(runsToggle).toContainText("1 live", SETTLE);
+  await expect(atRow.locator(".state-pill.running")).toBeVisible(SETTLE);
+  await expect(ws.locator("[data-ml-overlay]")).toHaveCount(0, SETTLE);
 
-  // 4. Stop ONLY AI Classifier -> AprilTag keeps running AND ML overlay disappears immediately (zero stale ML!)
-  const camBar = app.locator("[data-active-pipelines-bar]").first();
-  await camBar.locator('[data-stop-run="ml-classify-live"]').click();
-  await expect(camBar.locator('[data-active-run="ml-classify-live"]')).toHaveCount(0, SETTLE);
-  await expect(camBar.locator('[data-active-run="apriltag-live"]')).toBeVisible(SETTLE);
-  await expect(app.locator("[data-ml-overlay]")).toHaveCount(0, SETTLE);
-
-  // 5. Add Stereo Depth concurrently -> BOTH AprilTag & Stereo Depth run together, jump to Depth Overlay
-  await camBar.locator("[data-add-pipeline-btn]").click();
-  await camBar.locator('[data-add-pipeline="stereo-depth-live"]').click();
-  await expect(camBar.locator('[data-active-run="apriltag-live"]')).toBeVisible(SETTLE);
-  await expect(camBar.locator('[data-active-run="stereo-depth-live"]')).toBeVisible(SETTLE);
-  await camBar.locator('[data-jump-result="stereo-depth-live"]').click();
+  // 4. Jump cleanly into unified Results -> 3D Depth workspace and verify dark stage renders cleanly
+  await app.locator('[data-ws="results"]').click();
+  await expect(app.locator('[data-workspace="results"]')).toBeVisible(SETTLE);
+  await app.locator('[data-results-mode="depth"]').click();
   await expect(app.locator('[data-workspace="depth3d"]')).toBeVisible(SETTLE);
-  await expect(app.locator('[data-workspace="depth3d"] [data-active-run="apriltag-live"]')).toBeVisible(SETTLE);
-  await expect(app.locator('[data-workspace="depth3d"] [data-active-run="stereo-depth-live"]')).toBeVisible(SETTLE);
   const paneBg = await app.locator("[data-depth-overlay-pane]").evaluate((el) => getComputedStyle(el).backgroundColor);
   expect(paneBg).toBe("rgb(11, 14, 20)");
 

@@ -64,18 +64,28 @@
     // 2. Board Workspaces (jump straight to any tab on active or first online board)
     if (activeBoard) {
       const bName = nameOf(activeBoard);
+      const prod = (activeBoard.identity.versions["product"] ?? activeBoard.identity.versions["slot"] ?? "").toLowerCase();
+      const isPv = prod.includes("photonvision") || prod.includes("pv20");
+      const hasVision =
+        !isPv &&
+        (prod.includes("helios") ||
+          prod.includes("demo-os") ||
+          activeBoard.id.startsWith("simulated:"));
       const wsList: [string, string, IconName, string][] = [
-        ["overview", "Overview & Vitals", "chip", "vitals imu status home"],
-        ["pipelines", "Pipelines & Vision Graph", "bolt", "apriltag graph nodes eidos"],
-        ["cameras", "Cameras & ISP Studio", "camera", "styx exposure gain stream mjpeg"],
-        ["field", "Localization & 3D Field", "locate", "3d field map tag editor pose"],
-        ["calibration", "Calibration Studio", "gear", "charuco distortion intrinsics print"],
-        ["hardware", "Hardware & LED Ring", "activity", "led ring usb power charts"],
-        ["files", "Board File Explorer", "folder", "files upload download"],
-        ["terminal", "Board Terminal", "terminal", "shell ssh console"],
-        ["logs", "Board Logs", "log", "journal dmesg lemnosd"],
-        ["slots", "OS & Slots", "drive", "ab slots trial boot update"],
-        ["orion", "Orion & NT4", "link", "networktables topics hostname"],
+        ["overview", "Overview & Vitals", "chip", "vitals imu status home overview"],
+        ...(hasVision
+          ? ([
+              ["pipelines", "Cameras & Pipelines", "bolt", "pipelines cameras styx exposure gain stream mjpeg apriltag graph nodes eidos"],
+              ["results", "Results (3D Depth, Field & Detections)", "cube", "results 3d field depth map localization detections split tag pose"],
+              ["calibration", "Calibration", "gear", "calibration charuco distortion intrinsics print"],
+            ] as [string, string, IconName, string][])
+          : ([["cameras", "Cameras", "camera", "cameras stream exposure gain mjpeg"]] as [string, string, IconName, string][])),
+        ["hardware", "System → Hardware", "activity", "hardware led ring usb power charts system"],
+        ["orion", "System → Network & NT4", "link", "network nt4 orion networktables topics hostname system"],
+        ["files", "System → Files & Models", "folder", "files models upload download explorer system"],
+        ["logs", "System → Logs", "log", "logs journal dmesg lemnosd system"],
+        ["slots", "System → Updates & Slots", "drive", "updates ab slots trial boot os system"],
+        ["terminal", "System → Terminal", "terminal", "terminal shell ssh console system"],
       ];
       for (const [tabId, label, icon, kw] of wsList) {
         out.push({

@@ -10,7 +10,7 @@ async function openBoard(page: Page, bridge: Bridge, helios: boolean) {
   await demoSettled(page);
   if (helios) await bridge.call("sim.node", { helios: true });
   await page.locator("aside.side").getByText(BOARD.name, { exact: true }).click();
-  await expect(page.locator("header.top h1")).toHaveText(BOARD.name);
+  await expect(page.locator("[data-board-heading]")).toHaveText(BOARD.name);
 }
 
 for (const colorScheme of ["light", "dark"] as const) {
@@ -41,7 +41,9 @@ for (const colorScheme of ["light", "dark"] as const) {
       // Following: a line the board writes later comes without a refresh.
       await expect(logs).toContainText(/helios-api: heartbeat \d+/, SETTLE);
 
-      await restart.click();
+      // Restart Software is available in System dropdown Maintenance actions from any tab (as well as Overview Quick Actions).
+      await app.locator('[data-ws="system"]').click();
+      await app.locator('[data-sys-action="restart-software"]').click();
       await expect(app.locator('[data-software-restart-said="ok"]')).toHaveText("Software restarting", SETTLE);
       await expect(logs).toContainText("helios-api: restart asked", SETTLE);
     });
