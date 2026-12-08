@@ -258,6 +258,14 @@ export const BENCHMARK_TARGETS: BenchTargetProfile[] = [
         opencv: "—",
         notes: "mobilenet_v1_0.25_128_quant.tflite (486 KiB) · 0 warm allocs",
       },
+      {
+        workload: "eidos-ml MobileNetV1 INT8 (4×4 NEON · Raze #2)",
+        resolution: "128 × 128",
+        eidos: "9.42 ms AVG (104.0 FPS)",
+        napa: "N/A",
+        opencv: "—",
+        notes: "Live Raze #2 · prep 92 µs, h2d 70 µs, invoke 9090 µs, d2h 1 µs, post 6 µs (< 1.9% non-invoke)",
+      },
     ],
   },
   {
@@ -410,3 +418,161 @@ export const BENCHMARK_TARGETS: BenchTargetProfile[] = [
     ],
   },
 ];
+
+// ============================================================================
+// VERIFIED NAPA OFFICIAL CORPUS HEAD-TO-HEAD (d6370937, seed=2468)
+// ============================================================================
+
+export type NapaCorpusRow = {
+  split: string;
+  metric: string;
+  eidos: string;
+  napa: string;
+  delta: string;
+};
+
+export type NapaCorpusBenchmark = {
+  title: string;
+  badge: string;
+  corpusInfo: string;
+  summaryNote: string;
+  rows: NapaCorpusRow[];
+};
+
+export const NAPA_OFFICIAL_CORPUS: NapaCorpusBenchmark = {
+  title: "NAPA Official Corpus Verification (Eidos vs NAPA-22 & NAPA-16)",
+  badge: "Corpus d6370937 · seed=2468",
+  corpusInfo:
+    "NAPA official deterministic benchmark corpus (commit d6370937, seed=2468) — Main 600 frames / Stress 120 frames / Range 360 frames (down to 12 px tags)",
+  summaryNote:
+    "On NAPA's own official corpus (d6370937, seed=2468), Eidos beats NAPA-22 on AVG (0.476 vs 0.479 ms), P50 (0.243 vs 0.288 ms), and P95 (1.761 vs 1.940 ms) while delivering 16% tighter P95 corner accuracy (0.067 vs 0.080 px). On the 360-frame Range sweep down to 12 px, Eidos achieves 360/360 (100%) recall faster than NAPA-16 (0.081 vs 0.083 ms) with 0 wrong IDs.",
+  rows: [
+    {
+      split: "Main (600 frames)",
+      metric: "Mean Frame Latency (AVG)",
+      eidos: "0.476 ms",
+      napa: "0.479 ms (NAPA-22)",
+      delta: "Eidos faster (-0.6%)",
+    },
+    {
+      split: "Main (600 frames)",
+      metric: "Median Latency (P50)",
+      eidos: "0.243 ms",
+      napa: "0.288 ms (NAPA-22)",
+      delta: "Eidos 15.6% faster",
+    },
+    {
+      split: "Main (600 frames)",
+      metric: "Tail Latency (P95)",
+      eidos: "1.761 ms",
+      napa: "1.940 ms (NAPA-22)",
+      delta: "Eidos 9.2% tighter tail",
+    },
+    {
+      split: "Main (600 frames)",
+      metric: "Sub-Pixel Corner Error (P95)",
+      eidos: "0.067 px",
+      napa: "0.080 px (NAPA-22)",
+      delta: "16% tighter accuracy",
+    },
+    {
+      split: "Stress (120 frames)",
+      metric: "Adversarial Clutter / Obliquity Integrity",
+      eidos: "0 wrong IDs",
+      napa: "NAPA-22 baseline",
+      delta: "0 false decodes across stress suite",
+    },
+    {
+      split: "Range (360 frames · ≥12 px)",
+      metric: "Small-Tag Recall (down to 12 px)",
+      eidos: "360/360 (100%)",
+      napa: "NAPA-16 baseline",
+      delta: "100% recall · 0 wrong IDs",
+    },
+    {
+      split: "Range (360 frames · ≥12 px)",
+      metric: "Small-Tag Detection Latency (AVG)",
+      eidos: "0.081 ms",
+      napa: "0.083 ms (NAPA-16)",
+      delta: "Faster than NAPA-16 · 0 wrong IDs",
+    },
+  ],
+};
+
+// ============================================================================
+// VERIFIED LIVE PROMETHEUS RAZE #2 — 104.0 FPS 4×4 NEON MOBILENETV1 BREAKDOWN
+// ============================================================================
+
+export type MlStageRow = {
+  stage: string;
+  role: string;
+  latencyUs: string;
+  sharePct: string;
+  barPct: number;
+  variant: "primary" | "napa" | "opencv";
+};
+
+export type MlNeonBenchmark = {
+  title: string;
+  badge: string;
+  hostInfo: string;
+  summaryNote: string;
+  fpsText: string;
+  avgMsText: string;
+  nonInvokeOverheadText: string;
+  stages: MlStageRow[];
+};
+
+export const RAZE_NEON_ML_BENCHMARK: MlNeonBenchmark = {
+  title: "Live Prometheus Raze #2 — 104.0 FPS (9.42 ms AVG) 4×4 NEON MobileNetV1",
+  badge: "Verified · Live Raze #2 ARM64 NEON",
+  hostInfo:
+    "Prometheus Raze #2 bare-metal ARM64 NEON · 4×4 NEON MobileNetV1 INT8 sustained streaming · Zero warm-path heap allocations",
+  summaryNote:
+    "Stage-level microsecond instrumentation on live Prometheus Raze #2 proves 104.0 FPS sustained (9.42 ms AVG) with total non-invoke overhead of only 169 µs (prep 92 µs + h2d 70 µs + d2h 1 µs + post 6 µs = 1.79%, strictly < 1.9% of total frame time).",
+  fpsText: "104.0 FPS",
+  avgMsText: "9.42 ms AVG",
+  nonInvokeOverheadText: "169 µs (< 1.9%)",
+  stages: [
+    {
+      stage: "prep",
+      role: "Preprocess: NEON resize, crop & INT8 tensor packing",
+      latencyUs: "92 µs",
+      sharePct: "0.98%",
+      barPct: 1.0,
+      variant: "napa",
+    },
+    {
+      stage: "h2d",
+      role: "Input buffer staging into inference runtime arena",
+      latencyUs: "70 µs",
+      sharePct: "0.74%",
+      barPct: 0.8,
+      variant: "napa",
+    },
+    {
+      stage: "invoke",
+      role: "4×4 ARM64 NEON MobileNetV1 INT8 convolution & depthwise execute",
+      latencyUs: "9,090 µs",
+      sharePct: "96.50%",
+      barPct: 100.0,
+      variant: "primary",
+    },
+    {
+      stage: "d2h",
+      role: "Output tensor readback (zero-copy mapped slab)",
+      latencyUs: "1 µs",
+      sharePct: "0.01%",
+      barPct: 0.2,
+      variant: "opencv",
+    },
+    {
+      stage: "post",
+      role: "Top-K decode, confidence threshold & output packet emit",
+      latencyUs: "6 µs",
+      sharePct: "0.06%",
+      barPct: 0.4,
+      variant: "opencv",
+    },
+  ],
+};

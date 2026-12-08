@@ -3,6 +3,7 @@
 // 2. Overhauled `Localization` workspace (`Field3DWorkspace.svelte`): optional Environment selector
 //    (`FRC Field (2026)` | `Open World Grid` | `Custom Tag Map`) and Per-Camera Perspective View (`Camera POV`).
 import { DEMO, SETTLE, demoSettled, expect, expectNoOverflow, test } from "./bridge";
+import { camerasMatch, filterRealCameras } from "../src/lib/vision/cameraMatch";
 import {
   computeSoftDepthCap,
   computeStereoEyeCrop,
@@ -77,6 +78,38 @@ test("depthMath converts Eidos optical and FLU points/poses, decodes depth grids
   expect(ply).toContain("element vertex 2");
   expect(ply).toContain("0.1000 0.2000 -1.5000 255 128 0");
   expect(ply).toContain("-0.3000 0.4000 -2.2000 0 128 255");
+
+  // Camera filter & per-camera ID normalization (blocks `lemnos.lights.values` and matches Styx/Daedalus IDs)
+  const filtered = filterRealCameras([
+    { id: "lemnos.lights.values", name: "lights.values", kind: "topic", topic: "lemnos.lights", field: "values", live: true },
+    {
+      id: "styx.usb:xhci-hcd.1-1.preview",
+      name: "USB Stereo",
+      kind: "topic",
+      topic: "styx.usb:xhci-hcd.1-1.preview",
+      field: "frame",
+      live: true,
+      styx: { camera: "usb:xhci-hcd.1-1", processed: false, state: "live" },
+    },
+    {
+      id: "styx.lemnos:cam0-sensor.preview",
+      name: "cam0",
+      kind: "topic",
+      topic: "styx.lemnos:cam0-sensor.preview",
+      field: "frame",
+      live: true,
+      styx: { camera: "lemnos:cam0-sensor", processed: false, state: "live" },
+    },
+  ]);
+  expect(filtered.map((c) => c.id)).toEqual([
+    "styx.usb:xhci-hcd.1-1.preview",
+    "styx.lemnos:cam0-sensor.preview",
+  ]);
+  expect(camerasMatch("usb_xhci-hcd_1-1-1.0", "styx.usb:xhci-hcd.1-1.preview")).toBe(true);
+  expect(camerasMatch("usb_xhci-hcd_1-1-1.0", "styx.usb:xhci-hcd.1-2.preview")).toBe(false);
+  expect(camerasMatch("lemnos_cam0-sensor-0.isp1", "styx.lemnos:cam0-sensor.preview")).toBe(true);
+  expect(camerasMatch("usb_xhci-hcd_1-1-1.0", "styx.lemnos:cam0-sensor.preview")).toBe(false);
+  expect(camerasMatch("lemnos_cam0-sensor.isp1", "lemnos_cam1-sensor.isp1")).toBe(false);
 });
 
 test("Dedicated Depth & 3D Map workspace defaults to Depth Overlay, supports Split View & 3D Cloud, colormaps, opacity, PLY export, and zero overflow", async ({ app }) => {
@@ -275,11 +308,37 @@ test("Concurrent multi-pipeline strip runs AprilTag + AI + Stereo Depth simultan
   await expect(bar.locator('[data-active-run="apriltag-live"]')).toBeVisible(SETTLE);
   await expect(bar.locator('[data-active-run="ml-classify-live"]')).toBeVisible(SETTLE);
 
+  // Verify left Graphs sidebar marks BOTH concurrent pipelines as ACTIVE and clicking `ml-classify-live`
+  // renders a real ML topology (never a fake hardcoded AprilTag graph) + unclipped PiP Overlay button
+  const pipeList = app.locator(".pipe-list");
+  await expect(pipeList.locator(".pipe-wrap", { hasText: "apriltag-live" }).locator(".state-pill.running")).toBeVisible(SETTLE);
+  const mlRow = pipeList.locator(".pipe-wrap", { hasText: "ml-classify-live" });
+  await expect(mlRow.locator(".state-pill.running")).toBeVisible(SETTLE);
+  await mlRow.locator(".pipe-item").click();
+  await expect(app.locator(".graph-canvas")).not.toContainText("Tracked AprilTag Detector", SETTLE);
+  const pipOvBtn = app.locator("[data-pipeline-preview-pane] .float-ov-btn");
+  if ((await pipOvBtn.count()) > 0) {
+    const clipped = await pipOvBtn.evaluate((el) => el.scrollWidth > el.clientWidth + 2);
+    expect(clipped).toBe(false);
+  }
+
   // 3. Click 1-click "View AI Feed ->" -> jumps to Cameras with live ML overlay + timing strip
+  //    AND verify MlOverlay stays strictly INSIDE `.cam-stage` (never floating over ISP & Controls sidebar!)
   await bar.locator('[data-jump-result="ml-classify-live"]').click();
   await expect(app.locator('[data-workspace="cameras"]')).toBeVisible(SETTLE);
-  await expect(app.locator("[data-ml-overlay]")).toBeVisible(SETTLE);
+  const mlOv = app.locator("[data-ml-overlay]");
+  await expect(mlOv).toBeVisible(SETTLE);
   await expect(app.locator("[data-ml-timing]")).toContainText("Infer", SETTLE);
+  const stageBox = await app.locator(".cam-stage").boundingBox();
+  const ovBox = await mlOv.boundingBox();
+  expect(stageBox).not.toBeNull();
+  expect(ovBox).not.toBeNull();
+  if (stageBox && ovBox) {
+    expect(ovBox.x).toBeGreaterThanOrEqual(stageBox.x - 1);
+    expect(ovBox.x + ovBox.width).toBeLessThanOrEqual(stageBox.x + stageBox.width + 1);
+    expect(ovBox.y).toBeGreaterThanOrEqual(stageBox.y - 1);
+    expect(ovBox.y + ovBox.height).toBeLessThanOrEqual(stageBox.y + stageBox.height + 1);
+  }
 
   // 4. Stop ONLY AI Classifier -> AprilTag keeps running AND ML overlay disappears immediately (zero stale ML!)
   const camBar = app.locator("[data-active-pipelines-bar]").first();
@@ -297,6 +356,8 @@ test("Concurrent multi-pipeline strip runs AprilTag + AI + Stereo Depth simultan
   await expect(app.locator('[data-workspace="depth3d"]')).toBeVisible(SETTLE);
   await expect(app.locator('[data-workspace="depth3d"] [data-active-run="apriltag-live"]')).toBeVisible(SETTLE);
   await expect(app.locator('[data-workspace="depth3d"] [data-active-run="stereo-depth-live"]')).toBeVisible(SETTLE);
+  const paneBg = await app.locator("[data-depth-overlay-pane]").evaluate((el) => getComputedStyle(el).backgroundColor);
+  expect(paneBg).toBe("rgb(11, 14, 20)");
 
   expect(errors).toEqual([]);
 });

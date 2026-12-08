@@ -1,5 +1,10 @@
 import type { WidgetId } from "./types";
-import { BENCHMARK_TARGETS, type BenchTargetId } from "./benchmarks";
+import {
+  BENCHMARK_TARGETS,
+  NAPA_OFFICIAL_CORPUS,
+  RAZE_NEON_ML_BENCHMARK,
+  type BenchTargetId,
+} from "./benchmarks";
 
 export function renderWidgetPlaceholder(id: WidgetId): string {
   return `<div class="pd-widget-host" data-widget="${id}"></div>`;
@@ -963,6 +968,41 @@ function mountBenchmarksSwitcher(host: HTMLElement): void {
       )
       .join("");
 
+    const corpusRowsHtml = NAPA_OFFICIAL_CORPUS.rows
+      .map(
+        (r) => `<tr>
+          <td><code>${escapeBenchHtml(r.split)}</code></td>
+          <td><strong>${escapeBenchHtml(r.metric)}</strong></td>
+          <td><code>${escapeBenchHtml(r.eidos)}</code></td>
+          <td><code>${escapeBenchHtml(r.napa)}</code></td>
+          <td><strong>${escapeBenchHtml(r.delta)}</strong></td>
+        </tr>`,
+      )
+      .join("");
+
+    const mlStageTracksHtml = RAZE_NEON_ML_BENCHMARK.stages
+      .map((s) => {
+        const cls = s.variant === "opencv" ? " alt" : s.variant === "napa" ? " napa" : "";
+        const widthPct = Math.max(1.5, s.barPct);
+        return `<div class="pd-bench-track">
+          <span>${escapeBenchHtml(s.stage)}</span>
+          <div class="pd-bench-bar-bg"><div class="pd-bench-bar${cls}" style="width:${widthPct}%"></div></div>
+          <span class="pd-bench-val">${escapeBenchHtml(`${s.latencyUs} (${s.sharePct})`)}</span>
+        </div>`;
+      })
+      .join("");
+
+    const mlStageRowsHtml = RAZE_NEON_ML_BENCHMARK.stages
+      .map(
+        (s) => `<tr>
+          <td><code>${escapeBenchHtml(s.stage)}</code></td>
+          <td>${escapeBenchHtml(s.role)}</td>
+          <td><code>${escapeBenchHtml(s.latencyUs)}</code></td>
+          <td><code>${escapeBenchHtml(s.sharePct)}</code></td>
+        </tr>`,
+      )
+      .join("");
+
     host.innerHTML = `
       <div class="pd-bench-switcher" data-bench-active="${profile.id}">
         <div class="pd-bench-tabs" role="tablist" aria-label="Benchmark hardware target">
@@ -1004,6 +1044,70 @@ function mountBenchmarksSwitcher(host: HTMLElement): void {
             </thead>
             <tbody>${workRowsHtml}</tbody>
           </table>
+        </div>
+
+        <div data-bench-corpus="napa-official">
+          <div class="pd-bench-meta">
+            <div><strong>${escapeBenchHtml(NAPA_OFFICIAL_CORPUS.title)}</strong> — ${escapeBenchHtml(NAPA_OFFICIAL_CORPUS.corpusInfo)}</div>
+            <span class="pd-tag">${escapeBenchHtml(NAPA_OFFICIAL_CORPUS.badge)}</span>
+          </div>
+          <div class="pd-callout ok">${escapeBenchHtml(NAPA_OFFICIAL_CORPUS.summaryNote)}</div>
+          <div class="pd-table-wrap">
+            <table class="pd-table">
+              <thead>
+                <tr>
+                  <th>Corpus Split</th>
+                  <th>Metric</th>
+                  <th>Eidos</th>
+                  <th>NAPA Reference</th>
+                  <th>Verified Result</th>
+                </tr>
+              </thead>
+              <tbody>${corpusRowsHtml}</tbody>
+            </table>
+          </div>
+        </div>
+
+        <div data-bench-neon-ml="raze-2">
+          <div class="pd-bench-meta">
+            <div><strong>${escapeBenchHtml(RAZE_NEON_ML_BENCHMARK.title)}</strong> — ${escapeBenchHtml(RAZE_NEON_ML_BENCHMARK.hostInfo)}</div>
+            <span class="pd-tag">${escapeBenchHtml(RAZE_NEON_ML_BENCHMARK.badge)}</span>
+          </div>
+          <div class="pd-callout ok">${escapeBenchHtml(RAZE_NEON_ML_BENCHMARK.summaryNote)}</div>
+          <div class="pd-bench-row">
+            <div class="pd-bench-hdr">
+              <span>Stage Instrumentation · ${escapeBenchHtml(RAZE_NEON_ML_BENCHMARK.fpsText)} (${escapeBenchHtml(RAZE_NEON_ML_BENCHMARK.avgMsText)})</span>
+              <span class="pd-bench-speedup">Non-invoke: ${escapeBenchHtml(RAZE_NEON_ML_BENCHMARK.nonInvokeOverheadText)}</span>
+            </div>
+            ${mlStageTracksHtml}
+          </div>
+          <div class="pd-table-wrap">
+            <table class="pd-table">
+              <thead>
+                <tr>
+                  <th>Stage</th>
+                  <th>Operation</th>
+                  <th>Measured Latency</th>
+                  <th>Share of 9.42 ms Frame</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${mlStageRowsHtml}
+                <tr>
+                  <td><strong>Non-invoke sum</strong></td>
+                  <td><code>prep + h2d + d2h + post</code> overhead outside NEON execute</td>
+                  <td><strong><code>169 µs</code></strong></td>
+                  <td><strong><code>1.79% (&lt; 1.9%)</code></strong></td>
+                </tr>
+                <tr>
+                  <td><strong>End-to-end AVG</strong></td>
+                  <td>Sustained live MobileNetV1 4×4 NEON streaming on Raze #2</td>
+                  <td><strong><code>9.42 ms AVG</code></strong></td>
+                  <td><strong><code>104.0 FPS</code></strong></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>`;
   };

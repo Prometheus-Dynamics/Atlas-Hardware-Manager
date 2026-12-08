@@ -18,7 +18,16 @@
   import { inventory, topic } from "../stores/app.svelte";
   import { followBoardTopic } from "../api/live";
   import type { BoardCamera, BoardDevice, BoardView } from "../board/types";
-  import { openPopoutStream, startCameraStream, styxListEntries, styxPreviewTopic } from "./cameraStream";
+  import {
+    cameraMatchesTarget,
+    filterRealCameras,
+    findMatchingCamera,
+    isStereoCameraCandidate,
+    openPopoutStream,
+    startCameraStream,
+    styxListEntries,
+    styxPreviewTopic,
+  } from "./cameraStream";
   import {
     CATEGORY_COLOR,
     EIDOS_CATALOG,
@@ -306,7 +315,9 @@
           labels_path: labelsPath,
           additive: true,
         });
-        runningPipeId = presetId;
+        if (!runningPipeIds.includes(presetId)) {
+          runningPipeIds = [...runningPipeIds, presetId];
+        }
         hasLiveDaedalus = true;
         window.dispatchEvent(new CustomEvent("atlas:pipelines-changed", { detail: { boardId } }));
         notice = { tone: "ok", text: `Running ${entry.name} live via "${presetId}" on ${boardName}.` };
@@ -318,11 +329,15 @@
         }
       }
     }
-    runningPipeId = presetId;
+    if (!runningPipeIds.includes(presetId)) {
+      runningPipeIds = [...runningPipeIds, presetId];
+    }
     notice = { tone: "ok", text: `Configured "${presetId}" with ${entry.path}.` };
   }
 
   let liveMlPayload = $state<MlPayload | null>(null);
+  let apriltagSourceCamera = $state<string | null>(null);
+  let depthSourceCamera = $state<string | null>(null);
 
   type LiveDetection = {
     id: number;
@@ -684,8 +699,8 @@
   let floatCollapsed = $state(false);
   let floatX = $state(14);
   let floatY = $state(14);
-  let floatW = $state(372);
-  let floatH = $state(244);
+  let floatW = $state(442);
+  let floatH = $state(256);
   let floatPositioned = false;
   let floatDrag = $state<{
     mode: "move" | "resize";
@@ -745,8 +760,8 @@
       canvasH = h;
       if (!floatPositioned) {
         floatPositioned = true;
-        const initW = Math.min(372, Math.max(260, w - 190));
-        const initH = Math.min(244, Math.max(176, h - 36));
+        const initW = Math.min(442, Math.max(320, w - 180));
+        const initH = Math.min(256, Math.max(186, h - 36));
         clampFloatingPreview(14, Math.max(12, h - initH - 14), initW, initH);
       } else {
         clampFloatingPreview(floatX, floatY, floatW, floatH);
@@ -853,7 +868,8 @@
   // ── Pipelines & Real HeliOS `daedalusd` Runtime State ───────────────────────
   let pipelines = $state<PipelineDef[]>(createPresetPipelines());
   let activePipeId = $state("apriltag-36h11");
-  let runningPipeId = $state<string | null>("apriltag-36h11");
+  let runningPipeIds = $state<string[]>(["apriltag-36h11"]);
+  let runningCameraByPipe = $state<Record<string, string>>({});
   let actionBusy = $state(false);
   let selectedNodeUid = $state<string>("n2");
   let editingPipeId = $state<string | null>(null);
@@ -931,9 +947,19 @@
   let notice = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
 
   const boardView = $derived(topic<BoardView>(`board:${boardId}`));
+  const realCameras = $derived(filterRealCameras(cameras));
   const activePipe = $derived(pipelines.find((p) => p.id === activePipeId) ?? pipelines[0]!);
   const selectedNode = $derived(activePipe.nodes.find((n) => n.uid === selectedNodeUid) ?? null);
-  const isActiveRunning = $derived(runningPipeId === activePipe.id);
+  const isActiveRunning = $derived(runningPipeIds.includes(activePipe.id));
+  const hasAnyRunning = $derived(runningPipeIds.length > 0);
+  const isSelectedMlPipe = $derived(
+    /(?:ml-|yolo|classify|tflite|mobilenet)/i.test(activePipe.id) ||
+      activePipe.nodes.some((n) => n.catalogId.toLowerCase().includes(":ml.")),
+  );
+  const isSelectedDepthPipe = $derived(
+    /(?:depth|stereo|mapping|slam)/i.test(activePipe.id) ||
+      activePipe.nodes.some((n) => n.catalogId.toLowerCase().includes(":depth.")),
+  );
 
   function tryParseJson(raw: unknown): any {
     if (typeof raw === "string") {
@@ -958,8 +984,14 @@
 
   function inferTemplateForRemote(id: string, name: string, kind?: string): TemplateKey {
     const hay = `${id} ${name} ${kind ?? ""}`.toLowerCase();
+    if (hay.includes("classify") || hay.includes("mobilenet")) return "ml-classify-live";
+    if (hay.includes("ml-") || hay.includes("yolo") || hay.includes("tflite") || hay.includes("detect")) return "ml-detect-live";
+    if (hay.includes("stereo") && (hay.includes("map") || hay.includes("3d") || hay.includes("slam"))) return "stereo-mapping-3d-live";
+    if (hay.includes("stereo") || hay.includes("disparity") || hay.includes("sgbm")) return "stereo-depth-live";
+    if (hay.includes("mono-depth") || hay.includes("mono_depth")) return "mono-depth-live";
+    if (hay.includes("mapping") || hay.includes("slam")) return "mapping-3d-live";
     if (hay.includes("hsv") || hay.includes("color") || hay.includes("blob")) return "hsv";
-    if (hay.includes("multi") || hay.includes("stereo") || hay.includes("fusion")) return "multicam";
+    if (hay.includes("multi") || hay.includes("fusion")) return "multicam";
     if (hay.includes("contour") || hay.includes("edge") || hay.includes("canny")) return "contour";
     return "apriltag";
   }
@@ -1149,10 +1181,11 @@
     return { family, tracked, pyramid_level, tag_size_m };
   }
 
-  /** The running pipeline, as `board.pipeline.list` gives it (`pipeline_active`, helios/api/board.toml). */
-  function applyActiveRunDescriptor(activeDesc: any) {
+  /** Sync a single or concurrent run descriptor (`active_runs` / `runs` / `active`) into `pipelines` and `runningPipeIds`. */
+  function applyActiveRunDescriptor(activeDesc: any, selectIfEmpty = true) {
     if (!activeDesc || typeof activeDesc !== "object") return;
-    const graphName = String(activeDesc.graph ?? "").trim();
+    const graphName = String(activeDesc.graph ?? activeDesc.name ?? "").trim();
+    if (!graphName) return;
     const paramPatch: Record<string, unknown> = {};
     if (typeof activeDesc.family === "string" && activeDesc.family) paramPatch.family = activeDesc.family;
     if (typeof activeDesc.pyramid_level === "number" && Number.isFinite(activeDesc.pyramid_level)) {
@@ -1161,29 +1194,38 @@
     if (typeof activeDesc.tag_size_m === "number" && Number.isFinite(activeDesc.tag_size_m)) {
       paramPatch.tag_size_m = activeDesc.tag_size_m;
     }
+    const camStr = typeof activeDesc.camera === "string" && activeDesc.camera.trim() ? activeDesc.camera.trim() : null;
 
     let match = pipelines.find(
-      (p) =>
-        (graphName && (p.id === graphName || p.name.toLowerCase() === graphName.toLowerCase())) ||
-        p.id === "apriltag-36h11",
+      (p) => p.id === graphName || p.name.toLowerCase() === graphName.toLowerCase(),
     );
-    if (!match && graphName) {
-      const built = buildTemplateGraph("live_", inferTemplateForRemote(graphName, graphName));
+    if (!match) {
+      const tpl = inferTemplateForRemote(graphName, graphName);
+      const built = buildTemplateGraph(`live_${graphName.replace(/[^a-z0-9]/gi, "")}_`, tpl);
+      const meta = TEMPLATES.find((t) => t.id === tpl) ?? TEMPLATES[0]!;
       match = {
         id: graphName,
         name: graphName,
-        icon: "target",
-        color: "#10b981",
+        icon: meta.icon,
+        color: meta.color,
         ...built,
+        ...(camStr ? { cameraIds: [camStr] } : {}),
       };
-      pipelines = [match, ...pipelines];
+      pipelines = [...pipelines, match];
+    } else if (camStr && !match.cameraIds.includes(camStr)) {
+      match.cameraIds = [camStr];
     }
-    if (match) {
-      if (Object.keys(paramPatch).length > 0) {
-        applyParamMapToNodes(match.nodes, paramPatch);
-        pipelines = [...pipelines];
-      }
-      runningPipeId = match.id;
+    if (Object.keys(paramPatch).length > 0) {
+      applyParamMapToNodes(match.nodes, paramPatch);
+      pipelines = [...pipelines];
+    }
+    if (!runningPipeIds.includes(match.id)) {
+      runningPipeIds = [...runningPipeIds, match.id];
+    }
+    if (camStr) {
+      runningCameraByPipe = { ...runningCameraByPipe, [match.id]: camStr };
+    }
+    if (selectIfEmpty && (!activePipeId || !pipelines.some((p) => p.id === activePipeId))) {
       activePipeId = match.id;
       selectedNodeUid = match.nodes[1]?.uid ?? match.nodes[0]?.uid ?? "";
     }
@@ -1329,27 +1371,43 @@
         .map((item, idx) => mapRemotePipeline(item, idx))
         .filter((x): x is { def: PipelineDef; running: boolean } => x !== null);
 
+      const rawRuns: any[] = Array.isArray(parsed?.active_runs)
+        ? parsed.active_runs
+        : Array.isArray(parsed?.runs) && parsed.runs.length > 0
+          ? parsed.runs
+          : parsed?.active && typeof parsed.active === "object"
+            ? [parsed.active]
+            : [];
+
       if (mapped.length > 0) {
         hasLiveDaedalus = true;
         daedalusRpcMissingFor = "";
+        const prevSelected = activePipeId;
         pipelines = mapped.map((m) => m.def);
-        const topActiveId = typeof parsed?.active?.graph === "string" ? parsed.active.graph : null;
-        runningPipeId = topActiveId;
-        const nextActive = topActiveId ?? mapped[0]!.def.id;
+        runningPipeIds = [];
+        runningCameraByPipe = {};
+        for (const r of rawRuns) {
+          applyActiveRunDescriptor(r, false);
+        }
+        const topActiveId =
+          typeof parsed?.active?.graph === "string"
+            ? parsed.active.graph
+            : runningPipeIds[0] ?? null;
+        const keepSelected = pipelines.some((p) => p.id === prevSelected) ? prevSelected : null;
+        const nextActive = keepSelected ?? topActiveId ?? pipelines[0]!.id;
         activePipeId = nextActive;
-        const activeObj = mapped.find((m) => m.def.id === nextActive)?.def ?? mapped[0]!.def;
-        selectedNodeUid = activeObj.nodes[1]?.uid ?? activeObj.nodes[0]?.uid ?? "";
-        if (parsed?.active && typeof parsed.active === "object") {
-          applyActiveRunDescriptor(parsed.active);
+        const activeObj = pipelines.find((p) => p.id === nextActive) ?? pipelines[0]!;
+        if (!activeObj.nodes.some((n) => n.uid === selectedNodeUid)) {
+          selectedNodeUid = activeObj.nodes[1]?.uid ?? activeObj.nodes[0]?.uid ?? "";
         }
         void loadBoardCatalog(bid, force);
       } else if (parsed && typeof parsed === "object" && parsed.available === true) {
         hasLiveDaedalus = true;
         daedalusRpcMissingFor = "";
-        if (parsed.active && typeof parsed.active === "object") {
-          applyActiveRunDescriptor(parsed.active);
-        } else {
-          runningPipeId = null;
+        runningPipeIds = [];
+        runningCameraByPipe = {};
+        for (const r of rawRuns) {
+          applyActiveRunDescriptor(r, true);
         }
         void loadBoardCatalog(bid, force);
       } else {
@@ -1601,7 +1659,8 @@
   $effect(() => {
     const bid = boardId;
     const isOnline = online;
-    const activeRun = runningPipeId;
+    const selectedId = activePipe.id;
+    const activeRun = isActiveRunning;
     const skip = daedalusRpcMissingFor === bid;
     if (!bid || !isOnline || !activeRun || skip) {
       liveHeatmapByKey = null;
@@ -1612,7 +1671,7 @@
     let alive = true;
     const poll = async () => {
       try {
-        const hmRaw = await call<unknown>("board.pipeline.heatmap", { id: bid });
+        const hmRaw = await call<unknown>("board.pipeline.heatmap", { id: bid, name: selectedId });
         if (!alive) return;
         const parsedHm = parseHeatmapResponse(hmRaw);
         if (parsedHm) {
@@ -1688,6 +1747,23 @@
   function takeResult(raw: unknown) {
     const sample = tryParseJson(raw);
     if (!sample || typeof sample !== "object") return;
+    if (Array.isArray(sample.runs)) {
+      const nextMap: Record<string, string> = { ...runningCameraByPipe };
+      for (const r of sample.runs as Record<string, unknown>[]) {
+        const g = typeof r?.graph === "string" ? r.graph.trim() : "";
+        const c = typeof r?.camera === "string" ? r.camera.trim() : "";
+        if (g && c) nextMap[g] = c;
+      }
+      runningCameraByPipe = nextMap;
+    }
+    if (typeof sample.apriltag_camera === "string" && sample.apriltag_camera.trim()) {
+      apriltagSourceCamera = sample.apriltag_camera.trim();
+    } else if (typeof sample.camera === "string" && sample.camera.trim() && !apriltagSourceCamera) {
+      apriltagSourceCamera = sample.camera.trim();
+    }
+    if (sample.depth && typeof sample.depth === "object" && typeof sample.depth.camera === "string" && sample.depth.camera.trim()) {
+      depthSourceCamera = sample.depth.camera.trim();
+    }
     const rawMl = sample.ml && typeof sample.ml === "object" ? (sample.ml as MlPayload) : null;
     liveMlPayload = sample.active !== false && hasLiveMlContent(rawMl) ? rawMl : null;
     if (sample.active !== true) {
@@ -1723,7 +1799,7 @@
 
   $effect(() => {
     const bid = boardId;
-    const run = runningPipeId;
+    const run = hasAnyRunning;
     if (!bid || !online || !run || daedalusRpcMissingFor === bid) {
       untrack(resetLiveResults);
       return;
@@ -1945,18 +2021,18 @@
 
   // ── Active Camera & Live Pipeline Preview MJPEG Stream Wiring ───────────────
   const availableCamIds = $derived(
-    cameras.length > 0 ? cameras.map((c) => c.id) : ["cam0", "cam1"],
+    realCameras.length > 0 ? realCameras.map((c) => c.id) : ["cam0", "cam1"],
   );
 
   // Live camera choices for camera source nodes (preferring Styx camera ID when present).
   const liveCameraOptions = $derived.by(() => {
-    if (cameras.length === 0) {
+    if (realCameras.length === 0) {
       return [
         { id: "cam0", label: "cam0" },
         { id: "cam1", label: "cam1" },
       ];
     }
-    return cameras.map((c) => {
+    return realCameras.map((c) => {
       const cid = c.kind === "topic" && c.styx?.camera ? c.styx.camera : c.id;
       const lbl = c.name && c.name !== cid ? `${c.name} (${cid})` : cid;
       return { id: cid, label: lbl };
@@ -2041,13 +2117,55 @@
   }
 
   const activeCamera = $derived.by(() => {
-    if (cameras.length === 0) return null;
+    if (realCameras.length === 0) return null;
+    // 1. Live runtime camera bound to the selected pipeline (from active_runs / runs[])
+    const runCam = runningCameraByPipe[activePipe.id];
+    if (runCam) {
+      const m = findMatchingCamera(realCameras, runCam);
+      if (m) return m;
+    }
+    // 2. Topic-stamped source camera matching the selected pipeline kind
+    if (isSelectedMlPipe && liveMlPayload?.camera) {
+      const m = findMatchingCamera(realCameras, liveMlPayload.camera);
+      if (m) return m;
+    }
+    if (isSelectedDepthPipe && depthSourceCamera) {
+      const m = findMatchingCamera(realCameras, depthSourceCamera);
+      if (m) return m;
+    }
+    if (!isSelectedMlPipe && !isSelectedDepthPipe && apriltagSourceCamera) {
+      const m = findMatchingCamera(realCameras, apriltagSourceCamera);
+      if (m) return m;
+    }
+    // 3. Explicit cameraIds assigned on the pipeline graph
     const wanted = activePipe.cameraIds[0];
-    return (
-      cameras.find((c) => c.id === wanted || c.name.toLowerCase() === wanted?.toLowerCase()) ??
-      cameras[0] ??
-      null
-    );
+    if (wanted) {
+      const m = findMatchingCamera(realCameras, wanted);
+      if (m) return m;
+    }
+    // 4. Stereo/depth pipeline fallback to USB stereo camera before falling back to first real camera
+    if (isSelectedDepthPipe) {
+      const s = realCameras.find(isStereoCameraCandidate);
+      if (s) return s;
+    }
+    return realCameras[0] ?? null;
+  });
+
+  // Strict per-camera / per-pipeline overlay match guards:
+  // - Never draw AprilTag boxes on ML/Depth previews or on a non-matching camera
+  // - Never draw ML HUD on a non-matching camera
+  const tagsMatchActivePreview = $derived.by(() => {
+    if (isSelectedMlPipe || isSelectedDepthPipe) return false;
+    if (!apriltagSourceCamera || !activeCamera) return true;
+    return cameraMatchesTarget(activeCamera, apriltagSourceCamera);
+  });
+  const mlMatchesActivePreview = $derived.by(() => {
+    if (isSelectedDepthPipe) return false;
+    if (!liveMlPayload) return false;
+    if (liveMlPayload.camera && activeCamera) {
+      return cameraMatchesTarget(activeCamera, liveMlPayload.camera);
+    }
+    return true;
   });
 
   // The preview topic of the board's first Styx camera, as `styx.list` names it (`preview_topic`): used when the
@@ -2165,7 +2283,7 @@
     if (actionBusy) return;
     const pipe = pipelines.find((p) => p.id === pipeId);
     if (!pipe) return;
-    const stopping = runningPipeId === pipeId;
+    const stopping = runningPipeIds.includes(pipeId);
     actionBusy = true;
 
     let rpcHandled = false;
@@ -2173,18 +2291,24 @@
       try {
         if (stopping) {
           await call("board.pipeline.stop", { id: boardId, name: pipe.id });
-          liveMlPayload = null;
+          if (/(?:ml-|yolo|classify|tflite)/i.test(pipe.id)) liveMlPayload = null;
         } else {
           const cfg = extractPipelineRuntimeConfig(pipe);
-          await call("board.pipeline.activate", {
+          const payload: Record<string, unknown> = {
             id: boardId,
             name: pipe.id,
             family: cfg.family,
             tracked: cfg.tracked,
             pyramid_level: cfg.pyramid_level,
             tag_size_m: cfg.tag_size_m,
-          });
-          liveMlPayload = null;
+          };
+          if (runningPipeIds.length > 0) {
+            payload.additive = true;
+          }
+          await call("board.pipeline.activate", payload);
+          if (!/(?:ml-|yolo|classify|tflite)/i.test(pipe.id) && runningPipeIds.length === 0) {
+            liveMlPayload = null;
+          }
         }
         hasLiveDaedalus = true;
         rpcHandled = true;
@@ -2225,13 +2349,20 @@
     }
 
     if (stopping) {
-      runningPipeId = null;
-      liveHeatmapByKey = null;
-      liveHeatmapTotalUs = null;
-      liveBoardDetections = null;
+      runningPipeIds = runningPipeIds.filter((id) => id !== pipeId);
+      if (activePipe.id === pipeId) {
+        liveHeatmapByKey = null;
+        liveHeatmapTotalUs = null;
+      }
+      if (runningPipeIds.length === 0) {
+        liveBoardDetections = null;
+        liveMlPayload = null;
+      }
       notice = { tone: "info", text: `Stopped "${pipe.name}". Pipeline is now stored on ${boardName}.` };
     } else {
-      runningPipeId = pipeId;
+      if (!runningPipeIds.includes(pipeId)) {
+        runningPipeIds = [...runningPipeIds, pipeId];
+      }
       activePipeId = pipeId;
       previewStreamFailedFor = "";
       previewNonce += 1;
@@ -2387,7 +2518,7 @@
     const prefix = `p${Date.now().toString(36).slice(-4)}`;
     let nodes: GraphNode[] = [];
     let edges: GraphEdge[] = [];
-    let cameraIds: string[] = [cameras[0]?.id ?? "cam0"];
+    let cameraIds: string[] = [realCameras[0]?.id ?? "cam0"];
     let fallbackName = `Pipeline ${pipelines.length + 1}`;
 
     if (newSource === "template") {
@@ -2423,7 +2554,7 @@
       const built = buildTemplateGraph(prefix, cloneDevicePipe);
       nodes = built.nodes;
       edges = built.edges;
-      cameraIds = [cameras[0]?.id ?? "cam0"];
+      cameraIds = [realCameras[0]?.id ?? "cam0"];
       const remotePipe = dev?.pipelines.find((p) => p.key === cloneDevicePipe);
       fallbackName = dev ? `${remotePipe?.name ?? "Pipeline"} (${dev.name})` : `Cloned Pipeline`;
     }
@@ -2456,7 +2587,7 @@
     }
     pipelines = pipelines.filter((p) => p.id !== id);
     if (editingPipeId === id) editingPipeId = null;
-    if (runningPipeId === id) runningPipeId = null;
+    runningPipeIds = runningPipeIds.filter((rid) => rid !== id);
     if (activePipeId === id) {
       activePipeId = pipelines[0]!.id;
       selectedNodeUid = pipelines[0]!.nodes[0]?.uid ?? "";
@@ -2850,7 +2981,7 @@
 
           <div class="pipe-list">
             {#each pipelines as pipe (pipe.id)}
-              {@const isRunning = runningPipeId === pipe.id}
+              {@const isRunning = runningPipeIds.includes(pipe.id)}
               {@const isSelected = pipe.id === activePipe.id}
               {@const isEditing = editingPipeId === pipe.id}
               <div class="pipe-wrap" class:on={isSelected}>
@@ -3342,11 +3473,11 @@
               </div>
             {/if}
 
-            {#if showOverlay && liveDetections.length > 0}
+            {#if showOverlay && tagsMatchActivePreview && liveDetections.length > 0}
               {@render annotatedOverlaySvg(false)}
             {/if}
-            {#if showOverlay}
-              <MlOverlay ml={liveMlPayload} />
+            {#if showOverlay && mlMatchesActivePreview}
+              <MlOverlay ml={liveMlPayload} camera={activeCamera} />
             {/if}
 
             <div class="stage-hud mono">
@@ -3876,18 +4007,17 @@
                   onpointerup={endFloatDrag}
                   onpointercancel={endFloatDrag}
                 >
-                  <span class="live-dot-sm" style="background:{previewLiveNow ? 'var(--ok)' : 'var(--fg-faint)'}"></span>
-                  <b class="ell" style="font-size:11px">Live Preview</b>
-                  <span class="chip {isDetectionsLive ? 'ok' : 'neu'} mono" style="font-size:10px">
+                  <span class="live-dot-sm" style="background:{previewLiveNow ? 'var(--ok)' : 'var(--fg-faint)'};flex-shrink:0"></span>
+                  <b class="ell" style="font-size:11px;min-width:48px">Live Preview</b>
+                  <span class="chip {isDetectionsLive ? 'ok' : 'neu'} mono" style="font-size:10px;flex-shrink:0">
                     {liveDetections.length} {liveDetections.length === 1 ? "tag" : "tags"}
                   </span>
-                  <span class="faint mono" style="font-size:10px;white-space:nowrap" data-pipeline-rates>
+                  <span class="faint mono ell" style="font-size:10px;min-width:0;flex:1" data-pipeline-rates>
                     {camStatus === "live" && streamFps > 0 ? `camera ${streamFps} fps` : `${estFps} fps est`}{resultRateText ? ` · ${resultRateText}` : ""}
                   </span>
-                  <span class="sp"></span>
                   <button
                     type="button"
-                    class="btn sm {showOverlay ? 'pri' : 'quiet'}"
+                    class="btn sm {showOverlay ? 'pri' : 'quiet'} float-ov-btn"
                     title="Toggle detection SVG overlay"
                     onclick={() => (showOverlay = !showOverlay)}
                   >
@@ -3971,11 +4101,11 @@
                         </div>
                       </div>
                     {/if}
-                    {#if showOverlay && liveDetections.length > 0}
+                    {#if showOverlay && tagsMatchActivePreview && liveDetections.length > 0}
                       {@render annotatedOverlaySvg(!previewExpanded && floatW < 460)}
                     {/if}
-                    {#if showOverlay}
-                      <MlOverlay ml={liveMlPayload} compact={!previewExpanded && floatW < 460} />
+                    {#if showOverlay && mlMatchesActivePreview}
+                      <MlOverlay ml={liveMlPayload} camera={activeCamera} compact={!previewExpanded && floatW < 460} />
                     {/if}
                   </div>
 
@@ -4441,7 +4571,7 @@
                     {pipe.nodes.length} nodes · {pipe.edges.length} wires · {pipe.cameraIds.join(", ")}
                   </div>
                 </div>
-                {#if runningPipeId === pipe.id}
+                {#if runningPipeIds.includes(pipe.id)}
                   <span class="state-pill running">ACTIVE</span>
                 {:else}
                   <span class="state-pill stored">Stored</span>
@@ -5695,6 +5825,13 @@
     border-bottom: 1px solid var(--hairline);
     flex-shrink: 0;
     min-width: 0;
+  }
+  .float-prev-hdr > button {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+  .float-ov-btn {
+    padding: 0 7px;
   }
   .float-prev-hdr.draggable {
     cursor: move;

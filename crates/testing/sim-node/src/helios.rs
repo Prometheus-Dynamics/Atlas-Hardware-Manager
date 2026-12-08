@@ -446,11 +446,38 @@ impl Journal {
     }
 
     /// `pipeline_heatmap`: one row per step of the active pipeline, as Daedalus's `heatmap_row`.
-    fn heatmap(&self) -> Value {
-        let Some(active) = self.active_runs.last() else {
+    fn heatmap(&self, args: &Value) -> Value {
+        let req_name = args
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let active = req_name
+            .and_then(|n| self.active_runs.iter().find(|r| r.graph == n))
+            .or_else(|| self.active_runs.last());
+        let Some(active) = active else {
             return json!({ "active": false, "heatmap": [], "plan_explain": Value::Null });
         };
-        let rows: Vec<Value> = STEPS
+        let lower = active.graph.to_ascii_lowercase();
+        let ml_steps: &[(&str, f64)] = &[
+            ("styx.camera_source", 92.0),
+            ("eidos:ml.classify", 9090.0),
+            ("eidos:export.detections_2d_json", 6.0),
+        ];
+        let depth_steps: &[(&str, f64)] = &[
+            ("styx.stereo_source", 1240.0),
+            ("eidos:depth.stereo_sgbm", 3860.0),
+            ("eidos:export.depth_json", 140.0),
+        ];
+        let steps: &[(&str, f64)] =
+            if lower.contains("ml-") || lower.contains("classify") || lower.contains("yolo") {
+                ml_steps
+            } else if lower.contains("depth") || lower.contains("mapping") {
+                depth_steps
+            } else {
+                &STEPS
+            };
+        let rows: Vec<Value> = steps
             .iter()
             .enumerate()
             .map(|(step, (node, avg_us))| {
@@ -536,15 +563,64 @@ impl Journal {
         });
         if has_ml {
             out["ml"] = json!({
+                "camera": CALIBRATION_STREAM,
                 "accelerator": "neon",
-                "fps": 51.0,
+                "fps": 104.0,
                 "width": width,
                 "height": height,
-                "timing_us": { "prep": 420, "h2d": 180, "infer": 11200, "d2h": 110, "post": 260 },
+                "timing_us": { "prep": 92, "h2d": 70, "infer": 9090, "d2h": 1, "post": 6 },
                 "classes": [
                     { "class_id": 0, "label": "coral", "confidence": 0.91 },
                     { "class_id": 1, "label": "algae", "confidence": 0.07 }
                 ]
+            });
+        }
+        let has_depth = self.active_runs.iter().any(|run| {
+            let g = run.graph.to_ascii_lowercase();
+            g.contains("depth") || g.contains("mapping")
+        });
+        if has_depth {
+            // Simple 16x12 deterministic inverse-depth gradient (byte 0 on edges = transparent invalid pixels)
+            let (gw, gh) = (16usize, 12usize);
+            let mut grid = vec![0u8; gw * gh];
+            for y in 1..gh - 1 {
+                for x in 1..gw - 1 {
+                    let dx = (x as f32 - gw as f32 * 0.5) / (gw as f32 * 0.5);
+                    let dy = (y as f32 - gh as f32 * 0.5) / (gh as f32 * 0.5);
+                    let r = (dx * dx + dy * dy).sqrt().min(1.0);
+                    grid[y * gw + x] = (230.0 - r * 170.0) as u8;
+                }
+            }
+            // Minimal base64 encoder (avoids adding a crate dependency to sim-node)
+            const B64: &[u8; 64] =
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut b64 = String::with_capacity(grid.len().div_ceil(3) * 4);
+            for chunk in grid.chunks(3) {
+                let b0 = chunk[0];
+                let b1 = chunk.get(1).copied().unwrap_or(0);
+                let b2 = chunk.get(2).copied().unwrap_or(0);
+                let n = (u32::from(b0) << 16) | (u32::from(b1) << 8) | u32::from(b2);
+                b64.push(B64[((n >> 18) & 63) as usize] as char);
+                b64.push(B64[((n >> 12) & 63) as usize] as char);
+                b64.push(if chunk.len() > 1 {
+                    B64[((n >> 6) & 63) as usize] as char
+                } else {
+                    '='
+                });
+                b64.push(if chunk.len() > 2 {
+                    B64[(n & 63) as usize] as char
+                } else {
+                    '='
+                });
+            }
+            out["depth"] = json!({
+                "camera": CALIBRATION_STREAM,
+                "min_m": 0.3,
+                "max_m": 4.5,
+                "grid_w": gw,
+                "grid_h": gh,
+                "grid_b64": b64,
+                "points": [[0.0, 0.0, 1.4], [-0.3, 0.1, 1.8], [0.35, -0.1, 2.2]],
             });
         }
         out
@@ -759,7 +835,7 @@ impl Journal {
             })),
             "board.pipeline.catalog" => Ok(self.catalog_page(&args)),
             "board.pipeline.activate" => self.activate(&args),
-            "board.pipeline.heatmap" => Ok(self.heatmap()),
+            "board.pipeline.heatmap" => Ok(self.heatmap(&args)),
             "board.pipeline.detections" => Ok(self.detections()),
             "board.pipeline.stop" => {
                 let target_name = args

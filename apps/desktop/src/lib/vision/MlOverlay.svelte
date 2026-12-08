@@ -28,6 +28,7 @@
   };
 
   export type MlPayload = {
+    camera?: string;
     accelerator?: string;
     fps?: number;
     width?: number;
@@ -53,15 +54,19 @@
   //   accelerator badge (`CORAL TPU` / `NEON` / `CPU`), and ML Stage Instrumentation strip
   //   (`Prep / H2D / Infer / D2H / Post` ms) when `timing_us` is present.
   import { followBoardTopic } from "../api/live";
+  import type { BoardCamera } from "../board/types";
+  import { cameraMatchesTarget, camerasMatch } from "./cameraStream";
 
   let {
     boardId = "",
     ml = undefined,
+    camera = null,
     enabled = true,
     compact = false,
   }: {
     boardId?: string;
     ml?: MlPayload | null;
+    camera?: BoardCamera | string | null;
     enabled?: boolean;
     compact?: boolean;
   } = $props();
@@ -130,6 +135,16 @@
         lastAt = 0;
         return;
       }
+      // Preserve explicit `ml.camera`, or fall back to matching ML run's camera if present on topic
+      let mlCam = typeof raw.camera === "string" && raw.camera.trim() ? raw.camera.trim() : undefined;
+      if (!mlCam && Array.isArray(s.runs)) {
+        const mlRun = (s.runs as Record<string, unknown>[]).find(
+          (r) => typeof r?.graph === "string" && /(?:ml|yolo|classify|tflite)/i.test(r.graph),
+        );
+        if (mlRun && typeof mlRun.camera === "string" && mlRun.camera.trim()) {
+          mlCam = mlRun.camera.trim();
+        }
+      }
       const now = performance.now();
       lastAt = now;
       stamps.push(now);
@@ -138,7 +153,7 @@
         const dt = (stamps[stamps.length - 1]! - stamps[0]!) / 1000;
         if (dt > 0.05) liveFps = Math.round(((stamps.length - 1) / dt) * 10) / 10;
       }
-      liveMl = raw;
+      liveMl = mlCam && raw.camera !== mlCam ? { ...raw, camera: mlCam } : raw;
     });
     const staleTimer = setInterval(() => {
       if (lastAt > 0 && performance.now() - lastAt > 2000) {
@@ -156,7 +171,17 @@
   const activeMl = $derived.by((): MlPayload | null => {
     if (!enabled) return null;
     const candidate = ml !== undefined ? ml : liveMl;
-    return hasLiveMlContent(candidate) ? candidate : null;
+    if (!hasLiveMlContent(candidate)) return null;
+    // Strict per-camera binding: if ML payload stamps a camera and this viewport knows its camera,
+    // NEVER render ML results onto a different camera!
+    if (candidate.camera && camera) {
+      const ok =
+        typeof camera === "string"
+          ? camerasMatch(camera, candidate.camera)
+          : cameraMatchesTarget(camera, candidate.camera);
+      if (!ok) return null;
+    }
+    return candidate;
   });
 
   const frameW = $derived(activeMl?.width && activeMl.width > 0 ? activeMl.width : 1280);

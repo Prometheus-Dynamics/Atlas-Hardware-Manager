@@ -18,6 +18,7 @@
   import type { BoardAction, BoardCamera } from "../board/types";
   import {
     directMjpegUrl,
+    filterRealCameras,
     openPopoutStream,
     styxListEntries,
     startCameraStream,
@@ -324,12 +325,15 @@
   let recording = $state(false);
   let note = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
 
+  // Defense-in-depth: exclude non-camera topics (e.g. `lemnos.lights.values`) from camera selectors & streams.
+  const realCameras = $derived(filterRealCameras(cameras));
+
   // The page opens on the first real camera: Styx's first (the list puts them first), else a PhotonVision stream,
   // else whatever frames the board publishes.
   const activeCamera = $derived(
-    cameras.find((c) => c.id === selectedCamId) ??
-      cameras.find((c) => (c.kind === "topic" && c.styx) || c.kind === "http") ??
-      cameras[0] ??
+    realCameras.find((c) => c.id === selectedCamId) ??
+      realCameras.find((c) => (c.kind === "topic" && c.styx) || c.kind === "http") ??
+      realCameras[0] ??
       null,
   );
   // The Styx camera is the one Styx's listing names for this preview (`styx.cameras`), never a guess from a name.
@@ -1562,7 +1566,7 @@
     <div class="cam-ph">
       <!-- Group 1: Scalable Camera Dropdown + Status Dot -->
       <div class="cam-ph-group cam-ph-left">
-        {#if cameras.length > 0}
+        {#if realCameras.length > 0}
           <span
             class="dot {paused ? 'warn' : camStatus === 'live' ? 'ok pulse' : camStatus === 'error' ? 'err' : 'off'}"
             title={paused ? "Stream paused" : camStatus === "live" ? "Live stream" : camStatus}
@@ -1574,7 +1578,7 @@
             value={activeCamera?.id ?? ""}
             onchange={(e) => selectCamera((e.currentTarget as HTMLSelectElement).value)}
           >
-            {#each cameras as cam (cam.id)}
+            {#each realCameras as cam (cam.id)}
               <option value={cam.id}>
                 {cam.name}{activeCamera?.id === cam.id && naturalRes ? ` · ${naturalRes}` : ""}
               </option>
@@ -1588,7 +1592,7 @@
       </div>
 
       <!-- Group 2: live state and latency. The size is in the picker's label and the rates in the foot line: once each. -->
-      {#if cameras.length > 0}
+      {#if realCameras.length > 0}
         <div class="cam-ph-group cam-ph-telemetry" data-stream-telemetry>
           <span
             class="chip {paused ? 'warn' : camStatus === 'live' || effectiveFps > 0 ? 'ok' : camStatus === 'error' ? 'err' : 'neu'} mono"
@@ -1659,7 +1663,7 @@
     <ActivePipelinesBar {boardId} currentTab="cameras" {onNavigate} />
 
     <div class="cam-stage">
-      {#if cameras.length === 0}
+      {#if realCameras.length === 0}
         <div class="empty-box" data-no-cameras>
           <Icon name="camera" sm={false} />
           <div style="font-weight:600;color:var(--fg)">No cameras detected</div>
@@ -1687,7 +1691,7 @@
             }
           }}
         />
-        <MlOverlay {boardId} />
+        <MlOverlay {boardId} camera={activeCamera} />
       {:else if paused}
         <div class="empty-box" data-stream-paused-box>
           <Icon name="pause" sm={false} />
@@ -2043,6 +2047,7 @@
     max-width: 155px;
   }
   .cam-stage {
+    position: relative;
     flex: 1;
     min-height: 150px;
     background: var(--bg);

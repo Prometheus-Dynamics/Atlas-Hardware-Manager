@@ -36,7 +36,7 @@
   } from "../stores/rig.svelte";
   import { makeTag36h11Canvas } from "./tag36h11";
   import { mountTransform, transformMount, type Transform } from "./calibrationMath";
-  import { directMjpegUrl, startCameraStream } from "./cameraStream";
+  import { directMjpegUrl, filterRealCameras, startCameraStream } from "./cameraStream";
   import { detectPayloadFrame, verticalFovDegFromIntrinsics } from "./depthMath";
   import ActivePipelinesBar, { type ResultTab } from "./ActivePipelinesBar.svelte";
   import {
@@ -411,11 +411,14 @@
     }
   }
 
+  // Defense-in-depth: exclude non-camera topics (e.g. `lemnos.lights.values`)
+  const realCameras = $derived(filterRealCameras(cameras));
+
   // Real board cameras + any linked fleet cameras (Raze, PhotonVision, ESP32) on the shared robot frame.
   const rigCams = $derived.by((): RigCam[] => {
     const out: RigCam[] = [];
     const seen = new Set<string>();
-    cameras.forEach((cam, idx) => {
+    realCameras.forEach((cam, idx) => {
       const col = CAM_COLORS[idx % CAM_COLORS.length]!;
       const sid = styxIdOf(cam);
       const baseSid = sid.replace(/\.(isp\d+|preview|main|sub)$/i, "");
@@ -461,7 +464,7 @@
     // Append linked cameras from other fleet boards (e.g. PhotonVision, second Raze, ESP32) on the shared robot.
     for (const entry of fleetRig.entries) {
       if (!entry.linked || seen.has(entry.key)) continue;
-      if (entry.boardId === boardId && cameras.some((c) => c.id === entry.cameraId || styxIdOf(c) === entry.cameraId)) {
+      if (entry.boardId === boardId && realCameras.some((c) => c.id === entry.cameraId || styxIdOf(c) === entry.cameraId)) {
         continue;
       }
       const tr = mountTransform({
@@ -1343,16 +1346,16 @@
   });
 
   const activePovBoardCam = $derived.by(() => {
-    if (cameras.length === 0) return null;
+    if (realCameras.length === 0) return null;
     const pov = activePovCam;
-    if (!pov) return cameras[0]!;
+    if (!pov) return realCameras[0]!;
     return (
-      cameras.find(
+      realCameras.find(
         (c) =>
           c.id === pov.id ||
           styxIdOf(c) === pov.id ||
           (c.name && c.name === pov.label),
-      ) ?? cameras[0]!
+      ) ?? realCameras[0]!
     );
   });
 
@@ -1370,7 +1373,7 @@
   // Load real vertical FOV from saved camera calibration (`2 * atan(h / (2 * fy))`).
   $effect(() => {
     const bid = boardId;
-    const list = cameras;
+    const list = realCameras;
     if (!bid || list.length === 0) return;
     let alive = true;
     void (async () => {

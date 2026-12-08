@@ -180,6 +180,16 @@ export function styxEntryFor(entries: StyxEntry[], camera: string): StyxEntry | 
   return entries.find((entry) => entry.id === camera) ?? null;
 }
 
+export {
+  cameraIdentifiers,
+  cameraMatchesTarget,
+  camerasMatch,
+  filterRealCameras,
+  findMatchingCamera,
+  isRealCamera,
+  isStereoCameraCandidate,
+} from "./cameraMatch";
+
 export async function openPopoutStream(boardId: string, camId: string, title?: string) {
   const hash = `#/stream/${encodeURIComponent(boardId)}/${encodeURIComponent(camId)}`;
   if (IS_WEB_MODE) {

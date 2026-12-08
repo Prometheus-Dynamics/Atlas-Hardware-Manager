@@ -20,7 +20,14 @@
   import Notice from "../ui/Notice.svelte";
   import PrefsControls from "../ui/PrefsControls.svelte";
   import ActivePipelinesBar, { type ResultTab } from "./ActivePipelinesBar.svelte";
-  import { directMjpegUrl, startCameraStream } from "./cameraStream";
+  import {
+    cameraMatchesTarget,
+    directMjpegUrl,
+    filterRealCameras,
+    findMatchingCamera,
+    isStereoCameraCandidate,
+    startCameraStream,
+  } from "./cameraStream";
   import { extractQuat, extractVec3 } from "./localizationMath";
   import {
     buildColormapLut,
@@ -79,6 +86,8 @@
   let activePreset = $state<string | null>(null);
   let presetBusy = $state<string | null>(null);
   let selectedCamId = $state<string>("");
+  let userPickedCam = $state(false);
+  let depthSourceCamera = $state<string | null>(null);
   let historyFrames = $state<1 | 10 | 25 | 60>(10);
   let pointSizePx = $state(2.0);
   let nearClipM = $state(0.2);
@@ -170,15 +179,54 @@
     }, 4000);
   }
 
-  // Keep selected camera synced with reported board cameras
-  const activeCamera = $derived.by(() => {
-    if (cameras.length === 0) return null;
-    return cameras.find((c) => c.id === selectedCamId) ?? cameras[0]!;
+  // Defense-in-depth: exclude non-camera topics (e.g. `lemnos.lights.values`)
+  const realCameras = $derived(filterRealCameras(cameras));
+
+  // Matched depth source camera (by `depth.camera`, depth run's `camera`, or USB/stereo fallback)
+  const depthCameraTarget = $derived.by((): BoardCamera | null => {
+    if (realCameras.length === 0) return null;
+    if (depthSourceCamera) {
+      const m = findMatchingCamera(realCameras, depthSourceCamera);
+      if (m) return m;
+    }
+    if (activePreset && /stereo/i.test(activePreset)) {
+      const s = realCameras.find(isStereoCameraCandidate);
+      if (s) return s;
+    }
+    return null;
   });
 
+  // Keep selected camera synced with reported real board cameras (preferring depth camera automatically)
+  const activeCamera = $derived.by(() => {
+    if (realCameras.length === 0) return null;
+    const picked = realCameras.find((c) => c.id === selectedCamId);
+    if (picked) return picked;
+    return depthCameraTarget ?? realCameras[0]!;
+  });
+
+  // Strict per-camera depth binding: NEVER overlay depth heatmap onto a non-matching camera!
+  const depthCameraMatches = $derived.by(() => {
+    if (!depthSourceCamera || !activeCamera) return true;
+    return cameraMatchesTarget(activeCamera, depthSourceCamera);
+  });
+
+  function switchToDepthCamera() {
+    userPickedCam = false;
+    const target = depthCameraTarget;
+    if (target) {
+      selectedCamId = target.id;
+    }
+  }
+
   $effect(() => {
-    if (cameras.length > 0 && !cameras.some((c) => c.id === selectedCamId)) {
-      selectedCamId = cameras[0]!.id;
+    if (realCameras.length === 0) return;
+    const target = depthCameraTarget;
+    if (!userPickedCam && target && selectedCamId !== target.id) {
+      selectedCamId = target.id;
+      return;
+    }
+    if (!realCameras.some((c) => c.id === selectedCamId)) {
+      selectedCamId = (target ?? realCameras[0]!).id;
     }
   });
 
@@ -243,7 +291,10 @@
       ctx.drawImage(img!, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, cw, ch);
     }
 
-    // 2. Composite the smooth bilinearly-upsampled colorized depth heatmap onto the exact same pixel grid
+    // 2. Strict per-camera guard: NEVER overlay depth on a camera that does not match `depth.camera`!
+    if (!depthCameraMatches) return;
+
+    // 3. Composite the smooth bilinearly-upsampled colorized depth heatmap onto the exact same pixel grid
     if (!latestGrid || latestGrid.w <= 0 || latestGrid.h <= 0) return;
 
     const { bytes, w, h, minM, maxM } = latestGrid;
@@ -316,7 +367,7 @@
     const u = Math.max(0, Math.min(1, (ev.clientX - stageRect.left - offX) / Math.max(1, drawW)));
     const v = Math.max(0, Math.min(1, (ev.clientY - stageRect.top - offY) / Math.max(1, drawH)));
     let distM: number | null = null;
-    if (latestGrid && latestGrid.w > 0 && latestGrid.h > 0) {
+    if (depthCameraMatches && latestGrid && latestGrid.w > 0 && latestGrid.h > 0) {
       const gx = Math.min(latestGrid.w - 1, Math.floor(u * latestGrid.w));
       const gy = Math.min(latestGrid.h - 1, Math.floor(v * latestGrid.h));
       const byte = latestGrid.bytes[gy * latestGrid.w + gx] ?? 0;
@@ -528,6 +579,9 @@
     if (paused || !raw || typeof raw !== "object") return;
     const d = raw as Record<string, unknown>;
     hasDepthStream = true;
+    if (typeof d.camera === "string" && d.camera.trim()) {
+      depthSourceCamera = d.camera.trim();
+    }
 
     const now = performance.now();
     rxTimestamps.push(now);
@@ -800,7 +854,7 @@
     });
   });
 
-  // Redraw 2D overlay canvas whenever colormap, blend, clip range, or stereo eye crop changes
+  // Redraw 2D overlay canvas whenever colormap, blend, clip range, stereo eye crop, or camera match changes
   $effect(() => {
     void overlayColormap;
     void overlayOpacityPct;
@@ -809,6 +863,8 @@
     void stereoEyeMode;
     void viewMode;
     void overlayCanvasEl;
+    void depthCameraMatches;
+    void activeCamera;
     renderDepthOverlayCanvas();
   });
 
@@ -819,13 +875,43 @@
     hasDepthStream = false;
     hasMapStream = false;
     slamState = null;
+    depthSourceCamera = null;
+    userPickedCam = false;
     if (!bid) return;
 
-    void call<{ active?: string | null }>("board.pipeline.list", { id: bid })
-      .then((res) => {
-        if (res && typeof res.active === "string") activePreset = res.active;
-      })
-      .catch(() => {});
+    const extractDepthRunFromList = (res: unknown) => {
+      if (!res || typeof res !== "object") return;
+      const obj = res as Record<string, unknown>;
+      const runsList = Array.isArray(obj.active_runs)
+        ? obj.active_runs
+        : Array.isArray(obj.runs)
+          ? obj.runs
+          : obj.active && typeof obj.active === "object"
+            ? [obj.active]
+            : [];
+      for (const item of runsList) {
+        if (!item || typeof item !== "object") continue;
+        const r = item as Record<string, unknown>;
+        const g = typeof r.graph === "string" ? r.graph : typeof r.name === "string" ? r.name : "";
+        if (/(?:depth|stereo|mapping|slam)/i.test(g)) {
+          activePreset = g;
+          if (typeof r.camera === "string" && r.camera.trim() && !depthSourceCamera) {
+            depthSourceCamera = r.camera.trim();
+          }
+          break;
+        }
+      }
+      if (typeof obj.active === "string") activePreset = obj.active;
+    };
+
+    const syncList = () => {
+      void call<unknown>("board.pipeline.list", { id: bid })
+        .then(extractDepthRunFromList)
+        .catch(() => {});
+    };
+    syncList();
+    const onChanged = () => syncList();
+    window.addEventListener("atlas:pipelines-changed", onChanged);
 
     const offDepth = followBoardTopic<unknown>(bid, "depth", (sample) => {
       ingestDepthSample(sample);
@@ -836,12 +922,24 @@
     const offDet = followBoardTopic<unknown>(bid, "detections", (sample) => {
       if (sample && typeof sample === "object") {
         const s = sample as Record<string, unknown>;
+        if (Array.isArray(s.runs)) {
+          const dr = (s.runs as Record<string, unknown>[]).find(
+            (r) => typeof r?.graph === "string" && /(?:depth|stereo|mapping|slam)/i.test(r.graph),
+          );
+          if (dr) {
+            if (typeof dr.graph === "string") activePreset = dr.graph;
+            if (typeof dr.camera === "string" && dr.camera.trim()) {
+              depthSourceCamera = dr.camera.trim();
+            }
+          }
+        }
         if (s.depth && typeof s.depth === "object") ingestDepthSample(s.depth);
         if (s.map && typeof s.map === "object") ingestMapSample(s.map);
       }
     });
 
     return () => {
+      window.removeEventListener("atlas:pipelines-changed", onChanged);
       offDet();
       offMap();
       offDepth();
@@ -1314,6 +1412,25 @@
             </div>
           </div>
 
+          {#if !depthCameraMatches && depthSourceCamera && (hasDepthStream || hasGridStream)}
+            <div class="depth-mismatch-banner mono" data-depth-cam-mismatch>
+              <span class="dot warn"></span>
+              <span>
+                Stereo Depth is running on <b>{depthCameraTarget?.name ?? depthSourceCamera}</b>
+              </span>
+              {#if depthCameraTarget}
+                <button
+                  type="button"
+                  class="btn sm pri"
+                  data-depth-switch-cam
+                  onclick={switchToDepthCamera}
+                >
+                  Switch to Depth Camera
+                </button>
+              {/if}
+            </div>
+          {/if}
+
           <!-- Min / Max Depth Color Legend Bar -->
           <div class="depth-legend mono" data-depth-legend>
             <span>{nearClipM.toFixed(2)} m</span>
@@ -1378,11 +1495,19 @@
           <span class="chip neu mono">{prefs.quality3d}</span>
         </div>
 
-        {#if cameras.length > 0}
+        {#if realCameras.length > 0}
           <label class="dd-field">
             <span>Camera Stream</span>
-            <select class="sel mono" data-depth-cam bind:value={selectedCamId}>
-              {#each cameras as c (c.id)}
+            <select
+              class="sel mono"
+              data-depth-cam
+              value={activeCamera?.id ?? ""}
+              onchange={(e) => {
+                selectedCamId = (e.currentTarget as HTMLSelectElement).value;
+                userPickedCam = true;
+              }}
+            >
+              {#each realCameras as c (c.id)}
                 <option value={c.id}>{c.name || c.id}</option>
               {/each}
             </select>
@@ -1567,12 +1692,32 @@
     flex: 1 1 0;
     min-width: 0;
     min-height: 0;
-    background: var(--inset, var(--bg));
+    background: #0b0e14;
     overflow: hidden;
     display: flex;
     align-items: center;
     justify-content: center;
     cursor: crosshair;
+  }
+  .depth-mismatch-banner {
+    position: absolute;
+    left: 50%;
+    bottom: 44px;
+    transform: translateX(-50%);
+    z-index: 6;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 12px;
+    border-radius: var(--r);
+    background: rgba(11, 14, 20, 0.92);
+    border: 1px solid rgba(245, 158, 11, 0.55);
+    color: #f8fafc;
+    font-size: 11px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    max-width: calc(100% - 24px);
+    flex-wrap: wrap;
+    justify-content: center;
   }
   .overlay-src-hidden {
     position: absolute;
@@ -1669,12 +1814,24 @@
     gap: 8px;
     padding: 5px 9px;
     border-radius: var(--r-sm);
-    background: color-mix(in srgb, var(--bg-elev) 88%, transparent);
-    border: 1px solid var(--border);
+    background: rgba(11, 14, 20, 0.84);
+    color: #f1f5f9;
+    border: 1px solid rgba(255, 255, 255, 0.16);
     backdrop-filter: blur(8px);
     font-size: 10.5px;
     z-index: 4;
     pointer-events: none;
+  }
+  .overlay-pane .depth-hud {
+    background: rgba(11, 14, 20, 0.84);
+    color: #f1f5f9;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    padding: 5px 9px;
+    border-radius: var(--r-sm);
+    backdrop-filter: blur(8px);
+  }
+  .overlay-pane .depth-hud .faint {
+    color: #cbd5e1;
   }
   .legend-grad {
     width: 112px;

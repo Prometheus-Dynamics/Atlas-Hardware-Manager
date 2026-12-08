@@ -6,13 +6,27 @@ export const START_PAGES: DocPage[] = [
     section: "start",
     title: "Welcome & Ecosystem Overview",
     lead: "Complete engineering documentation for Prometheus Dynamics hardware (Raze), Atlas, HeliOS, the Eidos vision node library, PDLib SDK, and first-class support for WPILib SystemCore, roboRIO, Prometheus PhotonVision, and Limelight.",
-    keywords: ["welcome", "ecosystem", "raze", "atlas", "helios", "pdlib", "systemcore", "roborio", "photonvision", "limelight"],
+    keywords: [
+      "welcome",
+      "ecosystem",
+      "raze",
+      "atlas",
+      "helios",
+      "pdlib",
+      "systemcore",
+      "roborio",
+      "photonvision",
+      "limelight",
+      "frc",
+      "swerve",
+      "offline",
+    ],
     sections: [
       {
         id: "ecosystem-showcase",
         heading: "Prometheus Platform & Supported FRC Ecosystem",
         html: `
-<p>Prometheus Dynamics builds <strong>Raze</strong>, <strong>HeliOS</strong>, <strong>Atlas</strong>, <strong>Eidos / Daedalus</strong>, and <strong>PDLib</strong> — engineered to integrate cleanly with FIRST's <strong>WPILib SystemCore</strong> (2027), <strong>roboRIO</strong> (2026), USB stereo/UVC cameras, our <strong>Prometheus PhotonVision</strong> fork, and existing <strong>Limelight</strong> units:</p>
+<p>Prometheus Dynamics builds <strong>Raze</strong>, <strong>HeliOS</strong>, <strong>Atlas</strong>, <strong>Eidos / Daedalus</strong>, and <strong>PDLib</strong> — engineered as one cohesive competition vision and localization stack that integrates cleanly with FIRST's <strong>WPILib SystemCore</strong> (2027), <strong>roboRIO</strong> (2026), USB stereo/UVC cameras, our <strong>Prometheus PhotonVision</strong> fork, and existing <strong>Limelight</strong> units:</p>
 <div class="pd-showcase-grid">
   <a class="pd-showcase-card" href="#raze-overview" data-nav-page="raze-overview">
     <img data-media="raze-hero.webp" alt="Prometheus Raze vision camera 3D studio render" />
@@ -35,16 +49,81 @@ export const START_PAGES: DocPage[] = [
       <div class="pd-showcase-sub">FIRST / WPILib's 2027 controller — first-class Atlas management, local Orion SHM zero-copy transport, and PDLib.</div>
     </div>
   </a>
+</div>
+<div class="pd-callout info">
+  <div class="pd-callout-title">Built for Zero-Internet Competition Pits</div>
+  Every Prometheus board ships with a single verified OS image (HeliOS) that bundles the on-board Atlas Web UI (<code>:5800</code>) and this entire engineering manual locally. No internet access, no proprietary Windows driver installers, and no SSH configuration are required to discover, flash, calibrate, tune, or recover a camera at an FRC regional or Championship event.
 </div>`,
       },
       {
         id: "ecosystem-topology",
         heading: "How Everything Connects on an FRC Robot",
-        html: `<p>All Prometheus boards and services communicate over <strong>Orion</strong> (<code>:9200</code> over Ethernet/USB or local zero-copy shared memory on SystemCore) while bridging automatically to <strong>WPILib NetworkTables 4 (:5810)</strong> and <strong>Elastic / Glass</strong>:</p>`,
+        html: `<p>All Prometheus boards and services communicate over <strong>Orion</strong> (<code>:9200</code> over Ethernet/USB or local zero-copy shared memory on SystemCore) while bridging automatically to <strong>WPILib NetworkTables 4 (:5810)</strong> and <strong>Elastic / Glass</strong>. Robot code reads fused 6-DOF field poses and game-piece detections asynchronously with zero blocking on network sockets:</p>`,
         visual: {
           id: "architecture",
           caption: "Figure 1 — Robot network topology connecting WPILib SystemCore, Raze (HeliOS), Orion/NT4, Atlas, and Elastic.",
         },
+      },
+      {
+        id: "competition-topologies",
+        heading: "Standard FRC Competition Topologies",
+        html: `
+<p>Prometheus scales from a single front-mounted localization camera to a 4-camera 360° multi-pose swerve rig without rewriting robot code or changing your network layout:</p>
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Robot Architecture</th><th>Hardware Layout</th><th>Power &amp; Network Path</th><th>Recommended Pipeline &amp; Fusion</th></tr></thead>
+    <tbody>
+      <tr>
+        <td><strong>Single-Camera Swerve</strong></td>
+        <td>1× Raze mounted forward (<code>-15°</code> pitch) + roboRIO or SystemCore</td>
+        <td>Direct 12 V DC from dedicated 5 A PDH channel + Cat6 Ethernet to robot radio/switch</td>
+        <td><code>apriltag-live</code> @ 100 FPS → PDLib <code>Pose3d</code> into WPILib <code>SwerveDrivePoseEstimator</code></td>
+      </tr>
+      <tr>
+        <td><strong>Dual-Camera 360° Localization</strong></td>
+        <td>2× Raze (<code>raze-front</code> + <code>raze-rear</code>) on rigid aluminum gussets</td>
+        <td>IEEE 802.3af/at PoE switch (single Cat6 cable per camera for power + 1 Gbps link)</td>
+        <td>Dual <code>apriltag-live</code> instances publishing independent standard deviations fused by timestamp in PDLib / Daedalus</td>
+      </tr>
+      <tr>
+        <td><strong>Localization + Floor Intake</strong></td>
+        <td>2× Raze for AprilTags + 1× USB-A UVC or stereo camera plugged into Raze's left USB-A host port</td>
+        <td>PoE or 10 A PDH branch to Raze; USB-A host drives secondary low-mount intake sensor</td>
+        <td>On-board global shutter runs <code>apriltag-live</code> while secondary Styx stream runs HSV/morphology or <code>ml-detect-live</code></td>
+      </tr>
+      <tr>
+        <td><strong>Mixed Legacy + Prometheus Fleet</strong></td>
+        <td>Raze + existing Limelight or Prometheus PhotonVision coprocessor on SystemCore / roboRIO</td>
+        <td>All units on robot static subnet <code>10.TE.AM.x / 255.255.255.0</code></td>
+        <td>Ingest external NT4 sources in Daedalus multi-pose fusion or combine directly in WPILib pose estimator</td>
+      </tr>
+    </tbody>
+  </table>
+</div>`,
+      },
+      {
+        id: "role-navigation",
+        heading: "Start by Sub-Team Role",
+        html: `
+<p>Jump straight to the engineering procedures owned by your FRC sub-team:</p>
+<div class="pd-grid">
+  <div class="pd-card">
+    <h4>Mechanical &amp; CAD Lead <span class="pd-tag">Hardware</span></h4>
+    <p>Verify the 4 inner M3 blind mounting holes vs. outer case screws, thread depth limits (≤ 5 mm), bracket stiffness math, and 10 mm louver clearance in <a href="#raze-mounting" data-nav-page="raze-mounting">Mechanical Mounting &amp; FOV</a>.</p>
+  </div>
+  <div class="pd-card">
+    <h4>Electrical &amp; Wiring Lead <span class="pd-tag">Power &amp; Net</span></h4>
+    <p>Review 16–18 AWG ferrule crimping, 5 A–10 A PDH breaker selection, 802.3af/at PoE budgets, and static team IPs in <a href="#raze-ports-wiring" data-nav-page="raze-ports-wiring">Ports, Power &amp; Wiring</a> and <a href="#raze-networking" data-nav-page="raze-networking">Networking &amp; Firewall Ports</a>.</p>
+  </div>
+  <div class="pd-card">
+    <h4>Vision &amp; Calibration Lead <span class="pd-tag">Pipelines</span></h4>
+    <p>Follow the <a href="#quickstart" data-nav-page="quickstart">10-Minute FRC Quickstart</a>, lock global-shutter exposure, hit sub-0.35 px ChArUco RMS, and verify WPILib <a href="#coordinates-flu" data-nav-page="coordinates-flu">FLU Coordinate Signs</a>.</p>
+  </div>
+  <div class="pd-card">
+    <h4>Pit Crew &amp; Recovery Lead <span class="pd-tag">Field Support</span></h4>
+    <p>Master the 15 <a href="#raze-leds" data-nav-page="raze-leds">LED Ring Status Codes</a>, <a href="#raze-bootloader" data-nav-page="raze-bootloader">USB Boot Recovery</a>, <a href="#raze-flashing" data-nav-page="raze-flashing">Signed Flashing</a>, and <a href="#raze-ota-slots" data-nav-page="raze-ota-slots">A/B Watchdog Rollback</a>.</p>
+  </div>
+</div>`,
       },
     ],
   } as DocPage,
@@ -53,21 +132,46 @@ export const START_PAGES: DocPage[] = [
     section: "start",
     title: "10-Minute FRC Quickstart",
     lead: "Complete end-to-end Hardware + Software workflow — from unboxing Raze, inner mounting holes, power & flashing, through shutter lock, ChArUco calibration, Pipelines, Camera POV, Depth Overlay, and live PDLib swerve fusion.",
-    keywords: ["quickstart", "setup", "bringup", "first time", "apriltag", "swerve", "checklist", "end to end", "troubleshooting"],
+    keywords: [
+      "quickstart",
+      "setup",
+      "bringup",
+      "first time",
+      "apriltag",
+      "swerve",
+      "checklist",
+      "end to end",
+      "troubleshooting",
+      "unboxing",
+      "pit checklist",
+    ],
     sections: [
+      {
+        id: "pre-flight-bench-kit",
+        heading: "Before You Power On: Pit Bench Kit",
+        html: `
+<p>Gather these standard FRC pit tools before unboxing Raze so bring-up takes under 10 minutes with zero rework:</p>
+<ul>
+  <li><strong>Mounting Fasteners:</strong> 4× <strong>M3 socket-head screws</strong> sized to <code>bracket_thickness + washer + 3.5 to 4.5 mm</code> (never exceed 5.0 mm thread depth into the rear shell) + blue threadlocker (Loctite 243).</li>
+  <li><strong>Power Wiring (Robot):</strong> 16–18 AWG stranded copper wire with crimped insulated bootlace ferrules into a dedicated <strong>5 A or 10 A</strong> PDH/PDP breaker — OR a single shielded Cat5e/Cat6 patch cable from an IEEE 802.3af/at PoE switch/injector.</li>
+  <li><strong>Pit Tether &amp; Recovery:</strong> One verified <strong>data-rated USB-C cable</strong> (capable of carrying 5 V / 3 A without sagging below 5.0 V) and a <strong>1.5 mm hex key</strong> (or SIM ejector pin) to reach the recessed left-side BOOT button if recovery flashing is ever needed.</li>
+  <li><strong>Calibration Target:</strong> Laser-printed ChArUco target glued flat to rigid aluminum, acrylic, or 5 mm foamcore + digital calipers to measure printed square width to <code>0.1 mm</code>.</li>
+</ul>`,
+      },
       {
         id: "bringup-checklist",
         heading: "End-to-End Hardware → Software Bring-Up Workflow",
         html: `
 <ol class="pd-steps">
-  <li><strong>Mount Using ONLY the 4 Innermost Holes:</strong> Bolt Raze to rigid aluminum structure using exclusively the <strong>4 innermost rear threaded holes</strong> (never touch the 4 outermost case assembly screws — see <a href="#raze-mounting" data-nav-page="raze-mounting">Mechanical Mounting</a>). Keep 10 mm clear around the left, right, and bottom louvers.</li>
-  <li><strong>Power &amp; Connect:</strong> Wire <strong>5–24 V DC</strong> into the bottom terminal block (or single-cable IEEE PoE into the right-side RJ45 jack) — or plug a data USB-C cable into the top USB-C port for pit bench bring-up. Check the 16-LED ring: steady warm-white breath or green means ready; see <a href="#raze-leds" data-nav-page="raze-leds">LED Ring Status Codes</a>.</li>
-  <li><strong>Discover (or Flash if Blank):</strong> Open Atlas Desktop (or browse to <code>http://&lt;hostname&gt;.local:5800</code>). Your Raze appears automatically under <strong>Boards &amp; Sensors</strong>. If it is blank or stuck in Boot ROM, it appears under <strong>Bootloaders</strong> (or hold the <a href="#raze-bootloader" data-nav-page="raze-bootloader">left-side BOOT button</a> for 2 s while plugging USB-C) — click <strong>Flash</strong> and wait for solid green.</li>
-  <li><strong>Name, Team # &amp; Static IP:</strong> Select the board → open <em>Settings / Network</em>, set your FRC team number (e.g. <code>254</code> → NT4 broker <code>10.2.54.2</code>), assign a role hostname like <code>raze-front</code>, and assign a static IP (<code>10.TE.AM.11</code>) so it never waits on DHCP after power cycles.</li>
-  <li><strong>Lock Global-Shutter Exposure:</strong> Open the <strong>Cameras</strong> tab, turn Auto-Exposure <strong>OFF</strong>, and set manual exposure to <code>1200–2000 µs</code> with analog gain <code>3–6 dB</code>. Wave an AprilTag quickly in front of the lens and confirm crisp corners with zero motion smear.</li>
-  <li><strong>Calibrate Intrinsics &amp; Extrinsic Mount:</strong> Open <strong>Calibration</strong>, capture 20–30 ChArUco frames covering all 9 zones + corners, and click <strong>Solve &amp; Push</strong> (target RMS <strong>&lt; 0.35 px</strong>). Then enter your measured FLU offset (<code>tx, ty, tz, roll, pitch, yaw</code> — remember upward tilt is <strong>negative pitch</strong>!) and verify or refine it in <a href="#atlas-mounting-solve" data-nav-page="atlas-mounting-solve">1-Click Mount Solve</a>.</li>
-  <li><strong>Deploy <code>apriltag-live</code> &amp; Inspect Microsecond Heatmap:</strong> Open <strong>Pipelines</strong>, pick the <code>apriltag-live</code> preset, click <strong>Deploy</strong>, and verify total node latency stays under <code>9,500 µs</code> for locked 100 FPS operation. (For stereo cameras, switch to the <strong>Depth &amp; 3D Map</strong> tab to inspect live metric <em>Depth Overlay</em>; for custom AI models, open <strong>Models</strong> and click <strong>Run on Camera</strong>.)</li>
-  <li><strong>Verify 3D Agreement, PDLib &amp; Elastic:</strong> Open <strong>Localization</strong> → switch to <strong>Camera POV</strong> with <strong>3D Overlay</strong> to confirm rendered tags line up dead-on with the live video, drop <a href="#pdlib-install" data-nav-page="pdlib-install">PDLib</a> into your robot code, and drag <code>/CameraPublisher/raze-front</code> straight into Elastic.</li>
+  <li><strong>Mount Using ONLY the 4 Innermost Holes:</strong> Bolt Raze to rigid 1/8&quot; 6061-T6 aluminum plate or box tubing using exclusively the <strong>4 innermost rear M3 blind threaded holes</strong> (never touch the 4 outermost countersunk case assembly screws — see <a href="#raze-mounting" data-nav-page="raze-mounting">Mechanical Mounting</a>). Keep ≥ 10 mm clear around the left, right, and bottom thermal louvers.</li>
+  <li><strong>Power, Polarity Check &amp; Connect:</strong> Verify polarity with a multimeter, then wire <strong>5–24 V DC</strong> (12 V nominal FRC battery, 16–18 AWG ferruled leads on a 5 A–10 A breaker) into the bottom terminal block — OR run single-cable IEEE 802.3af/at PoE into the right-side RJ45 jack. For desk bring-up, plug a data USB-C cable into the top USB-C port. Watch the 16-LED ring: steady warm-white breath or solid ready indication confirms HeliOS booted cleanly; see <a href="#raze-leds" data-nav-page="raze-leds">LED Ring Status Codes</a>.</li>
+  <li><strong>Discover (or Flash if Blank):</strong> Open Atlas Desktop (or browse to <code>http://&lt;hostname&gt;.local:5800</code>). Your Raze appears automatically under <strong>Boards &amp; Sensors</strong> via mDNS or USB-NCM. If the eMMC is blank or stuck in Boot ROM, it appears under <strong>Bootloaders</strong> (or hold the <a href="#raze-bootloader" data-nav-page="raze-bootloader">left-side BOOT button</a> for 2 full seconds while plugging USB-C) — click <strong>Flash</strong>, select the signed <code>helios-raze-*.img.xz</code> image, and wait for solid green (<code>done</code>).</li>
+  <li><strong>Verify Rail Voltage Under Load:</strong> Open <em>Board → Overview</em> (or <em>Vitals</em>) in Atlas and confirm bus voltage holds <strong>≥ 11.5 V</strong> on a charged robot battery (or <strong>≥ 5.00 V</strong> on bench USB-C) while the camera is streaming. Fix any brownout or high-resistance crimp before calibrating.</li>
+  <li><strong>Name, Team # &amp; Static IP:</strong> Open <em>Settings / Network</em>, enter your FRC team number (e.g. <code>254</code> → NT4 broker <code>10.2.54.2</code>), assign a role hostname like <code>raze-front</code>, and assign a static IP (<code>10.TE.AM.11</code>, mask <code>255.255.255.0</code>) so the camera never stalls waiting on DHCP during field power-up.</li>
+  <li><strong>Lock Global-Shutter Exposure:</strong> Open the <strong>Cameras</strong> tab, switch Auto-Exposure <strong>OFF</strong>, and lock manual exposure to <code>1200–2000 µs</code> with analog gain <code>3–6 dB</code>. Wave an AprilTag briskly across the frame and confirm razor-sharp corners with zero motion smear.</li>
+  <li><strong>Calibrate Intrinsics &amp; Extrinsic Mount:</strong> Open <strong>Calibration</strong>, capture 25–35 ChArUco frames covering all 9 grid zones + extreme corners across multiple depths and ±30° tilts, and click <strong>Solve &amp; Push</strong> (target RMS <strong>&lt; 0.35 px</strong>). Measure your FLU offset from robot carpet center to lens center (<code>tx, ty, tz, roll, pitch, yaw</code> — remember upward tilt is <strong>negative pitch</strong>!) and verify or refine it in <a href="#atlas-mounting-solve" data-nav-page="atlas-mounting-solve">1-Click Mount Solve</a>.</li>
+  <li><strong>Deploy <code>apriltag-live</code> &amp; Inspect Microsecond Heatmap:</strong> Open <strong>Pipelines</strong>, pick the <code>apriltag-live</code> preset, click <strong>Deploy</strong>, and verify total graph latency stays under <code>9,500 µs</code> for locked 100 FPS operation. (For stereo cameras, switch to the <strong>Depth &amp; 3D Map</strong> tab to inspect live metric <em>Depth Overlay</em>; for custom AI models, open <strong>Models</strong> and click <strong>Run on Camera</strong>.)</li>
+  <li><strong>Verify 3D Agreement, PDLib &amp; Elastic:</strong> Open <strong>Localization</strong> → switch to <strong>Camera POV</strong> with <strong>3D Overlay</strong> to confirm rendered field tags sit dead-on over the live video corners, drop <a href="#pdlib-install" data-nav-page="pdlib-install">PDLib</a> into your robot code, and drag <code>/CameraPublisher/raze-front</code> into Elastic (capped to <code>?fps=15&amp;quality=60</code> for FMS radio compliance).</li>
 </ol>`,
         media: [
           {
@@ -79,6 +183,55 @@ export const START_PAGES: DocPage[] = [
         ],
       },
       {
+        id: "quickstart-cli-verify",
+        heading: "15-Second CLI Bring-Up Verification",
+        html: `<p>After initial power-up, pit engineers can verify slot health, boot history, and Orion connectivity from any terminal using the <code>atlas</code> CLI:</p>`,
+        code: {
+          title: "Verify a newly brought-up Raze from the terminal",
+          tabs: [
+            {
+              lang: "bash",
+              label: "Verify Commands & Verbatim Output",
+              code: `$ atlas slots orion+tcp://raze-front.local:9200 list
+running slot-a, default slot-a, keep 2
+slot-a         running default          helios-raze-2026.2.0
+slot-b                                  helios-raze-2026.1.0
+
+$ atlas last-boot orion+tcp://raze-front.local:9200
+last boot: boot 14 ran slot-a (recorded 2026-03-14T15:42:08Z); outcome: ok; reset: power-on`,
+            },
+            {
+              lang: "bash",
+              label: "Check USB Boot Mode (If Blank)",
+              code: `$ atlas ls
+boards on this computer:
+  in USB boot (RAZE boot ROM): serial 0123456789abcdef, port 1-3
+next: run \`atlas flash --image <file.img.xz>\` to flash this board`,
+            },
+          ],
+        },
+      },
+      {
+        id: "pre-match-signoff",
+        heading: "Pre-Match Pit Sign-Off Thresholds",
+        html: `
+<p>Before rolling onto the field for qualifications or eliminations, confirm every Raze on the robot meets these hard pass/fail engineering checks:</p>
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Subsystem Check</th><th>Pass Threshold</th><th>Where to Verify</th><th>Failure Risk if Ignored</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Supply Rail Voltage</strong></td><td><code>≥ 11.5 V</code> robot battery / <code>≥ 5.00 V</code> bench USB-C under load</td><td>Atlas <em>Overview / Vitals</em></td><td>Brownout reboot mid-match during full-power swerve acceleration.</td></tr>
+      <tr><td><strong>Thermal Margin</strong></td><td>SoC <code>&lt; 75 °C</code> after 5 min continuous 100 FPS run</td><td>Atlas <em>Vitals</em> + louver clearance</td><td>Clock throttling increases frame latency above 10 ms budget.</td></tr>
+      <tr><td><strong>Slot Confirmation</strong></td><td>Running slot is <code>default</code> (no pending <code>trial</code>)</td><td><em>OS &amp; Slots</em> or <code>atlas slots ... list</code></td><td>Unexpected rollback if power is cycled before confirmation.</td></tr>
+      <tr><td><strong>Manual Shutter Lock</strong></td><td>Auto-Exposure <strong>OFF</strong>, exposure <code>1.2 – 2.5 ms</code></td><td>Atlas <em>Cameras</em></td><td>Arena spotlights trigger exposure oscillation and dropped tags.</td></tr>
+      <tr><td><strong>Calibration RMS</strong></td><td>Reprojection RMS <strong>&lt; 0.35 px</strong> (M12 lock ring tight)</td><td>Atlas <em>Calibration</em></td><td>Systematic 5–15 cm range drift at 4+ meters.</td></tr>
+      <tr><td><strong>Static Competition IP</strong></td><td><code>10.TE.AM.11–19</code> / <code>255.255.255.0</code>, NT4 = <code>10.TE.AM.2</code></td><td>Atlas <em>Network / Orion</em></td><td>20 s DHCP stall at match start; missing auto localization.</td></tr>
+      <tr><td><strong>Dashboard Stream Budget</strong></td><td>Elastic MJPEG capped at <code>?fps=15&amp;quality=60</code></td><td>Elastic / <code>/CameraPublisher</code></td><td>Exceeding 4 Mbps FMS radio cap drops Driver Station telemetry.</td></tr>
+    </tbody>
+  </table>
+</div>`,
+      },
+      {
         id: "quickstart-decisions",
         heading: "If X Happens → Do Y (Quickstart Decision Branches)",
         html: `
@@ -86,11 +239,13 @@ export const START_PAGES: DocPage[] = [
   <table class="pd-table">
     <thead><tr><th>Symptom</th><th>Likely Cause</th><th>Fix Right Now</th></tr></thead>
     <tbody>
-      <tr><td><strong>Board doesn't appear in Atlas over USB-C</strong></td><td>Charge-only cable or missing Linux udev permissions</td><td>Try a known data USB-C cable and run <code>atlas doctor usb</code>.</td></tr>
-      <tr><td><strong>Calibration RMS stays &gt; 0.60 px</strong></td><td>Wrong printed square size, curling paper, or loose focus ring</td><td>Measure printed square with calipers, mount chart on rigid flat plate, tighten M12 lock ring, and recapture corners.</td></tr>
-      <tr><td><strong>3D tag floats above carpet or tilts backward in Camera POV</strong></td><td>Inverted camera pitch sign or wrong <code>tz</code> height</td><td>Flip the sign of <code>pitch</code> (upward tilt = negative in FLU) or run 1-Click Mount Solve.</td></tr>
-      <tr><td><strong>AprilTag drops whenever robot spins fast</strong></td><td>Auto-exposure crept above 5 ms</td><td>Switch Auto-Exposure OFF in <em>Cameras</em>, lock exposure ≤ <code>2.0 ms</code>, and raise analog gain instead.</td></tr>
+      <tr><td><strong>Board doesn't appear in Atlas over USB-C</strong></td><td>Charge-only cable, unpowered USB hub, or missing Linux udev permissions</td><td>Plug a verified data USB-C cable directly into the laptop and run <code>atlas doctor usb</code>.</td></tr>
+      <tr><td><strong>Calibration RMS stays &gt; 0.60 px</strong></td><td>Wrong printed square size, curling paper, or loose M12 focus lock ring</td><td>Measure printed square with calipers, glue chart onto rigid flat plate, tighten M12 lock ring, and recapture all 4 corners.</td></tr>
+      <tr><td><strong>3D tag floats above carpet or tilts backward in Camera POV</strong></td><td>Inverted camera pitch sign or wrong <code>tz</code> height</td><td>Flip the sign of <code>pitch</code> (upward tilt = negative in FLU) or run <a href="#atlas-mounting-solve" data-nav-page="atlas-mounting-solve">1-Click Mount Solve</a>.</td></tr>
+      <tr><td><strong>AprilTag drops whenever robot spins fast</strong></td><td>Auto-exposure crept above 5 ms</td><td>Switch Auto-Exposure OFF in <em>Cameras</em>, lock exposure ≤ <code>2.0 ms</code>, and raise analog gain (<code>4–8 dB</code>) instead.</td></tr>
+      <tr><td><strong>Pose lags robot odometry during teleop turns</strong></td><td>Robot code ignoring vision frame timestamp or NTP/NT4 clock offset</td><td>Pass PDLib's capture timestamp directly to <code>addVisionMeasurement(pose, timestampSec, stdDevs)</code>; verify SystemCore/roboRIO time sync.</td></tr>
       <tr><td><strong>Elastic stream lags on FMS field</strong></td><td>Unthrottled dashboard MJPEG exceeding 4 Mbps radio budget</td><td>Cap dashboard stream to <code>?fps=15&amp;quality=60</code> (keeps on-board Daedalus running at full 100 FPS).</td></tr>
+      <tr><td><strong>LED ring breathes red (<code>link_lost</code>) on robot</strong></td><td>Loose RJ45 latch, PoE injector unpowered, or wrong subnet mask</td><td>Inspect switch link LED and cable strain relief; verify static IP is <code>10.TE.AM.x / 255.255.255.0</code>.</td></tr>
     </tbody>
   </table>
 </div>`,
@@ -102,7 +257,21 @@ export const START_PAGES: DocPage[] = [
     section: "start",
     title: "Platform Architecture",
     lead: "Clear separation of responsibilities across Lemnos, Styx, Daedalus, Eidos, Orion, HeliOS, Atlas, and PDLib.",
-    keywords: ["architecture", "lemnos", "styx", "daedalus", "eidos", "orion", "helios", "atlas", "pdlib"],
+    keywords: [
+      "architecture",
+      "lemnos",
+      "styx",
+      "daedalus",
+      "eidos",
+      "orion",
+      "helios",
+      "atlas",
+      "pdlib",
+      "watchdog",
+      "latency",
+      "identity",
+      "fault domains",
+    ],
     sections: [
       {
         id: "component-matrix",
@@ -113,7 +282,7 @@ export const START_PAGES: DocPage[] = [
     <thead><tr><th>Component</th><th>Role &amp; Architectural Responsibility</th></tr></thead>
     <tbody>
       <tr><td><strong>Lemnos (<code>lemnosd</code>)</strong></td><td>Board hardware kernel: manages the integrated 6-axis IMU, 3-axis magnetometer, voltage/current monitor, 16-LED ring 5-layer priority stack, thermal sensors, and A/B slot watchdog health.</td></tr>
-      <tr><td><strong>Styx</strong></td><td>Low-latency camera capture &amp; ISP daemon driving Raze's global-shutter sensor, hot-plug USB UVC/stereo cameras, external HTTP MJPEG ingestion, and synchronized MCAP recording (<code>styx-record</code>).</td></tr>
+      <tr><td><strong>Styx</strong></td><td>Low-latency camera capture &amp; hardware ISP daemon driving Raze's global-shutter sensor, hot-plug USB UVC/stereo cameras, external HTTP MJPEG ingestion, and synchronized MCAP recording (<code>styx-record</code>).</td></tr>
       <tr><td><strong>Daedalus (<code>daedalusd</code>)</strong></td><td>Zero-allocation steady-state vision graph runtime supporting hot pipeline swaps, typed port validation, per-node microsecond timing heatmaps, and custom <code>&lt;resource&gt;.outputs</code> publishing.</td></tr>
       <tr><td><strong>Eidos</strong></td><td>Comprehensive built-in CV &amp; robotics node library: color/pixel ops, thresholding, blurring/denoising, edges/features, morphology, contours, AprilTag/ArUco, PnP/calibration, stereo depth, dense 3D mapping, optical flow, and multi-pose fusion.</td></tr>
       <tr><td><strong>Orion</strong></td><td>Zero-config typed transport (<code>:9200</code> over Ethernet/USB and local POSIX SHM <code>/run/orion/orion.sock</code> on SystemCore) carrying actions, low-latency telemetry topics, OTA images, and NT4 bridging.</td></tr>
@@ -133,6 +302,70 @@ export const START_PAGES: DocPage[] = [
           caption: "Figure 2 — Lock-free background Orion reception feeding deterministic 50–250 Hz robot loops.",
         },
       },
+      {
+        id: "fault-domains-and-leases",
+        heading: "Process Fault Domains, Derived Leases & Watchdog Guarantees",
+        html: `
+<p>Competition robots experience brownouts, Ethernet disconnects, and aggressive live pipeline edits in the pit. HeliOS isolates every subsystem into separate supervised fault domains so a misconfigured vision graph can never brick a board or drop management access:</p>
+<div class="pd-grid">
+  <div class="pd-card">
+    <h4><code>lemnosd</code> Is the Board Kernel <span class="pd-tag">Always On</span></h4>
+    <p><code>lemnosd</code> owns the hardware watchdog, A/B slot state, power monitor, IMU, and 16-LED ring. If <code>lemnosd</code> faults, the board is treated as faulted and automatically restarted by the watchdog — nothing runs in a degraded "half-alive" state.</p>
+  </div>
+  <div class="pd-card">
+    <h4>Derived Call Bounds &amp; Leases <span class="pd-tag">Zero Magic Sleeps</span></h4>
+    <p>Session timeouts and lease renewals are mathematically derived from base deadlines (never arbitrary hard-coded sleeps). Reconnect loops never give up and cap exponential backoff at 5–10 seconds so a briefly unplugged camera returns cleanly the moment Ethernet links up.</p>
+  </div>
+  <div class="pd-card">
+    <h4>Pipeline Isolation <span class="pd-tag">Hot Swap</span></h4>
+    <p><code>daedalusd</code> validates typed graph connections before deploying and isolates user pipelines from <code>styx</code>, <code>orion</code>, and <code>:5800</code>. Pushing an experimental node graph in the pit can never drop SSH-free OTA recovery or LED diagnostics.</p>
+  </div>
+  <div class="pd-card">
+    <h4>Normal Non-Lemnos Orion Nodes <span class="pd-tag">Unified Fleet</span></h4>
+    <p>Prometheus boards identify by <code>family:serial</code> (e.g., <code>raze:0123456789abcdef</code>). Standard Orion nodes without Lemnos — such as a Driver Station PC, a third-party coprocessor, or a controller prior to package install — appear cleanly using their Ed25519 Orion key fingerprint.</p>
+  </div>
+</div>`,
+      },
+      {
+        id: "latency-budget",
+        heading: "End-to-End Capture-to-Swerve Latency Budget (100 FPS Target)",
+        html: `
+<p>To keep closed-loop swerve auto-alignment tight at 4.5 m/s robot speed, every stage from photon integration to WPILib pose fusion is budgeted to complete well inside one 10 ms frame period:</p>
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Pipeline Stage</th><th>Typical Duration</th><th>Mechanism &amp; Optimization</th></tr></thead>
+    <tbody>
+      <tr><td><strong>1. Global-Shutter Exposure</strong></td><td><code>1.2 – 2.0 ms</code></td><td>Simultaneous full-array shutter; capture timestamp latched at mid-exposure for unbiased motion compensation.</td></tr>
+      <tr><td><strong>2. Sensor Readout &amp; Hardware ISP DMA</strong></td><td><code>0.4 – 0.8 ms</code></td><td>Zero-copy DMA buffer directly from hardware ISP into Styx shared frame ring (no CPU copies).</td></tr>
+      <tr><td><strong>3. Daedalus AprilTag 36h11 + IPPE-Square PnP</strong></td><td><code>1.8 – 4.5 ms</code></td><td>Zero-allocation steady-state Eidos detector (see <a href="#benchmarks" data-nav-page="benchmarks">Vision Benchmarks</a>); multi-tag bundle refinement.</td></tr>
+      <tr><td><strong>4. Orion Serialization &amp; Gigabit Ethernet</strong></td><td><code>0.2 – 0.5 ms</code></td><td>Binary typed frame on <code>:9200</code> (or <code>&lt; 0.05 ms</code> zero-copy POSIX SHM locally on SystemCore).</td></tr>
+      <tr><td><strong>5. PDLib Lock-Free Ring + WPILib Fusion</strong></td><td><code>&lt; 0.1 ms</code></td><td>Non-blocking <code>.refresh()</code> hands timestamped <code>Pose3d</code> + covariance to <code>SwerveDrivePoseEstimator</code>.</td></tr>
+      <tr><td><strong>Total Capture-to-Control Latency</strong></td><td><strong><code>~4.0 – 8.0 ms</code></strong></td><td>Leaves ample headroom below the <code>10.0 ms</code> (100 Hz) frame deadline and <code>20.0 ms</code> WPILib loop period.</td></tr>
+    </tbody>
+  </table>
+</div>`,
+      },
+      {
+        id: "transport-security-and-namespaces",
+        heading: "Device Identity, Key Pinning & Service Namespace Map",
+        html: `
+<p>Every Prometheus board generates a persistent Ed25519 transport identity inside <code>/data</code> on first boot. Atlas pins each board's cryptographic key fingerprint so an accidental IP swap on a crowded pit network can never flash or mutate the wrong camera:</p>
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Interface / Endpoint</th><th>Protocol / Path</th><th>Producer → Consumer</th><th>Authentication &amp; Failure Behavior</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Orion Control &amp; Telemetry</strong></td><td><code>orion+tcp://&lt;host&gt;:9200</code></td><td><code>lemnosd</code> / <code>daedalusd</code> ↔ Atlas &amp; PDLib</td><td>Ed25519 pinned transport keys; exponential backoff capped at 5–10 s, never gives up.</td></tr>
+      <tr><td><strong>SystemCore Local SHM</strong></td><td><code>/run/orion/orion.sock</code></td><td>Local HeliOS services ↔ Robot Code</td><td>Zero-copy POSIX shared memory with sub-50 µs frame delivery on WPILib SystemCore.</td></tr>
+      <tr><td><strong>WPILib NT4 Bridge</strong></td><td><code>10.TE.AM.2:5810</code></td><td>Daedalus → SystemCore / roboRIO &amp; Elastic</td><td>Automatic timestamp offset sync; publishes <code>/CameraPublisher/&lt;name&gt;</code> &amp; pose topics.</td></tr>
+      <tr><td><strong>On-Board Atlas Web UI</strong></td><td><code>http://&lt;host&gt;:5800</code></td><td>HeliOS Web Server → Any Browser</td><td>Same Svelte 5 bundle as Atlas Desktop; works offline with zero host installation.</td></tr>
+    </tbody>
+  </table>
+</div>
+<div class="pd-callout info">
+  <div class="pd-callout-title">When a Board's Key Fingerprint Changes</div>
+  Normal A/B OTA updates preserve <code>/data</code> and keep the board's Ed25519 identity intact. Only a <code>--fresh</code> full-disk reflash generates a new identity — Atlas flags the mismatch with exit code <code>3</code> and refuses destructive slot operations until you explicitly acknowledge the reflash.
+</div>`,
+      },
     ],
   },
   {
@@ -140,29 +373,141 @@ export const START_PAGES: DocPage[] = [
     section: "start",
     title: "Coordinate Systems & Conventions (WPILib FLU)",
     lead: "Pure SI units (meters, radians, seconds) and WPILib right-handed FLU axes across CAD, Atlas 3D, HeliOS solvers, and PDLib.",
-    keywords: ["flu", "coordinates", "axes", "roll", "pitch", "yaw", "right hand rule", "si units", "quaternion", "transform"],
+    keywords: [
+      "flu",
+      "coordinates",
+      "axes",
+      "roll",
+      "pitch",
+      "yaw",
+      "right hand rule",
+      "si units",
+      "quaternion",
+      "transform",
+      "extrinsics",
+      "rdf",
+    ],
     sections: [
       {
         id: "flu-rules",
         heading: "Right-Handed FLU Axes & Rotation Signs",
         html: `
-<p>Every Prometheus tool and API uses standard WPILib / FRC <strong>FLU (Forward-Left-Up)</strong> coordinates and pure SI units:</p>
+<p>Every Prometheus tool and API uses standard WPILib / FRC <strong>FLU (Forward-Left-Up)</strong> coordinates and pure SI units (meters, radians, seconds — Atlas UI displays degrees for convenience while persisting exact radians internally):</p>
 <div class="pd-table-wrap">
   <table class="pd-table">
-    <thead><tr><th>Axis / Angle</th><th>Direction / Sign</th><th>Common FRC Example</th></tr></thead>
+    <thead><tr><th>Axis / Angle</th><th>Direction / Sign (Right-Hand Rule)</th><th>Common FRC Example</th></tr></thead>
     <tbody>
       <tr><td><strong>+X (Forward)</strong></td><td>Toward front bumper / intake</td><td>Front camera at <code>tx = +0.28 m</code>; rear camera at <code>tx = -0.26 m</code></td></tr>
-      <tr><td><strong>+Y (Left)</strong></td><td>Toward robot's left side facing forward</td><td>Left swerve module corner at <code>ty = +0.30 m</code>; right side is negative</td></tr>
+      <tr><td><strong>+Y (Left)</strong></td><td>Toward robot's left side facing forward</td><td>Left swerve module corner at <code>ty = +0.30 m</code>; right side is negative (<code>ty = -0.30 m</code>)</td></tr>
       <tr><td><strong>+Z (Up)</strong></td><td>Vertically upward from carpet (<code>z = 0</code>)</td><td>Camera mounted 36 cm off carpet: <code>tz = +0.36 m</code></td></tr>
-      <tr><td><strong>+Roll (about +X)</strong></td><td>Right side tilts down</td><td>Upside-down inverted mount: <code>roll = 180°</code> (<code>π rad</code>)</td></tr>
-      <tr><td><strong>+Pitch (about +Y)</strong></td><td>Camera nose tilts <strong>downward</strong></td><td>Upward-tilted 20° AprilTag camera has <strong><code>pitch = -20°</code></strong></td></tr>
-      <tr><td><strong>+Yaw (about +Z)</strong></td><td>Rotates counter-clockwise (left)</td><td>Rear-facing camera: <code>yaw = 180°</code>; left-facing: <code>yaw = +90°</code></td></tr>
+      <tr><td><strong>+Roll (about +X)</strong></td><td>Thumb points forward (+X); fingers curl right side <strong>down</strong></td><td>Upside-down inverted mount: <code>roll = 180°</code> (<code>π rad</code>)</td></tr>
+      <tr><td><strong>+Pitch (about +Y)</strong></td><td>Thumb points left (+Y); fingers curl camera nose <strong>downward</strong></td><td>Upward-tilted 20° AprilTag camera has <strong><code>pitch = -20°</code></strong></td></tr>
+      <tr><td><strong>+Yaw (about +Z)</strong></td><td>Thumb points up (+Z); fingers curl counter-clockwise (<strong>left</strong>)</td><td>Rear-facing camera: <code>yaw = 180°</code>; left-facing: <code>yaw = +90°</code>; right-facing: <code>yaw = -90°</code></td></tr>
     </tbody>
   </table>
+</div>
+<div class="pd-callout warn">
+  <div class="pd-callout-title">The #1 FRC Sign Mistake: Upward Camera Pitch Is NEGATIVE</div>
+  Because <code>+Y</code> points to the robot's left, applying the right-hand rule around <code>+Y</code> curls <code>+X</code> (forward) <strong>downward</strong> toward <code>-Z</code>. Therefore, tilting a camera lens <em>upward</em> to see high AprilTags is always a <strong>negative pitch</strong> (e.g., <code>-18°</code>), and tilting a floor intake camera <em>downward</em> is a <strong>positive pitch</strong> (e.g., <code>+25°</code>).
 </div>`,
         visual: {
           id: "fluCoordinates",
           caption: "Figure 3 — Robot FLU axes, camera mount extrinsic vector, and Tag → Robot → Field transform chain.",
+        },
+      },
+      {
+        id: "transform-chain-and-rdf",
+        heading: "Transform Chain & Optical (RDF) → Robot (FLU) Mapping",
+        html: `
+<p>Prometheus computes global field pose by chaining three rigid SE(3) transforms using intrinsic <strong>Z–Y–X (Yaw → Pitch → Roll)</strong> Euler order (equivalently unit quaternions <code>[w, x, y, z]</code>):</p>
+<ul>
+  <li><strong><code>T_robot_cam</code> (Extrinsic Mount):</strong> Rigid transform from robot origin (center of chassis projected onto carpet, <code>z = 0</code>) to the camera optical center, configured in Atlas <em>Calibration / Mount</em>.</li>
+  <li><strong><code>T_cam_tag</code> (PnP Observation):</strong> 6-DOF pose of the detected AprilTag in the camera's FLU frame, solved per frame by Eidos IPPE-Square / multi-tag PnP.</li>
+  <li><strong><code>T_field_tag</code> (WPILib Field Layout):</strong> Official FIRST game JSON AprilTag coordinates in the blue-alliance origin field frame.</li>
+  <li><strong>Field Robot Pose:</strong> <code>T_field_robot = T_field_tag · (T_cam_tag)⁻¹ · (T_robot_cam)⁻¹</code>.</li>
+</ul>
+<p>When writing custom computer-vision nodes or comparing raw OpenCV PnP vectors (which use optical <strong>RDF: Right-Down-Forward</strong> axes) against Prometheus FLU axes, apply this exact axis permutation:</p>
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>WPILib / Prometheus FLU Axis</th><th>Equivalent Optical (OpenCV RDF) Axis</th><th>Physical Meaning</th></tr></thead>
+    <tbody>
+      <tr><td><code>X_flu</code> (Forward)</td><td><code>+Z_rdf</code> (Optical depth out of lens)</td><td>Distance straight ahead from sensor glass</td></tr>
+      <tr><td><code>Y_flu</code> (Left)</td><td><code>-X_rdf</code> (Negative image column)</td><td>Objects on the left half of the image have <code>+Y_flu</code></td></tr>
+      <tr><td><code>Z_flu</code> (Up)</td><td><code>-Y_rdf</code> (Negative image row)</td><td>Objects near the top of the image have <code>+Z_flu</code></td></tr>
+    </tbody>
+  </table>
+</div>`,
+      },
+      {
+        id: "worked-mount-examples",
+        heading: "Worked FRC Camera Mount Examples & Sign-Error Diagnostics",
+        html: `
+<p>Use these four verified CAD configurations as sanity checks when entering your robot's measured extrinsics:</p>
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Mount Configuration</th><th><code>tx, ty, tz</code> (m)</th><th><code>roll, pitch, yaw</code></th><th>Verification Cue in Camera POV</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Front-Center High-Tag Raze</strong> (angled 20° up)</td><td><code>+0.29, 0.00, +0.42</code></td><td><code>0°, -20°, 0°</code></td><td>Field horizon sits slightly below image center; floor carpet stays level when driving forward.</td></tr>
+      <tr><td><strong>Rear-Right Corner Raze</strong> (facing back-right 150°, 15° up)</td><td><code>-0.28, -0.25, +0.34</code></td><td><code>0°, -15°, -150°</code></td><td>Driving forward makes rendered tags move away along <code>+X_field</code>.</td></tr>
+      <tr><td><strong>Inverted Under-Belly Mount</strong> (upside-down, 12° up)</td><td><code>+0.22, +0.10, +0.26</code></td><td><code>180°, -12°, 0°</code></td><td>Note: apply <code>roll = 180°</code> in extrinsics (or enable 180° sensor flip in Styx and set <code>roll = 0°</code> — never both!).</td></tr>
+      <tr><td><strong>Front Floor Intake Camera</strong> (angled 28° down)</td><td><code>+0.31, 0.00, +0.58</code></td><td><code>0°, +28°, 0°</code></td><td>Bumper lip appears at bottom of frame; carpet plane aligns cleanly at <code>z = 0</code>.</td></tr>
+    </tbody>
+  </table>
+</div>
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Symptom in Atlas 3D Localization / Camera POV</th><th>Exact Extrinsic Bug</th><th>Fix</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Robot pose jumps up/down in Z as you drive toward a tag</strong></td><td>Pitch sign is inverted (<code>+20°</code> entered instead of <code>-20°</code>)</td><td>Negate <code>pitch</code> and verify robot stays glued to <code>z = 0</code> carpet.</td></tr>
+      <tr><td><strong>Robot translates in a circle during pure in-place swerve spin</strong></td><td><code>tx</code> or <code>ty</code> sign swapped (e.g., camera is on right side <code>-0.28</code> but entered as <code>+0.28</code>)</td><td>Check right-hand rule (left = <code>+Y</code>, right = <code>-Y</code>) or run 1-Click Mount Solve.</td></tr>
+      <tr><td><strong>Rendered 3D tags are upside-down or mirrored left-to-right</strong></td><td>Double-inverted <code>roll = 180°</code> + ISP image flip, or wrong <code>yaw</code> sign</td><td>Keep ISP flip at 0° and put physical rotation cleanly in <code>T_robot_cam</code>.</td></tr>
+    </tbody>
+  </table>
+</div>`,
+      },
+      {
+        id: "flu-wpilib-parity",
+        heading: "Exact Parity Between Atlas Extrinsics & WPILib Robot Code",
+        html: `
+<p>Because Prometheus and WPILib share identical right-handed FLU axes and intrinsic Z–Y–X rotation conventions, numbers measured in CAD and refined in Atlas 1-Click Mount Solve map 1:1 into WPILib <code>Transform3d</code> without sign conversions:</p>
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Error Source</th><th>Magnitude</th><th>Induced Field Pose Error (at 4.5 m/s &amp; 4.0 m tag range)</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Translation Tape-Measure Offset</strong></td><td><code>±5 mm</code> in <code>tx, ty</code></td><td>Constant <code>0.5 cm</code> shift (does not grow with distance)</td></tr>
+      <tr><td><strong>Mount Pitch / Yaw Angle Error</strong></td><td><code>±0.5°</code></td><td><strong><code>3.5 cm</code></strong> error at 4.0 m (grows linearly with distance!)</td></tr>
+      <tr><td><strong>Uncompensated Timestamp Skew</strong></td><td><code>15 ms</code> latency ignored</td><td><strong><code>6.75 cm</code></strong> trailing lag during 4.5 m/s linear drive</td></tr>
+    </tbody>
+  </table>
+</div>`,
+        code: {
+          title: "1:1 FLU extrinsic parity between Atlas Mount Config and WPILib Transform3d",
+          tabs: [
+            {
+              lang: "java",
+              label: "WPILib Java",
+              code: `// Front-center Raze: 29 cm forward, centered, 42 cm off carpet, pitched 20 deg UP (-20 deg in FLU)
+Transform3d robotToFrontRaze = new Transform3d(
+    new Translation3d(0.29, 0.00, 0.42),
+    new Rotation3d(0.0, Math.toRadians(-20.0), 0.0)
+);
+
+// Rear-right corner Raze: 28 cm back, 25 cm right (-Y), 34 cm up, pitched 15 deg UP, yawed -150 deg
+Transform3d robotToRearRaze = new Transform3d(
+    new Translation3d(-0.28, -0.25, 0.34),
+    new Rotation3d(0.0, Math.toRadians(-15.0), Math.toRadians(-150.0))
+);`,
+            },
+            {
+              lang: "cpp",
+              label: "WPILib C++",
+              code: `// Exact same FLU signs in WPILib C++20 (meters & radians)
+constexpr frc::Transform3d kRobotToFrontRaze{
+    frc::Translation3d{0.29_m, 0.00_m, 0.42_m},
+    frc::Rotation3d{0.0_deg, -20.0_deg, 0.0_deg}
+};`,
+            },
+          ],
         },
       },
     ],
@@ -172,7 +517,24 @@ export const START_PAGES: DocPage[] = [
     section: "start",
     title: "Vision Benchmarks Catalog (Eidos vs NAPA vs OpenCV)",
     lead: "Reproducible multi-target 320p–4K throughput, tail latency (AVG/P99), and Peak RSS benchmarks comparing Eidos, NAPA (zwatx/NAPA), and OpenCV 4.13.0 on identical dumped PNG frames.",
-    keywords: ["benchmarks", "fps", "latency", "p99", "napa", "zwatx", "opencv", "4k", "apriltag", "stereo", "sgbm", "slam", "rss", "speedup", "performance", "hardware target"],
+    keywords: [
+      "benchmarks",
+      "fps",
+      "latency",
+      "p99",
+      "napa",
+      "zwatx",
+      "opencv",
+      "4k",
+      "apriltag",
+      "stereo",
+      "sgbm",
+      "slam",
+      "rss",
+      "speedup",
+      "performance",
+      "hardware target",
+    ],
     sections: [
       {
         id: "bench-methodology",
@@ -192,11 +554,31 @@ export const START_PAGES: DocPage[] = [
         widget: "benchmarks-switcher",
       },
       {
+        id: "bench-tail-latency-and-resolution",
+        heading: "Why P99 Tail Latency & Resolution Planning Win Matches",
+        html: `
+<p>Mean FPS hides the failure mode that actually breaks FRC autonomous routines: <strong>frame-time spikes</strong>. A detector averaging 80 FPS (12.5 ms) with a 45 ms P99 garbage-collection or heap-allocation spike introduces stale pose jumps right when a swerve drivetrain decelerates into a scoring target. Eidos pre-allocates scratch arenas once at pipeline deploy so P99 stays tightly coupled to AVG with flat Peak RSS.</p>
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Operating Mode on Raze</th><th>Resolution / Decimation</th><th>Max Reliable 36h11 Range</th><th>Recommended Competition Role</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Native Full-Frame</strong></td><td><code>1280×800</code> (decimate 1.0)</td><td><code>5.5 – 6.5 m</code></td><td>Long-range field localization across half the FRC field (target ≥ 16 px tag edge).</td></tr>
+      <tr><td><strong>High-Rate Swerve Lock</strong></td><td><code>1280×800</code> (decimate 2.0)</td><td><code>3.5 – 4.5 m</code></td><td>Locked 100–120 FPS low-latency mid-field reef / speaker alignment with ample CPU headroom.</td></tr>
+      <tr><td><strong>Dual-Stream (Raze + USB-A)</strong></td><td><code>1280×800</code> + <code>640×480</code> USB</td><td><code>4.5 m</code> tags + <code>2.5 m</code> pieces</td><td>Simultaneous AprilTag localization and floor game-piece detection on a single Raze board.</td></tr>
+    </tbody>
+  </table>
+</div>
+<div class="pd-callout ok">
+  <div class="pd-callout-title">Thermal &amp; CPU Headroom Rule</div>
+  Keep sustained Daedalus CPU utilization under <strong>75%</strong> so <code>lemnosd</code>, Orion telemetry, and hardware-encoded dashboard previews never contend for cycles during match play. Always inspect the per-node microsecond heatmap in Atlas <em>Pipelines</em> after adding morphology or ML nodes.
+</div>`,
+      },
+      {
         id: "bench-reproduce",
-        heading: "Reproduce Locally or On-Board Raze",
-        html: `<p>Run the exact deterministic benchmark harness on your workstation or directly on a Raze board:</p>`,
+        heading: "Reproduce Locally, On-Board Raze, or Against Your Own MCAP Field Capture",
+        html: `<p>Run the exact deterministic benchmark harness on your workstation or directly on a Raze board, or record 15 seconds of real venue lighting with <code>styx-record</code> to profile your team's custom Daedalus pipeline offline in the pit:</p>`,
         code: {
-          title: "Reproduce Eidos vs NAPA vs OpenCV Benchmarks",
+          title: "Reproduce Eidos vs NAPA vs OpenCV Benchmarks & Capture Pit MCAP Logs",
           tabs: [
             {
               lang: "bash",
@@ -211,6 +593,16 @@ cargo run --release -p eidos-benches --bin vision_benchmark_catalog -- \\
   --frames-dir ../bench-frames \\
   --eidos-json ../bench-frames/eidos.json \\
   --markdown ../bench-frames/compare.md)`,
+            },
+            {
+              lang: "bash",
+              label: "Capture Field MCAP for Pit Profiling",
+              code: `# Record 15 s of synchronized 100 FPS global-shutter frames + 6-DOF IMU + pose telemetry
+$ styx-record --device orion+tcp://raze-front.local:9200 \\
+  --duration 15s \\
+  --out ./match42-practice.mcap
+connected to raze-front.local (1280x800 @ 100 FPS, imu 400 Hz)
+wrote 1500 frames, 6000 imu samples -> ./match42-practice.mcap (184.2 MiB)`,
             },
           ],
         },

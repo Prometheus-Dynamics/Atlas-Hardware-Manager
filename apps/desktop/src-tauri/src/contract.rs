@@ -98,6 +98,14 @@ const EXTENSION_ARGS: &[(&str, &[Arg])] = &[
             required: false,
         }],
     ),
+    (
+        "board.pipeline.heatmap",
+        &[Arg {
+            name: "name",
+            ty: "?string",
+            required: false,
+        }],
+    ),
 ];
 
 /// Whether `args` (a JSON object, or nothing) are what call `name` takes.
