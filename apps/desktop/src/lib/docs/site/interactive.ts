@@ -902,7 +902,7 @@ function escapeBenchHtml(s: string): string {
 }
 
 function mountBenchmarksSwitcher(host: HTMLElement): void {
-  let activeId: BenchTargetId = "x86-ref";
+  let activeId: BenchTargetId = "raze";
 
   const render = () => {
     const profile = BENCHMARK_TARGETS.find((t) => t.id === activeId) ?? BENCHMARK_TARGETS[0]!;

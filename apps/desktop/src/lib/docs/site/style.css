@@ -1577,5 +1577,5 @@
   color: var(--fg);
 }
 .pd-docs-app .pd-bench-track {
-  grid-template-columns: 128px minmax(0, 1fr) 140px;
+  grid-template-columns: 142px minmax(0, 1fr) 160px;
 }

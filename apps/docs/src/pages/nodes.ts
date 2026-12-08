@@ -862,6 +862,10 @@ bumper_blue`,
   <li><strong><code>npu</code>:</strong> Requires Edge TPU execution; fails loudly during graph validation if the delegate or device node is unavailable so competition robots never silently degrade.</li>
   <li><strong><code>cpu</code>:</strong> Runs full TFLite inference on CPU cores (best for FP32 models or lightweight INT8 classifiers).</li>
 </ul>
+<div class="pd-callout ok">
+  <div class="pd-callout-title">Verified <code>eidos-ml</code> Runtime Benchmarks (Zero Warm Allocations)</div>
+  Measured on Eidos <code>e175f00a</code>: <code>mobilenet_v1_0.25_128_quant.tflite</code> (<code>486 KiB</code>) runs at <strong>70 FPS (1T)</strong>, and full <code>yolov8n.tflite</code> (<code>3.3 MiB</code>, 256 ops) delivers <strong>5/5 verified detections</strong> on standard COCO reference scenes with <strong>0 heap allocations</strong> in the warm inference loop.
+</div>
 <div class="pd-table-wrap">
   <table class="pd-table">
     <thead><tr><th>If This Happens…</th><th>Likely Cause</th><th>Fix</th></tr></thead>

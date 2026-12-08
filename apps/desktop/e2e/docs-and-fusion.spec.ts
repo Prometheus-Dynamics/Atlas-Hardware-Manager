@@ -165,17 +165,19 @@ test("Tools -> Docs mounts directly with 1 hierarchical collapsible tree (6 sect
   await expect(docs.locator(".pd-article h1")).toHaveText("Welcome & Ecosystem Overview");
   await expectAllImagesLoaded(docs.locator(".pd-article"));
 
-  // Start -> Vision Benchmarks Catalog renders interactive Hardware Target Switcher (x86-ref + Raze) & NAPA comparison
+  // Start -> Vision Benchmarks Catalog defaults to verified bare-metal Prometheus Raze and switches cleanly to x86_64 Reference
   await docs.locator('.pd-sidebar [data-nav-page="benchmarks"]').click();
-  await expect(docs.locator(".pd-article .pd-bench-bars")).toBeVisible();
-  await expect(docs.locator(".pd-article")).toContainText("3840 × 2160");
-  await expect(docs.locator(".pd-article")).toContainText("812.8 FPS");
-  await expect(docs.locator(".pd-article")).toContainText("NAPA");
-  await docs.locator('[data-bench-target="raze"]').click();
   await expect(docs.locator('[data-bench-active="raze"]')).toBeVisible();
-  await expect(docs.locator(".pd-article")).toContainText("Prometheus Raze");
+  await expect(docs.locator(".pd-article .pd-bench-bars")).toBeVisible();
+  await expect(docs.locator(".pd-article")).toContainText("1,439.6 FPS");
+  await expect(docs.locator(".pd-article")).toContainText("525.1 FPS");
+  await expect(docs.locator(".pd-article")).toContainText("NAPA");
   await docs.locator('[data-bench-target="x86-ref"]').click();
   await expect(docs.locator('[data-bench-active="x86-ref"]')).toBeVisible();
+  await expect(docs.locator(".pd-article")).toContainText("9,991.7 FPS");
+  await expect(docs.locator(".pd-article")).toContainText("812.8 FPS");
+  await docs.locator('[data-bench-target="raze"]').click();
+  await expect(docs.locator('[data-bench-active="raze"]')).toBeVisible();
 
   // Return to Overview before hardware checks
   await docs.locator('.pd-sidebar [data-nav-page="overview"]').click();
