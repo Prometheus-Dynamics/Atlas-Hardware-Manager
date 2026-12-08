@@ -968,7 +968,7 @@ impl Node {
             .map_err(|e| e.to_string())?;
         // Orion's time sync publishes this on every board. The sim publishes the two fields that
         // turn a sample time into a wall time, under Orion's names; a reader finds them by name.
-        // board: Orion 880ab1c2 crates/comm/time/src/lib.rs:77-89 (`synced`, `monotonic_to_wall_ns`)
+        // board: Orion 2f7740c1 crates/comm/time/src/lib.rs:77-89 (`synced`, `monotonic_to_wall_ns`)
         let clock = orion
             .declare(&TopicDecl {
                 name: names::CLOCK,
@@ -1729,7 +1729,7 @@ fn ending_for(code_value: i32) -> (Outcome, u32) {
     match code_value {
         0 => (Outcome::Succeeded, 0),
         code::CANCELLED => (Outcome::Cancelled, code::CANCELLED.unsigned_abs()),
-        // board: Lemnos 5c5e3634 service/orion/src/calls.rs:295 (`TIMED_OUT` is `TimedOut`, code 110)
+        // board: Lemnos a0e861fb service/orion/src/calls.rs:295 (`TIMED_OUT` is `TimedOut`, code 110)
         code::TIMED_OUT => (Outcome::TimedOut, code::TIMED_OUT.unsigned_abs()),
         refused if REFUSED.contains(&refused) => (Outcome::Rejected, refused.unsigned_abs()),
         _ => (Outcome::Failed, 0),
@@ -1801,7 +1801,7 @@ fn apply(model: &mut Model, name: &str, args: &[u8], caller: &str) -> Result<Vec
     let found = words(args);
     match name {
         // A reply over the bridge's bound is refused, never sent in part: BUFFER_TOO_SMALL with the words
-        // the pinned wire gives (board: Lemnos 5c5e3634 engine/wire/src/text.rs:298-308, `too_small`, and
+        // the pinned wire gives (board: Lemnos a0e861fb engine/wire/src/text.rs:298-308, `too_small`, and
         // service/orion/src/calls.rs:1073-1080, `refused_reply`).
         names::SLOTS_LIST => {
             let listing = model.slots.list_json();

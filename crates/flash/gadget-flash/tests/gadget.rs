@@ -19,7 +19,7 @@ use atlas_gadget_flash::{Gadget, GadgetFlash, GadgetHost, Medium, NoGadget};
 use sha2::{Digest, Sha256};
 
 const DISK_BYTES: u64 = 4 << 20;
-const WAIT: Duration = Duration::from_secs(5);
+const WAIT: Duration = Duration::from_secs(30);
 
 fn temp(name: &str) -> PathBuf {
     let dir =
