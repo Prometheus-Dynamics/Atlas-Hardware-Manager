@@ -229,7 +229,16 @@ async function captureStudio3DRenders(browser) {
     await page.goto(`${vite.url}/index.html`, { waitUntil: "domcontentloaded" });
 
     // Mount clean full-viewport Three.js studio renderer using Atlas's real studioScene.ts & GLB models
-    const shots = ["raze-hero", "raze-ports-side", "raze-ports-top", "raze-mounting", "systemcore-hero", "robot-rig-3d"];
+    const shots = [
+      "raze-hero",
+      "raze-ports-left",
+      "raze-ports-side",
+      "raze-ports-top",
+      "raze-ports-bottom",
+      "raze-mounting",
+      "systemcore-hero",
+      "robot-rig-3d",
+    ];
     for (const shot of shots) {
       await page.evaluate(async (shotName) => {
         document.body.innerHTML = "";
@@ -287,6 +296,14 @@ async function captureStudio3DRenders(browser) {
           const box = new THREE.Box3().setFromObject(raze);
           const center = box.getCenter(new THREE.Vector3());
           raze.position.set(-center.x, -box.min.y + 0.004, -center.z);
+          if (shotName === "raze-ports-bottom") {
+            // Flip Raze upside-down slightly tilted so the -Y bottom power & aux USB-C edge is cleanly lit & visible
+            raze.rotation.x = Math.PI;
+            raze.updateMatrixWorld(true);
+            const b2 = new THREE.Box3().setFromObject(raze);
+            const c2 = b2.getCenter(new THREE.Vector3());
+            raze.position.set(-c2.x, -b2.min.y + 0.004, -c2.z);
+          }
           subject.add(raze);
 
           const fitBox = new THREE.Box3().setFromObject(subject);
@@ -298,15 +315,21 @@ async function captureStudio3DRenders(browser) {
           if (shotName === "raze-hero") {
             // Front 3/4 view — lens, 16-LED diffuser ring, CNC shell
             camera.position.set(ctr.x + dist * 0.78, ctr.y + dist * 0.44, ctr.z + dist * 0.72);
+          } else if (shotName === "raze-ports-left") {
+            // Close-up on -X left side face: physical BOOT button + USB-A host port + louvers
+            camera.position.set(ctr.x - dist * 1.14, ctr.y + dist * 0.24, ctr.z + dist * 0.32);
           } else if (shotName === "raze-ports-side") {
-            // Close-up on +X side face: Gigabit Ethernet/PoE RJ45 port & side cooling louvers
-            camera.position.set(ctr.x + dist * 0.96, ctr.y + dist * 0.26, ctr.z + dist * 0.32);
+            // Close-up on +X right side face: Gigabit Ethernet/PoE RJ45 port & side cooling louvers
+            camera.position.set(ctr.x + dist * 1.14, ctr.y + dist * 0.26, ctr.z + dist * 0.34);
           } else if (shotName === "raze-ports-top") {
-            // Close-up on top/left USB-C & BOOT button / louver face
-            camera.position.set(ctr.x + dist * 0.22, ctr.y + dist * 0.88, ctr.z - dist * 0.52);
+            // Close-up on +Y top edge: recessed USB-C bootloader/bench port & strain relief
+            camera.position.set(ctr.x + dist * 0.22, ctr.y + dist * 1.02, ctr.z + dist * 0.50);
+          } else if (shotName === "raze-ports-bottom") {
+            // Close-up on -Y bottom edge (flipped up): 5-24 V DC Power terminal & Aux USB-C
+            camera.position.set(ctr.x + dist * 0.18, ctr.y + dist * 1.02, ctr.z + dist * 0.56);
           } else {
-            // Rear mounting face showing bolt pattern clearly
-            camera.position.set(ctr.x - dist * 0.82, ctr.y + dist * 0.38, ctr.z - dist * 0.64);
+            // Straight-on orthographic-style rear (-Z) mounting face: inner Robot Mounting vs outer Case Assembly Screws
+            camera.position.set(ctr.x, ctr.y + dist * 0.03, ctr.z - dist * 1.14);
           }
           camera.lookAt(ctr);
         } else if (shotName === "systemcore-hero") {
@@ -414,8 +437,10 @@ async function main() {
   console.log("\n=== Captured Media Inventory ===");
   const expected = [
     "raze-hero.webp",
+    "raze-ports-left.webp",
     "raze-ports-side.webp",
     "raze-ports-top.webp",
+    "raze-ports-bottom.webp",
     "raze-mounting.webp",
     "systemcore-hero.webp",
     "robot-rig-3d.webp",
@@ -425,6 +450,7 @@ async function main() {
     "ui-pipelines.webp",
     "ui-localization-field.webp",
     "ui-localization-robot.webp",
+    "ui-depth3d.webp",
     "ui-led-studio.webp",
     "ui-slots-flash.webp",
     "ui-diagnostics.webp",

@@ -4,15 +4,19 @@
 //    (`FRC Field (2026)` | `Open World Grid` | `Custom Tag Map`) and Per-Camera Perspective View (`Camera POV`).
 import { DEMO, demoSettled, expect, expectNoOverflow, test } from "./bridge";
 import {
+  computeSoftDepthCap,
+  decodeDepthGridB64,
   detectPayloadFrame,
   fluToDepthThree,
+  inverseDepthByteToMeters,
   opticalQuatToThree,
   opticalToThree,
+  sampleColormapRgb,
   serializePointCloudPly,
   verticalFovDegFromIntrinsics,
 } from "../src/lib/vision/depthMath";
 
-test("depthMath converts Eidos optical and FLU points/poses accurately and exports valid ASCII PLY", () => {
+test("depthMath converts Eidos optical and FLU points/poses, decodes depth grids, maps colormaps, and exports valid ASCII PLY", () => {
   // Optical (+X right, +Y down, +Z forward 2.5m) -> Three.js Y-up (+X right, +Y up, -Z forward)
   expect(opticalToThree(0.4, -0.2, 2.5)).toEqual([0.4, 0.2, -2.5]);
   // FLU (+X forward 2.5m, +Y left 0.4m, +Z up 0.2m) -> Three.js Y-up (+X right=-0.4, +Y up=0.2, -Z forward=-2.5)
@@ -32,6 +36,32 @@ test("depthMath converts Eidos optical and FLU points/poses accurately and expor
   expect(fov).toBeLessThan(69);
   expect(verticalFovDegFromIntrinsics(undefined, undefined, 68)).toBe(68);
 
+  // Depth grid decoding + inverse-depth metric conversion
+  const b64 = Buffer.from([0, 1, 128, 255]).toString("base64");
+  const decoded = decodeDepthGridB64(b64, 4);
+  expect(decoded).not.toBeNull();
+  expect(Array.from(decoded!)).toEqual([0, 1, 128, 255]);
+  expect(inverseDepthByteToMeters(0, 0.2, 6.0)).toBeNull();
+  expect(inverseDepthByteToMeters(255, 0.2, 6.0)).toBeCloseTo(0.2, 3);
+  expect(inverseDepthByteToMeters(1, 0.2, 6.0)).toBeCloseTo(6.0, 3);
+
+  // Scientific colormaps return valid 0..1 RGB triples
+  for (const cm of ["turbo", "inferno", "magma", "grayscale"] as const) {
+    const [r, g, b] = sampleColormapRgb(cm, 0.5);
+    expect(r).toBeGreaterThanOrEqual(0);
+    expect(r).toBeLessThanOrEqual(1);
+    expect(g).toBeGreaterThanOrEqual(0);
+    expect(g).toBeLessThanOrEqual(1);
+    expect(b).toBeGreaterThanOrEqual(0);
+    expect(b).toBeLessThanOrEqual(1);
+  }
+
+  // 95th-percentile soft depth outlier clamp ignores a single wild 40 m outlier
+  const depths = Array.from({ length: 19 }, (_, i) => 0.5 + i * 0.1).concat([40.0]);
+  const cap = computeSoftDepthCap(new Float32Array(depths), depths.length, 10.0);
+  expect(cap).toBeLessThan(4.0);
+  expect(cap).toBeGreaterThan(2.0);
+
   // Valid ASCII PLY serialization
   const pos = new Float32Array([0.1, 0.2, -1.5, -0.3, 0.4, -2.2]);
   const col = new Float32Array([1.0, 0.5, 0.0, 0.0, 0.5, 1.0]);
@@ -42,7 +72,7 @@ test("depthMath converts Eidos optical and FLU points/poses accurately and expor
   expect(ply).toContain("-0.3000 0.4000 -2.2000 0 128 255");
 });
 
-test("Dedicated Depth & 3D Map workspace opens cleanly with presets, controls, PLY export, and zero overflow", async ({ app }) => {
+test("Dedicated Depth & 3D Map workspace defaults to Depth Overlay, supports Split View & 3D Cloud, colormaps, opacity, PLY export, and zero overflow", async ({ app }) => {
   const errors: string[] = [];
   app.on("pageerror", (e) => errors.push(e.message));
 
@@ -60,12 +90,32 @@ test("Dedicated Depth & 3D Map workspace opens cleanly with presets, controls, P
   await expect(ws.locator("[data-depth-stage]")).toBeVisible();
   await expect(ws.locator("[data-depth-inspector]")).toBeVisible();
 
+  // Defaults cleanly to Depth Overlay with opacity slider, 4 scientific colormaps, and metric legend bar
+  await expect(ws).toHaveAttribute("data-depth-view-active", "overlay");
+  await expect(ws.locator("[data-depth-overlay-pane]")).toBeVisible();
+  await expect(ws.locator("[data-depth-opacity]")).toBeVisible();
+  await expect(ws.locator("[data-depth-legend]")).toBeVisible();
+
+  for (const cm of ["Inferno", "Magma", "Gray", "Turbo"]) {
+    await ws.locator('[data-depth-colormap] button').filter({ hasText: cm }).click();
+  }
+
+  // Switch seamlessly across Split View, 3D Point Cloud, and back to Depth Overlay
+  await ws.locator('[data-depth-view="split"]').click();
+  await expect(ws).toHaveAttribute("data-depth-view-active", "split");
+  await expect(ws.locator("[data-depth-overlay-pane]")).toBeVisible();
+  await expect(ws.locator("[data-depth-cloud-pane]")).toBeVisible();
+
+  await ws.locator('[data-depth-view="cloud"]').click();
+  await expect(ws).toHaveAttribute("data-depth-view-active", "cloud");
+  await expect(ws.locator("[data-depth-cloud-pane]")).toBeVisible();
+
   // All 4 depth/mapping quick presets present
   for (const preset of ["stereo-depth-live", "stereo-mapping-3d-live", "mono-depth-live", "mapping-3d-live"]) {
     await expect(ws.locator(`[data-depth-preset="${preset}"]`)).toBeVisible();
   }
 
-  // Toggle Pause/Resume, accumulation buffer, color modes, frame modes, and scene layers
+  // Toggle Pause/Resume, accumulation buffer, 3D color source, and scene layers
   await ws.locator("[data-depth-pause]").click();
   await expect(ws.locator("[data-depth-pause]")).toContainText("Resume");
   await ws.locator("[data-depth-pause]").click();
@@ -74,7 +124,7 @@ test("Dedicated Depth & 3D Map workspace opens cleanly with presets, controls, P
   await ws.locator('[data-depth-history] button').filter({ hasText: "25f" }).click();
   await ws.locator('[data-depth-color-mode] button').filter({ hasText: "Height" }).click();
   await ws.locator('[data-depth-color-mode] button').filter({ hasText: "RGB" }).click();
-  await ws.locator('[data-depth-color-mode] button').filter({ hasText: "Turbo" }).click();
+  await ws.locator('[data-depth-color-mode] button').filter({ hasText: "Depth" }).click();
 
   for (const layer of ["cloud", "landmarks", "frustum", "trajectory", "pip"]) {
     const btn = ws.locator(`[data-depth-layer="${layer}"]`);
@@ -91,7 +141,8 @@ test("Dedicated Depth & 3D Map workspace opens cleanly with presets, controls, P
   await ws.locator("[data-depth-export-ply]").click();
   await expect(ws).toContainText(/No reconstructed 3D points/i);
 
-  // Zero horizontal overflow at all 3 standard window sizes
+  // Return to default Depth Overlay and verify zero horizontal overflow across all 3 standard window sizes
+  await ws.locator('[data-depth-view="overlay"]').click();
   for (const vp of [
     { width: 1024, height: 680 },
     { width: 1320, height: 860 },

@@ -94,17 +94,43 @@ test("apps/docs, public/docs, and synced lib/docs/site contain zero forbidden MC
   }
 });
 
-test("Atlas main sidebar collapses cleanly to a 50px icon rail and expands back", async ({ app }) => {
+test("Atlas main sidebar collapses cleanly to a 60px icon+monogram rail with hover flyouts and windowed internal scroll", async ({ app }) => {
   await demoSettled(app);
   const side = app.locator("aside.side");
   const expandedWidth = await side.evaluate((el) => el.getBoundingClientRect().width);
   expect(expandedWidth).toBeGreaterThan(180);
 
+  // Verify windowed mode (1024x680 & 1100x720) keeps tools & footer visible inside the viewport with zero overflow
+  for (const vp of [
+    { width: 1024, height: 680 },
+    { width: 1100, height: 720 },
+  ]) {
+    await app.setViewportSize(vp);
+    await expectNoOverflow(app);
+    const footBox = await app.locator("[data-side-collapse-btn]").boundingBox();
+    expect(footBox).not.toBeNull();
+    expect(footBox!.y + footBox!.height).toBeLessThanOrEqual(vp.height + 1);
+  }
+  await app.setViewportSize({ width: 1320, height: 860 });
+
   // Collapse via TitleBar toggle button
   await app.locator("[data-toggle-sidebar]").click();
   await expect(side).toHaveClass(/collapsed/);
   const collapsedWidth = await side.evaluate((el) => el.getBoundingClientRect().width);
-  expect(collapsedWidth).toBeLessThanOrEqual(56);
+  expect(collapsedWidth).toBeLessThanOrEqual(64);
+  expect(collapsedWidth).toBeGreaterThanOrEqual(52);
+
+  // Recognizable monogram badges render in collapsed mode + hover flyout card appears on hover
+  const firstBadge = side.locator("[data-dev-badge]").first();
+  await expect(firstBadge).toBeVisible();
+  const badgeText = (await firstBadge.textContent())?.trim() ?? "";
+  expect(badgeText.length).toBeGreaterThanOrEqual(1);
+  expect(badgeText.length).toBeLessThanOrEqual(2);
+
+  await side.locator(".side-scroll a.nav").first().hover();
+  const flyout = app.locator("[data-sidebar-flyout]");
+  await expect(flyout).toBeVisible();
+  await app.locator(".main").hover();
 
   // Expand back via bottom sidebar collapse button
   await app.locator("[data-side-collapse-btn]").click();
@@ -139,11 +165,17 @@ test("Tools -> Docs mounts directly with 1 hierarchical collapsible tree (6 sect
   await expect(docs.locator(".pd-article h1")).toHaveText("Welcome & Ecosystem Overview");
   await expectAllImagesLoaded(docs.locator(".pd-article"));
 
-  // Start -> Vision Benchmarks Catalog renders verified 320p..4K comparison bars & tables
+  // Start -> Vision Benchmarks Catalog renders interactive Hardware Target Switcher (x86-ref + Raze) & NAPA comparison
   await docs.locator('.pd-sidebar [data-nav-page="benchmarks"]').click();
   await expect(docs.locator(".pd-article .pd-bench-bars")).toBeVisible();
   await expect(docs.locator(".pd-article")).toContainText("3840 × 2160");
   await expect(docs.locator(".pd-article")).toContainText("812.8 FPS");
+  await expect(docs.locator(".pd-article")).toContainText("NAPA");
+  await docs.locator('[data-bench-target="raze"]').click();
+  await expect(docs.locator('[data-bench-active="raze"]')).toBeVisible();
+  await expect(docs.locator(".pd-article")).toContainText("Prometheus Raze");
+  await docs.locator('[data-bench-target="x86-ref"]').click();
+  await expect(docs.locator('[data-bench-active="x86-ref"]')).toBeVisible();
 
   // Return to Overview before hardware checks
   await docs.locator('.pd-sidebar [data-nav-page="overview"]').click();
@@ -166,14 +198,19 @@ test("Tools -> Docs mounts directly with 1 hierarchical collapsible tree (6 sect
   await docs.locator("[data-lb-close]").click();
   await expect(lb).toBeHidden();
 
-  // Verify multi-angle Raze port & mounting renders + annotated SVG callouts
+  // Verify 4-side Raze port renders (left BOOT+USB-A, right RJ45, top USB-C, bottom DC+Aux) + inner/outer mounting callouts
   await docs.locator('.pd-sidebar [data-nav-page="raze-ports-wiring"]').click();
   await expectAllImagesLoaded(docs.locator(".pd-article"));
-  expect(await docs.locator(".pd-callout-svg").count()).toBeGreaterThanOrEqual(2);
+  expect(await docs.locator(".pd-callout-svg").count()).toBeGreaterThanOrEqual(4);
+  await expect(docs.locator(".pd-article")).toContainText("Physical BOOT Button");
+  await expect(docs.locator(".pd-article")).toContainText("5–24 V DC Power Input");
 
   await docs.locator('.pd-sidebar [data-nav-page="raze-mounting"]').click();
   await expectAllImagesLoaded(docs.locator(".pd-article"));
   expect(await docs.locator(".pd-callout-svg").count()).toBeGreaterThanOrEqual(1);
+  expect(await docs.locator(".pd-co-ok").count()).toBeGreaterThanOrEqual(1);
+  expect(await docs.locator(".pd-co-warn").count()).toBeGreaterThanOrEqual(1);
+  await expect(docs.locator(".pd-article")).toContainText("DO NOT REMOVE");
 
   // Verify 15 animated 16-LED rings
   await docs.locator('.pd-sidebar [data-nav-page="raze-leds"]').click();
@@ -303,11 +340,12 @@ test("Pipelines node palette exposes external MJPEG, stereo SBS, Limelight, Phot
   }
   await search.fill("");
 
-  // Open on-board AI Models Manager modal and verify simulated /data/models listing + Use Path
+  // Open on-board AI Models Manager modal and verify simulated /data/models listing + Use Path + 1-click Run on Camera
   await app.locator("[data-models-btn]").click();
   const modal = app.locator("[data-models-modal]");
   await expect(modal).toBeVisible();
   await expect(modal.locator('[data-model-row="yolov8n_gamepiece_int8.tflite"]')).toBeVisible();
+  await expect(modal.locator('[data-model-run="yolov8n_gamepiece_int8.tflite"]')).toBeVisible();
   await modal.locator('[data-model-use="yolov8n_gamepiece_int8.tflite"]').click();
   await modal.getByRole("button", { name: "Done" }).click();
   await expect(modal).toBeHidden();

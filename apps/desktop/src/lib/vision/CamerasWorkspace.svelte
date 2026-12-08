@@ -11,6 +11,7 @@
   import Notice from "../ui/Notice.svelte";
   import StudioControl from "../ui/StudioControl.svelte";
   import HelpTip from "../ui/HelpTip.svelte";
+  import MlOverlay from "./MlOverlay.svelte";
   import { call } from "../api/client";
   import { IS_WEB_MODE } from "../api/mode";
   import type { BoardAction, BoardCamera } from "../board/types";
@@ -1681,6 +1682,7 @@
             }
           }}
         />
+        <MlOverlay {boardId} />
       {:else if paused}
         <div class="empty-box" data-stream-paused-box>
           <Icon name="pause" sm={false} />

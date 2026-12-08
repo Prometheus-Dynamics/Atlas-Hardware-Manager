@@ -52,20 +52,22 @@ export const START_PAGES: DocPage[] = [
     id: "quickstart",
     section: "start",
     title: "10-Minute FRC Quickstart",
-    lead: "Go from unboxing a Raze vision camera to feeding live 6-DOF AprilTag measurements into your WPILib SwerveDrivePoseEstimator in ten minutes.",
-    keywords: ["quickstart", "setup", "bringup", "first time", "apriltag", "swerve", "checklist"],
+    lead: "Complete end-to-end Hardware + Software workflow — from unboxing Raze, inner mounting holes, power & flashing, through shutter lock, ChArUco calibration, Pipelines, Camera POV, Depth Overlay, and live PDLib swerve fusion.",
+    keywords: ["quickstart", "setup", "bringup", "first time", "apriltag", "swerve", "checklist", "end to end", "troubleshooting"],
     sections: [
       {
         id: "bringup-checklist",
-        heading: "Step-by-Step Bring-Up Checklist",
+        heading: "End-to-End Hardware → Software Bring-Up Workflow",
         html: `
 <ol class="pd-steps">
-  <li><strong>Mount &amp; Power Raze:</strong> Bolt Raze rigidly to aluminum structure and connect <strong>5–24 V DC</strong> (12 V nominal robot battery via PDH/VRM or PoE Ethernet) — or plug USB-C straight into your laptop for bench bring-up.</li>
-  <li><strong>Discover in Atlas:</strong> Launch Atlas Desktop (or browse to <code>http://&lt;hostname&gt;.local:5800</code>). Your board appears automatically under <em>Boards &amp; Sensors</em> (or <em>Bootloaders</em> if blank).</li>
-  <li><strong>Verify OS &amp; Name the Camera:</strong> Open <em>Orion &amp; NT4</em>, set your FRC team number (e.g. <code>254</code> → <code>10.2.54.2</code>), and assign a role-based hostname like <code>raze-front</code>.</li>
-  <li><strong>Lock Manual Shutter Exposure:</strong> In <a href="#atlas-cameras" data-nav-page="atlas-cameras">Camera Controls</a>, switch Auto-Exposure OFF and set exposure to <code>800–2000 µs</code> with analog gain <code>3–8 dB</code> so tags never blur while spinning.</li>
-  <li><strong>Calibrate Intrinsics &amp; Extrinsic Mount:</strong> Capture 15–25 ChArUco views in <a href="#atlas-calibration" data-nav-page="atlas-calibration">Intrinsic Calibration</a> (RMS &lt; 0.35 px) and enter your FLU mount offset in <a href="#atlas-mounting-solve" data-nav-page="atlas-mounting-solve">Extrinsic Mounting</a>.</li>
-  <li><strong>Deploy <code>apriltag-live</code> &amp; Add PDLib:</strong> Select the <code>apriltag-live</code> preset in <a href="#atlas-pipelines" data-nav-page="atlas-pipelines">Pipelines Studio</a>, confirm live 3D tracking in <a href="#atlas-localization" data-nav-page="atlas-localization">3D Localization</a>, and drop <a href="#pdlib-install" data-nav-page="pdlib-install">PDLib</a> into your robot project.</li>
+  <li><strong>Mount Using ONLY the 4 Innermost Holes:</strong> Bolt Raze to rigid aluminum structure using exclusively the <strong>4 innermost rear threaded holes</strong> (never touch the 4 outermost case assembly screws — see <a href="#raze-mounting" data-nav-page="raze-mounting">Mechanical Mounting</a>). Keep 10 mm clear around the left, right, and bottom louvers.</li>
+  <li><strong>Power &amp; Connect:</strong> Wire <strong>5–24 V DC</strong> into the bottom terminal block (or single-cable IEEE PoE into the right-side RJ45 jack) — or plug a data USB-C cable into the top USB-C port for pit bench bring-up. Check the 16-LED ring: steady warm-white breath or green means ready; see <a href="#raze-leds" data-nav-page="raze-leds">LED Ring Status Codes</a>.</li>
+  <li><strong>Discover (or Flash if Blank):</strong> Open Atlas Desktop (or browse to <code>http://&lt;hostname&gt;.local:5800</code>). Your Raze appears automatically under <strong>Boards &amp; Sensors</strong>. If it is blank or stuck in Boot ROM, it appears under <strong>Bootloaders</strong> (or hold the <a href="#raze-bootloader" data-nav-page="raze-bootloader">left-side BOOT button</a> for 2 s while plugging USB-C) — click <strong>Flash</strong> and wait for solid green.</li>
+  <li><strong>Name, Team # &amp; Static IP:</strong> Select the board → open <em>Settings / Network</em>, set your FRC team number (e.g. <code>254</code> → NT4 broker <code>10.2.54.2</code>), assign a role hostname like <code>raze-front</code>, and assign a static IP (<code>10.TE.AM.11</code>) so it never waits on DHCP after power cycles.</li>
+  <li><strong>Lock Global-Shutter Exposure:</strong> Open the <strong>Cameras</strong> tab, turn Auto-Exposure <strong>OFF</strong>, and set manual exposure to <code>1200–2000 µs</code> with analog gain <code>3–6 dB</code>. Wave an AprilTag quickly in front of the lens and confirm crisp corners with zero motion smear.</li>
+  <li><strong>Calibrate Intrinsics &amp; Extrinsic Mount:</strong> Open <strong>Calibration</strong>, capture 20–30 ChArUco frames covering all 9 zones + corners, and click <strong>Solve &amp; Push</strong> (target RMS <strong>&lt; 0.35 px</strong>). Then enter your measured FLU offset (<code>tx, ty, tz, roll, pitch, yaw</code> — remember upward tilt is <strong>negative pitch</strong>!) and verify or refine it in <a href="#atlas-mounting-solve" data-nav-page="atlas-mounting-solve">1-Click Mount Solve</a>.</li>
+  <li><strong>Deploy <code>apriltag-live</code> &amp; Inspect Microsecond Heatmap:</strong> Open <strong>Pipelines</strong>, pick the <code>apriltag-live</code> preset, click <strong>Deploy</strong>, and verify total node latency stays under <code>9,500 µs</code> for locked 100 FPS operation. (For stereo cameras, switch to the <strong>Depth &amp; 3D Map</strong> tab to inspect live metric <em>Depth Overlay</em>; for custom AI models, open <strong>Models</strong> and click <strong>Run on Camera</strong>.)</li>
+  <li><strong>Verify 3D Agreement, PDLib &amp; Elastic:</strong> Open <strong>Localization</strong> → switch to <strong>Camera POV</strong> with <strong>3D Overlay</strong> to confirm rendered tags line up dead-on with the live video, drop <a href="#pdlib-install" data-nav-page="pdlib-install">PDLib</a> into your robot code, and drag <code>/CameraPublisher/raze-front</code> straight into Elastic.</li>
 </ol>`,
         media: [
           {
@@ -75,6 +77,23 @@ export const START_PAGES: DocPage[] = [
             badge: "3D Localization",
           },
         ],
+      },
+      {
+        id: "quickstart-decisions",
+        heading: "If X Happens → Do Y (Quickstart Decision Branches)",
+        html: `
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Symptom</th><th>Likely Cause</th><th>Fix Right Now</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Board doesn't appear in Atlas over USB-C</strong></td><td>Charge-only cable or missing Linux udev permissions</td><td>Try a known data USB-C cable and run <code>atlas doctor usb</code>.</td></tr>
+      <tr><td><strong>Calibration RMS stays &gt; 0.60 px</strong></td><td>Wrong printed square size, curling paper, or loose focus ring</td><td>Measure printed square with calipers, mount chart on rigid flat plate, tighten M12 lock ring, and recapture corners.</td></tr>
+      <tr><td><strong>3D tag floats above carpet or tilts backward in Camera POV</strong></td><td>Inverted camera pitch sign or wrong <code>tz</code> height</td><td>Flip the sign of <code>pitch</code> (upward tilt = negative in FLU) or run 1-Click Mount Solve.</td></tr>
+      <tr><td><strong>AprilTag drops whenever robot spins fast</strong></td><td>Auto-exposure crept above 5 ms</td><td>Switch Auto-Exposure OFF in <em>Cameras</em>, lock exposure ≤ <code>2.0 ms</code>, and raise analog gain instead.</td></tr>
+      <tr><td><strong>Elastic stream lags on FMS field</strong></td><td>Unthrottled dashboard MJPEG exceeding 4 Mbps radio budget</td><td>Cap dashboard stream to <code>?fps=15&amp;quality=60</code> (keeps on-board Daedalus running at full 100 FPS).</td></tr>
+    </tbody>
+  </table>
+</div>`,
       },
     ],
   },
@@ -151,95 +170,33 @@ export const START_PAGES: DocPage[] = [
   {
     id: "benchmarks",
     section: "start",
-    title: "Vision Benchmarks Catalog (Eidos vs OpenCV)",
-    lead: "Verified, reproducible 320p–4K apples-to-apples throughput, tail latency (AVG/P99), and Peak RSS benchmarks running Eidos vs OpenCV 4.13.0 on identical dumped frames.",
-    keywords: ["benchmarks", "fps", "latency", "p99", "opencv", "4k", "apriltag", "stereo", "sgbm", "slam", "rss", "speedup", "performance"],
+    title: "Vision Benchmarks Catalog (Eidos vs NAPA vs OpenCV)",
+    lead: "Reproducible multi-target 320p–4K throughput, tail latency (AVG/P99), and Peak RSS benchmarks comparing Eidos, NAPA (zwatx/NAPA), and OpenCV 4.13.0 on identical dumped PNG frames.",
+    keywords: ["benchmarks", "fps", "latency", "p99", "napa", "zwatx", "opencv", "4k", "apriltag", "stereo", "sgbm", "slam", "rss", "speedup", "performance", "hardware target"],
     sections: [
       {
         id: "bench-methodology",
-        heading: "Methodology & Test Environment",
+        heading: "Methodology & Apples-to-Apples Multi-Engine Protocol",
         html: `
-<p>Every number below is measured directly by Eidos's deterministic <code>vision_benchmark_catalog</code> binary and companion <code>bench-vision-opencv-compare.py</code> harness on the <strong>exact same exported PNG frames</strong> (4 AprilTag <code>36h11</code> targets per frame, <strong>100% 4.0/4.0 tag recall</strong> for both engines):</p>
+<p>Every benchmark profile below executes on the <strong>exact same exported PNG corpus</strong> (4 AprilTag <code>36h11</code> targets per frame, verifying <strong>100% 4.0/4.0 tag recall</strong> across engines):</p>
 <ul>
-  <li><strong>Reference Host:</strong> <code>x86_64 Linux</code> · <code>AMD Ryzen 9 5900XT 16-Core</code> · single-thread (<code>1T</code>) comparison shown to isolate algorithmic efficiency without thread-pool variance.</li>
-  <li><strong>Engines Compared:</strong> Eidos release build (<code>cf163915</code>, zero-alloc steady-state pipeline) vs. OpenCV <code>4.13.0</code> (<code>cv2.aruco.ArucoDetector</code> <code>DICT_APRILTAG_36h11</code>, IPPE-Square pose, and <code>cv2.StereoSGBM</code>).</li>
-  <li><strong>Metrics Reported:</strong> Mean FPS, AVG &amp; P99 frame latency in milliseconds (never cherry-picked minimums), and process Peak RSS (<code>VmHWM</code> MiB).</li>
-</ul>
-<div class="pd-callout"><strong>On-Board Hardware Benchmarks:</strong> Verified Raze ARM64 on-hardware and Prometheus PhotonVision A/B comparison tables will populate alongside this x86_64 reference catalog in the upcoming live bench run.</div>`,
+  <li><strong>Engines Compared:</strong> <strong>Eidos</strong> (release build, zero-alloc steady-state pipeline), <strong>NAPA</strong> (<code>zwatx/NAPA</code> FRC AprilTag detector), and <strong>OpenCV 4.13.0</strong> (<code>cv2.aruco.ArucoDetector</code> <code>DICT_APRILTAG_36h11</code>, IPPE-Square pose, and <code>cv2.StereoSGBM</code>).</li>
+  <li><strong>Honest Tail Metrics:</strong> Reports Mean FPS, AVG &amp; P99 latency in milliseconds (never cherry-picked minimums), Peak RSS (<code>VmHWM</code> MiB), CPU utilization, and tag recall.</li>
+  <li><strong>Hardware Target Switcher:</strong> Switch below between the verified <code>x86_64</code> reference host and the on-board <strong>Prometheus Raze</strong> target (architected to add future Prometheus hardware models cleanly).</li>
+</ul>`,
       },
       {
-        id: "bench-apriltag-bars",
-        heading: "AprilTag 36h11 Speedup Highlights (320p → 4K, 1T)",
-        html: `
-<div class="pd-bench-bars">
-  <div class="pd-bench-row">
-    <div class="pd-bench-hdr"><span>320 × 240 (QVGA)</span><span class="pd-bench-speedup">14.6× Full · 18.2× Tracked</span></div>
-    <div class="pd-bench-track"><span>Eidos Tracked</span><div class="pd-bench-bar-bg"><div class="pd-bench-bar" style="width:100%"></div></div><span class="pd-bench-val">9,291 FPS</span></div>
-    <div class="pd-bench-track"><span>OpenCV 4.13</span><div class="pd-bench-bar-bg"><div class="pd-bench-bar alt" style="width:5.5%"></div></div><span class="pd-bench-val">508 FPS</span></div>
-  </div>
-  <div class="pd-bench-row">
-    <div class="pd-bench-hdr"><span>1280 × 800 (Raze Native)</span><span class="pd-bench-speedup">17.9× Full · 17.0× Tracked</span></div>
-    <div class="pd-bench-track"><span>Eidos Full</span><div class="pd-bench-bar-bg"><div class="pd-bench-bar" style="width:100%"></div></div><span class="pd-bench-val">2,612 FPS</span></div>
-    <div class="pd-bench-track"><span>OpenCV 4.13</span><div class="pd-bench-bar-bg"><div class="pd-bench-bar alt" style="width:5.6%"></div></div><span class="pd-bench-val">146 FPS</span></div>
-  </div>
-  <div class="pd-bench-row">
-    <div class="pd-bench-hdr"><span>1920 × 1080 (1080p)</span><span class="pd-bench-speedup">19.9× Full · 20.3× Tracked</span></div>
-    <div class="pd-bench-track"><span>Eidos Tracked</span><div class="pd-bench-bar-bg"><div class="pd-bench-bar" style="width:100%"></div></div><span class="pd-bench-val">1,937 FPS</span></div>
-    <div class="pd-bench-track"><span>OpenCV 4.13</span><div class="pd-bench-bar-bg"><div class="pd-bench-bar alt" style="width:4.9%"></div></div><span class="pd-bench-val">96 FPS</span></div>
-  </div>
-  <div class="pd-bench-row">
-    <div class="pd-bench-hdr"><span>3840 × 2160 (4K UHD)</span><span class="pd-bench-speedup">29.5× Full · 30.3× Tracked</span></div>
-    <div class="pd-bench-track"><span>Eidos Tracked</span><div class="pd-bench-bar-bg"><div class="pd-bench-bar" style="width:100%"></div></div><span class="pd-bench-val">851 FPS</span></div>
-    <div class="pd-bench-track"><span>OpenCV 4.13</span><div class="pd-bench-bar-bg"><div class="pd-bench-bar alt" style="width:3.3%"></div></div><span class="pd-bench-val">28 FPS</span></div>
-  </div>
-</div>`,
+        id: "bench-interactive-switcher",
+        heading: "Interactive Hardware Target Results",
+        html: `<p>Select a hardware target below to inspect its AprilTag 36h11 speedup bars, 320p → 4K resolution ladder, and 6-DOF Pose / Stereo / SLAM / AI workloads:</p>`,
+        widget: "benchmarks-switcher",
       },
       {
-        id: "bench-resolution-table",
-        heading: "Full 320p → 4K AprilTag 36h11 Resolution Ladder (1T)",
-        html: `
-<div class="pd-table-wrap">
-  <table class="pd-table">
-    <thead>
-      <tr>
-        <th>Resolution</th>
-        <th>Eidos Full AVG / P99 (FPS)</th>
-        <th>Eidos Tracked AVG / P99 (FPS)</th>
-        <th>OpenCV 4.13 AVG / P99 (FPS)</th>
-        <th>Speedup</th>
-        <th>Peak RSS (Eidos vs OpenCV)</th>
-      </tr>
-    </thead>
-    <tbody>
-      <tr><td><code>320 × 240</code></td><td><code>0.14 / 0.20 ms</code> (<strong>7,385</strong>)</td><td><code>0.11 / 0.16 ms</code> (<strong>9,291</strong>)</td><td><code>1.97 / 2.11 ms</code> (508)</td><td><strong>14.6× – 18.2×</strong></td><td><code>9.6</code> vs <code>193.9 MiB</code></td></tr>
-      <tr><td><code>640 × 480</code></td><td><code>0.20 / 0.31 ms</code> (<strong>4,896</strong>)</td><td><code>0.22 / 0.31 ms</code> (<strong>4,612</strong>)</td><td><code>4.24 / 5.53 ms</code> (236)</td><td><strong>20.8× – 19.5×</strong></td><td><code>27.4</code> vs <code>204.3 MiB</code></td></tr>
-      <tr><td><code>1280 × 720</code></td><td><code>0.34 / 0.44 ms</code> (<strong>2,959</strong>)</td><td><code>0.38 / 0.53 ms</code> (<strong>2,617</strong>)</td><td><code>6.33 / 7.30 ms</code> (158)</td><td><strong>18.7× – 16.6×</strong></td><td><code>65.7</code> vs <code>228.1 MiB</code></td></tr>
-      <tr><td><code>1280 × 800</code></td><td><code>0.38 / 0.60 ms</code> (<strong>2,612</strong>)</td><td><code>0.40 / 0.70 ms</code> (<strong>2,491</strong>)</td><td><code>6.83 / 8.59 ms</code> (146)</td><td><strong>17.9× – 17.0×</strong></td><td><code>71.7</code> vs <code>235.6 MiB</code></td></tr>
-      <tr><td><code>1920 × 1080</code></td><td><code>0.52 / 0.74 ms</code> (<strong>1,905</strong>)</td><td><code>0.52 / 0.71 ms</code> (<strong>1,937</strong>)</td><td><code>10.46 / 12.90 ms</code> (96)</td><td><strong>19.9× – 20.3×</strong></td><td><code>135.8</code> vs <code>267.4 MiB</code></td></tr>
-      <tr><td><code>3840 × 2160</code></td><td><code>1.21 / 1.57 ms</code> (<strong>829</strong>)</td><td><code>1.18 / 1.73 ms</code> (<strong>851</strong>)</td><td><code>35.65 / 40.63 ms</code> (28)</td><td><strong>29.5× – 30.3×</strong></td><td><code>201.7</code> vs <code>316.8 MiB</code></td></tr>
-    </tbody>
-  </table>
-</div>`,
-      },
-      {
-        id: "bench-pose-stereo-slam",
-        heading: "6-DOF Pose, Stereo SGBM & Live 3D Mapping (1T)",
-        html: `
-<div class="pd-table-wrap">
-  <table class="pd-table">
-    <thead><tr><th>Workload</th><th>Resolution</th><th>Eidos AVG / P99 (FPS)</th><th>OpenCV 4.13 (FPS)</th><th>Notes</th></tr></thead>
-    <tbody>
-      <tr><td><strong>Tracked + 6-DOF IPPE Pose</strong></td><td><code>1280 × 800</code></td><td><code>0.46 / 0.67 ms</code> (<strong>2,164 FPS</strong>)</td><td><code>6.69 ms</code> (149.5 FPS)</td><td>100% pose lock · <strong>14.5× faster</strong></td></tr>
-      <tr><td><strong>Tracked + 6-DOF IPPE Pose</strong></td><td><code>3840 × 2160</code> (4K)</td><td><code>1.23 / 1.95 ms</code> (<strong>812.8 FPS</strong>)</td><td><code>36.72 ms</code> (27.2 FPS)</td><td>100% pose lock · <strong>29.9× faster</strong></td></tr>
-      <tr><td><strong>Stereo SGBM (64 disp, b=5)</strong></td><td><code>320 × 240</code></td><td><code>7.14 / 8.30 ms</code> (<strong>140.1 FPS</strong>)</td><td><code>7.61 ms</code> (131.4 FPS)</td><td>79% valid disparity · <code>13.8 MiB</code> RSS</td></tr>
-      <tr><td><strong>Stereo SGBM (64 disp, b=5)</strong></td><td><code>640 × 480</code></td><td><code>33.03 / 38.18 ms</code> (<strong>30.3 FPS</strong>)</td><td><code>34.54 ms</code> (28.9 FPS)</td><td>88% valid disparity · <code>14.0 MiB</code> RSS</td></tr>
-      <tr><td><strong>Live 3D Mapping (SLAM)</strong></td><td><code>640 × 400</code></td><td><code>1.47 / 1.80 ms</code> (<strong>682.6 FPS</strong>)</td><td>—</td><td><code>28.7 MiB</code> steady RSS</td></tr>
-      <tr><td><strong>Live 3D Mapping (SLAM)</strong></td><td><code>640 × 480</code></td><td><code>1.47 / 1.97 ms</code> (<strong>678.5 FPS</strong>)</td><td>—</td><td><code>33.2 MiB</code> steady RSS</td></tr>
-    </tbody>
-  </table>
-</div>`,
+        id: "bench-reproduce",
+        heading: "Reproduce Locally or On-Board Raze",
+        html: `<p>Run the exact deterministic benchmark harness on your workstation or directly on a Raze board:</p>`,
         code: {
-          title: "Reproduce Benchmarks Locally",
+          title: "Reproduce Eidos vs NAPA vs OpenCV Benchmarks",
           tabs: [
             {
               lang: "bash",

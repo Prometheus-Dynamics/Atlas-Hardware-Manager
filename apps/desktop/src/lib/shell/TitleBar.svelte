@@ -166,19 +166,6 @@
   onmousedown={onBarMouseDown}
 >
   <div class="tb-left" data-tauri-drag-region>
-    {#if !solo}
-      <button
-        type="button"
-        class="tb-icon-btn"
-        class:on={sidebarState.collapsed}
-        data-toggle-sidebar
-        title={sidebarState.collapsed ? "Expand sidebar" : "Collapse sidebar"}
-        aria-label="Toggle sidebar"
-        onclick={toggleSidebar}
-      >
-        <Icon name="sidebar" />
-      </button>
-    {/if}
     <button
       type="button"
       class="tb-brand"
@@ -199,6 +186,19 @@
         <span class="tb-ver ell">{shortVersion}</span>
       {/if}
     </button>
+    {#if !solo}
+      <button
+        type="button"
+        class="tb-icon-btn"
+        class:on={sidebarState.collapsed}
+        data-toggle-sidebar
+        title={sidebarState.collapsed ? "Expand sidebar" : "Collapse sidebar"}
+        aria-label="Toggle sidebar"
+        onclick={toggleSidebar}
+      >
+        <Icon name="sidebar" />
+      </button>
+    {/if}
 
     <span class="tb-sep" aria-hidden="true"></span>
 

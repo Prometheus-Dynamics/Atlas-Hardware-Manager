@@ -3,6 +3,7 @@
   // Renders the unobstructed live feed edge-to-edge with a sleek header/footer bar (zero badges covering video!).
   import { untrack } from "svelte";
   import Icon from "../ui/Icon.svelte";
+  import MlOverlay from "./MlOverlay.svelte";
   import { call } from "../api/client";
   import { IS_WEB_MODE } from "../api/mode";
   import { inventory, topic } from "../stores/app.svelte";
@@ -384,6 +385,7 @@
           }
         }}
       />
+      <MlOverlay boardId={parsed.boardId} />
     {:else if paused}
       <div class="sw-empty">
         <Icon name="pause" sm={false} />

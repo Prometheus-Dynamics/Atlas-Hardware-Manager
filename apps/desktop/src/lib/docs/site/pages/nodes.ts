@@ -850,13 +850,28 @@ bumper_blue`,
       },
       {
         id: "ml-accelerator",
-        heading: "Accelerator Selection (`auto` / `cpu` / `npu`)",
+        heading: "1-Click \"Run on Camera\", Live Overlay HUD & Accelerator Selection",
         html: `
+<ol class="pd-steps">
+  <li><strong>Upload in Atlas:</strong> Open <em>Board → Pipelines → Models</em> and upload your quantized <code>.tflite</code> (or <code>.onnx</code>) model alongside an optional <code>labels.txt</code> file.</li>
+  <li><strong>Click <em>Run on Camera</em>:</strong> Atlas automatically builds and hot-deploys a complete <code>ml-detect-live</code> (YOLOv8 object detection) or <code>ml-classify-live</code> (Top-K classification) graph wired to the active camera stream.</li>
+  <li><strong>Verify Live Overlay HUD:</strong> Color-coded 2D bounding boxes (<code>label 92%</code>) and a live Top-K probability HUD (showing top-5 class bars, accelerator badge <code>NPU / NEON / CPU</code>, and inference FPS) render directly over the camera feed in <strong>Pipelines</strong>, <strong>Cameras</strong>, and pop-out <strong>Stream Windows</strong>.</li>
+</ol>
 <ul>
   <li><strong><code>auto</code> (Recommended):</strong> Probes for an attached Edge TPU accelerator at <code>npu_device</code> (default <code>/dev/apex_0</code>) and delegates INT8 quantized ops to the NPU automatically, falling back cleanly to multi-threaded NEON/SIMD CPU execution when no NPU is attached.</li>
   <li><strong><code>npu</code>:</strong> Requires Edge TPU execution; fails loudly during graph validation if the delegate or device node is unavailable so competition robots never silently degrade.</li>
   <li><strong><code>cpu</code>:</strong> Runs full TFLite inference on CPU cores (best for FP32 models or lightweight INT8 classifiers).</li>
-</ul>`,
+</ul>
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>If This Happens…</th><th>Likely Cause</th><th>Fix</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Boxes appear shifted or tiny</strong></td><td>Model input tensor size doesn't match resize node</td><td>Set <code>input_width</code> / <code>input_height</code> on the ML node to match your exported model (e.g., <code>320×320</code> or <code>640×640</code>).</td></tr>
+      <tr><td><strong><code>accelerator=npu</code> fails graph validation</strong></td><td>Edge TPU not plugged in or <code>/dev/apex_0</code> absent</td><td>Verify USB-A host connection in Atlas <em>Hardware</em> or switch <code>accelerator</code> to <code>auto</code> for NEON CPU fallback.</td></tr>
+      <tr><td><strong>Labels show <code>cls_0</code> instead of class names</strong></td><td><code>labels_path</code> not set or missing <code>labels.txt</code></td><td>Upload <code>labels.txt</code> (one class name per line) via <em>Models</em> and bind <code>labels_path</code> to it.</td></tr>
+    </tbody>
+  </table>
+</div>`,
       },
       {
         id: "ml-pdlib-consumption",

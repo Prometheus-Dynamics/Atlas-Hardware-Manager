@@ -426,6 +426,34 @@
   font-weight: 600;
 }
 
+.pd-docs-app .pd-co-ok .pd-co-line {
+  stroke: #10b981;
+}
+.pd-docs-app .pd-co-ok .pd-co-dot {
+  fill: #10b981;
+}
+.pd-docs-app .pd-co-ok .pd-co-pill {
+  fill: rgba(6, 40, 29, 0.94);
+  stroke: #10b981;
+}
+.pd-docs-app .pd-co-ok .pd-co-txt {
+  fill: #a7f3d0;
+}
+
+.pd-docs-app .pd-co-warn .pd-co-line {
+  stroke: #f59e0b;
+}
+.pd-docs-app .pd-co-warn .pd-co-dot {
+  fill: #ef4444;
+}
+.pd-docs-app .pd-co-warn .pd-co-pill {
+  fill: rgba(48, 18, 16, 0.94);
+  stroke: #ef4444;
+}
+.pd-docs-app .pd-co-warn .pd-co-txt {
+  fill: #fecaca;
+}
+
 /* Syntax Highlighting Token Palette (Crisp dark-surface contrast) */
 .pd-docs-app .tok-kw { color: #ff7b80; font-weight: 600; }
 .pd-docs-app .tok-type { color: #7dd3fc; }
@@ -1487,7 +1515,67 @@
   background: var(--fg-muted);
   opacity: 0.65;
 }
+.pd-docs-app .pd-bench-bar.napa {
+  background: #38bdf8;
+}
 .pd-docs-app .pd-bench-val {
   text-align: right;
   color: var(--fg-muted);
+}
+
+/* Interactive Hardware Target Switcher for Benchmarks */
+.pd-docs-app .pd-bench-switcher {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin: 12px 0 20px;
+}
+.pd-docs-app .pd-bench-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.pd-docs-app .pd-bench-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border-radius: var(--r);
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+.pd-docs-app .pd-bench-tab:hover {
+  color: var(--fg);
+  border-color: var(--accent);
+}
+.pd-docs-app .pd-bench-tab.active {
+  color: var(--fg);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.pd-docs-app .pd-bench-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--r);
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+.pd-docs-app .pd-bench-meta strong {
+  color: var(--fg);
+}
+.pd-docs-app .pd-bench-track {
+  grid-template-columns: 128px minmax(0, 1fr) 140px;
 }

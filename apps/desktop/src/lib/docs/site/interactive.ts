@@ -1,4 +1,5 @@
 import type { WidgetId } from "./types";
+import { BENCHMARK_TARGETS, type BenchTargetId } from "./benchmarks";
 
 export function renderWidgetPlaceholder(id: WidgetId): string {
   return `<div class="pd-widget-host" data-widget="${id}"></div>`;
@@ -11,6 +12,7 @@ export function mountWidgets(container: HTMLElement): () => void {
     if (id === "led-rings-showcase") cleanups.push(mountLedRingsShowcase(host));
     else if (id === "cv-filters-demo") mountCvFiltersDemo(host);
     else if (id === "cv-color-morph-demo") mountCvColorMorphDemo(host);
+    else if (id === "benchmarks-switcher") mountBenchmarksSwitcher(host);
   });
   return () => {
     for (const fn of cleanups) fn();
@@ -885,4 +887,135 @@ function mountCvColorMorphDemo(host: HTMLElement) {
   });
 
   redraw();
+}
+
+// ============================================================================
+// 4. INTERACTIVE HARDWARE TARGET SWITCHER FOR BENCHMARKS (Eidos vs NAPA vs OpenCV)
+// ============================================================================
+
+function escapeBenchHtml(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function mountBenchmarksSwitcher(host: HTMLElement): void {
+  let activeId: BenchTargetId = "x86-ref";
+
+  const render = () => {
+    const profile = BENCHMARK_TARGETS.find((t) => t.id === activeId) ?? BENCHMARK_TARGETS[0]!;
+    const tabsHtml = BENCHMARK_TARGETS.map(
+      (t) =>
+        `<button type="button" class="pd-bench-tab${t.id === profile.id ? " active" : ""}" data-bench-target="${t.id}" aria-pressed="${t.id === profile.id}">
+          <span>${escapeBenchHtml(t.label)}</span>
+          <span class="pd-tag">${escapeBenchHtml(t.shortLabel)}</span>
+        </button>`,
+    ).join("");
+
+    const barsHtml = profile.highlights
+      .map(
+        (h) => `
+      <div class="pd-bench-row">
+        <div class="pd-bench-hdr">
+          <span>${escapeBenchHtml(h.resolution)}</span>
+          <span class="pd-bench-speedup">${escapeBenchHtml(h.speedup)}</span>
+        </div>
+        ${h.engines
+          .map((e) => {
+            const cls = e.variant === "opencv" ? " alt" : e.variant === "napa" ? " napa" : "";
+            return `<div class="pd-bench-track">
+              <span>${escapeBenchHtml(e.label)}</span>
+              <div class="pd-bench-bar-bg"><div class="pd-bench-bar${cls}" style="width:${e.pct}%"></div></div>
+              <span class="pd-bench-val">${escapeBenchHtml(e.fpsText)}</span>
+            </div>`;
+          })
+          .join("")}
+      </div>`,
+      )
+      .join("");
+
+    const atRowsHtml = profile.apriltagRows
+      .map(
+        (r) => `<tr>
+          <td><code>${escapeBenchHtml(r.resolution)}</code></td>
+          <td><code>${escapeBenchHtml(r.eidosFull)}</code></td>
+          <td><code>${escapeBenchHtml(r.eidosTracked)}</code></td>
+          <td><code>${escapeBenchHtml(r.napa)}</code></td>
+          <td><code>${escapeBenchHtml(r.opencv)}</code></td>
+          <td><strong>${escapeBenchHtml(r.speedup)}</strong></td>
+          <td><code>${escapeBenchHtml(r.peakRss)}</code></td>
+        </tr>`,
+      )
+      .join("");
+
+    const workRowsHtml = profile.workloadRows
+      .map(
+        (w) => `<tr>
+          <td><strong>${escapeBenchHtml(w.workload)}</strong></td>
+          <td><code>${escapeBenchHtml(w.resolution)}</code></td>
+          <td><code>${escapeBenchHtml(w.eidos)}</code></td>
+          <td><code>${escapeBenchHtml(w.napa)}</code></td>
+          <td><code>${escapeBenchHtml(w.opencv)}</code></td>
+          <td>${escapeBenchHtml(w.notes)}</td>
+        </tr>`,
+      )
+      .join("");
+
+    host.innerHTML = `
+      <div class="pd-bench-switcher" data-bench-active="${profile.id}">
+        <div class="pd-bench-tabs" role="tablist" aria-label="Benchmark hardware target">
+          ${tabsHtml}
+        </div>
+        <div class="pd-bench-meta">
+          <div><strong>${escapeBenchHtml(profile.label)}</strong> — ${escapeBenchHtml(profile.hostInfo)}</div>
+          <span class="pd-tag">${escapeBenchHtml(profile.badge)}</span>
+        </div>
+        <div class="pd-callout">${escapeBenchHtml(profile.statusNote)}</div>
+        <div class="pd-bench-bars">${barsHtml}</div>
+        <div class="pd-table-wrap">
+          <table class="pd-table">
+            <thead>
+              <tr>
+                <th>Resolution</th>
+                <th>Eidos Full AVG / P99 (FPS)</th>
+                <th>Eidos Tracked AVG / P99 (FPS)</th>
+                <th>NAPA (zwatx/NAPA)</th>
+                <th>OpenCV 4.13 AVG / P99 (FPS)</th>
+                <th>Speedup</th>
+                <th>Peak RSS</th>
+              </tr>
+            </thead>
+            <tbody>${atRowsHtml}</tbody>
+          </table>
+        </div>
+        <div class="pd-table-wrap">
+          <table class="pd-table">
+            <thead>
+              <tr>
+                <th>Workload</th>
+                <th>Resolution</th>
+                <th>Eidos AVG / P99 (FPS)</th>
+                <th>NAPA (zwatx/NAPA)</th>
+                <th>OpenCV 4.13 (FPS)</th>
+                <th>Notes</th>
+              </tr>
+            </thead>
+            <tbody>${workRowsHtml}</tbody>
+          </table>
+        </div>
+      </div>`;
+  };
+
+  host.addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>("[data-bench-target]");
+    if (!btn) return;
+    const next = btn.dataset.benchTarget as BenchTargetId | undefined;
+    if (!next || next === activeId) return;
+    activeId = next;
+    render();
+  });
+
+  render();
 }

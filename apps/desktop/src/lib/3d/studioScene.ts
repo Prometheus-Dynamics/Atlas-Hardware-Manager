@@ -179,6 +179,7 @@ let razeGlbTemplatePromise: Promise<THREE.Group | null> | null = null;
 let systemcoreGlbTemplatePromise: Promise<{ group: THREE.Group; edges: Map<string, THREE.EdgesGeometry> } | null> | null = null;
 type SharedSystemcoreMats = {
   body: THREE.MeshStandardMaterial;
+  multi: THREE.MeshStandardMaterial[];
   edgeLine: THREE.LineBasicMaterial;
 };
 let cachedSystemcoreMats: SharedSystemcoreMats | null = null;
@@ -1345,25 +1346,298 @@ function makeBrushedAnodizedTextures(): { map: THREE.CanvasTexture; roughnessMap
   return { map: markShared(map), roughnessMap: markShared(roughnessMap) };
 }
 
+function makeSystemcoreTopSilkscreenTexture(): { map: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture } {
+  const W = 2048;
+  const H = 1080;
+  const c = document.createElement("canvas");
+  c.width = W;
+  c.height = H;
+  const ctx = c.getContext("2d")!;
+
+  const rc = document.createElement("canvas");
+  rc.width = W;
+  rc.height = H;
+  const rctx = rc.getContext("2d")!;
+
+  // 1. Textured dark charcoal powder-coated anodized aluminum base (matches official Beta & unboxing photos)
+  ctx.fillStyle = "#31353c";
+  ctx.fillRect(0, 0, W, H);
+  rctx.fillStyle = "#969696"; // Matte anodized roughness (~0.58)
+  rctx.fillRect(0, 0, W, H);
+
+  // Subtle realistic micro-grain powder-coat speckle
+  let seed = 0x51a7c0de;
+  const rand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  for (let i = 0; i < 18000; i++) {
+    const x = Math.floor(rand() * W);
+    const y = Math.floor(rand() * H);
+    const bright = rand() > 0.5;
+    ctx.fillStyle = bright ? "rgba(255,255,255,0.032)" : "rgba(0,0,0,0.045)";
+    ctx.fillRect(x, y, 2, 2);
+  }
+
+  // Subtle inner chamfer border outline
+  ctx.strokeStyle = "rgba(255,255,255,0.08)";
+  ctx.lineWidth = 4;
+  ctx.strokeRect(18, 18, W - 36, H - 36);
+
+  // 2. Top-row dark port recesses & crisp white silkscreen markings (Beta layout)
+  const drawDarkSlot = (x: number, y: number, w: number, h: number, r = 8) => {
+    ctx.fillStyle = "#101319";
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, r);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255,255,255,0.16)";
+    ctx.lineWidth = 3;
+    ctx.stroke();
+  };
+
+  // CONF pinhole + PWR/BRIDGE + LINK USB-C + 5 CAN BUS (S0..S4)
+  ctx.fillStyle = "#0e1116";
+  ctx.beginPath();
+  ctx.arc(W * 0.145, H * 0.115, 22, 0, Math.PI * 2);
+  ctx.fill();
+  drawDarkSlot(W * 0.195, H * 0.045, W * 0.075, H * 0.165, 10);
+  drawDarkSlot(W * 0.305, H * 0.045, W * 0.115, H * 0.145, 20);
+  // Metallic USB-C tongue inside LINK
+  ctx.fillStyle = "#9ca3af";
+  ctx.beginPath();
+  ctx.roundRect(W * 0.326, H * 0.098, W * 0.072, H * 0.036, 12);
+  ctx.fill();
+
+  const canXs = [0.465, 0.558, 0.651, 0.744, 0.837];
+  canXs.forEach((ux, i) => {
+    drawDarkSlot(W * ux, H * 0.048, W * 0.068, H * 0.132, 8);
+    // Crisp silver pin highlights inside CAN jack
+    ctx.fillStyle = "#cbd5e1";
+    ctx.fillRect(W * (ux + 0.018), H * 0.085, 12, 24);
+    ctx.fillRect(W * (ux + 0.042), H * 0.085, 12, 24);
+    ctx.fillStyle = "#e2e8f0";
+    ctx.font = "600 24px 'IBM Plex Sans', system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(`S${i}`, W * (ux + 0.034), H * 0.215);
+  });
+
+  // 3. Center recessed glossy OLED bezel + Green PWR, Yellow MODE, Red STATUS LED bars
+  ctx.fillStyle = "#07090d";
+  ctx.beginPath();
+  ctx.roundRect(W * 0.295, H * 0.31, W * 0.255, H * 0.235, 16);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(255,255,255,0.14)";
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  rctx.fillStyle = "#181818"; // Glossy glass roughness
+  rctx.fillRect(W * 0.295, H * 0.31, W * 0.255, H * 0.235);
+
+  // LED indicator bars (PWR green, MODE yellow, STATUS red) cleanly centered inside bezel
+  const leds: [number, string, string][] = [
+    [0.335, "#22c55e", "PWR"],
+    [0.398, "#eab308", "MODE"],
+    [0.461, "#ef4444", "STATUS"],
+  ];
+  ctx.textAlign = "right";
+  ctx.font = "600 22px 'IBM Plex Sans', system-ui, sans-serif";
+  for (const [vy, col, lbl] of leds) {
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.roundRect(W * 0.312, H * vy, W * 0.040, H * 0.036, 5);
+    ctx.fill();
+    ctx.fillStyle = "#cbd5e1";
+    ctx.fillText(lbl, W * 0.282, H * (vy + 0.028));
+  }
+  // Subtle recessed OLED viewport glass sheen
+  const oledGrad = ctx.createLinearGradient(W * 0.37, H * 0.33, W * 0.535, H * 0.52);
+  oledGrad.addColorStop(0, "#101622");
+  oledGrad.addColorStop(0.45, "#05070c");
+  oledGrad.addColorStop(1, "#0b111d");
+  ctx.fillStyle = oledGrad;
+  ctx.beginPath();
+  ctx.roundRect(W * 0.372, H * 0.332, W * 0.162, H * 0.19, 8);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(148,163,184,0.22)";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // 4. Bright brushed stainless-steel RJ45 Gigabit Ethernet jack (far right)
+  const rjX = W * 0.822;
+  const rjY = H * 0.295;
+  const rjW = W * 0.145;
+  const rjH = H * 0.250;
+  ctx.fillStyle = "#cbd5e1";
+  ctx.beginPath();
+  ctx.roundRect(rjX, rjY, rjW, rjH, 10);
+  ctx.fill();
+  rctx.fillStyle = "#3c3c3c";
+  rctx.fillRect(rjX, rjY, rjW, rjH);
+  // Inner Ethernet cavity + gold pins + green/amber link LEDs
+  ctx.fillStyle = "#181c23";
+  ctx.beginPath();
+  ctx.roundRect(rjX + 36, rjY + 34, rjW - 58, rjH - 68, 6);
+  ctx.fill();
+  ctx.fillStyle = "#d97706";
+  for (let p = 0; p < 8; p++) {
+    ctx.fillRect(rjX + 52 + p * 22, rjY + 52, 8, 44);
+  }
+  ctx.fillStyle = "#22c55e";
+  ctx.fillRect(rjX + rjW - 22, rjY + 26, 12, 26);
+  ctx.fillStyle = "#f59e0b";
+  ctx.fillRect(rjX + rjW - 22, rjY + rjH - 52, 12, 26);
+
+  // 5. Bottom-row RSL + 6 SMART I/O + 4 Blue USB 3.0 Type-A + 2 Brass Inserts + 2 I2C
+  drawDarkSlot(W * 0.055, H * 0.725, W * 0.068, H * 0.155, 8);
+  for (let i = 0; i < 6; i++) {
+    const ux = 0.165 + i * 0.058;
+    drawDarkSlot(W * ux, H * 0.755, W * 0.048, H * 0.185, 6);
+    ctx.fillStyle = "#e2e8f0";
+    ctx.font = "600 24px 'IBM Plex Sans', system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(String(i), W * (ux + 0.024), H * 0.735);
+  }
+
+  // Raised USB 3.0 quad housing + royal blue USB 3.0 tongues
+  ctx.fillStyle = "#23272f";
+  ctx.beginPath();
+  ctx.roundRect(W * 0.565, H * 0.695, W * 0.285, H * 0.245, 14);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(255,255,255,0.16)";
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  for (let i = 0; i < 4; i++) {
+    const ux = 0.588 + i * 0.066;
+    drawDarkSlot(W * ux, H * 0.728, W * 0.046, H * 0.185, 5);
+    // Authentic royal-blue USB 3.0 tongue
+    ctx.fillStyle = "#2563eb";
+    ctx.fillRect(W * (ux + 0.008), H * 0.745, W * 0.014, H * 0.15);
+    // Silver shell rim
+    ctx.strokeStyle = "#cbd5e1";
+    ctx.lineWidth = 4;
+    ctx.strokeRect(W * ux, H * 0.728, W * 0.046, H * 0.185);
+    ctx.fillStyle = "#e2e8f0";
+    ctx.font = "600 24px 'IBM Plex Sans', system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(String(i), W * (ux + 0.023), H * 0.672);
+  }
+
+  // 2 Brass/Gold heat-set inserts flanking the USB-A bank (matching Beta hardware)
+  for (const bx of [0.542, 0.872]) {
+    ctx.fillStyle = "#d4a017";
+    ctx.beginPath();
+    ctx.arc(W * bx, H * 0.885, 22, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#111318";
+    ctx.beginPath();
+    ctx.arc(W * bx, H * 0.885, 11, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 2 I2C ports (bottom right)
+  for (let i = 0; i < 2; i++) {
+    const ux = 0.865 + i * 0.048;
+    drawDarkSlot(W * ux, H * 0.675, W * 0.040, H * 0.175, 6);
+    ctx.fillStyle = "#e2e8f0";
+    ctx.font = "600 22px 'IBM Plex Sans', system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(String(i), W * (ux + 0.02), H * 0.652);
+  }
+
+  // 6. Crisp white port silkscreen labels (let the real 3D debossed CAD FIRST & LIMELIGHT SYSTEMCORE relief shine cleanly without double-vision)
+  ctx.fillStyle = "#f1f5f9";
+  ctx.textAlign = "center";
+  ctx.font = "700 24px 'IBM Plex Sans', system-ui, sans-serif";
+  ctx.fillText("CONF", W * 0.145, H * 0.198);
+  ctx.fillText("PWR / BRIDGE", W * 0.232, H * 0.256);
+  ctx.fillText("LINK", W * 0.362, H * 0.232);
+  ctx.fillText("CAN BUS", W * 0.651, H * 0.264);
+  ctx.fillText("RSL", W * 0.089, H * 0.695);
+  ctx.fillText("SMART I/O", W * 0.34, H * 0.675);
+  ctx.fillText("USB", W * 0.708, H * 0.625);
+  ctx.fillText("I²C", W * 0.908, H * 0.608);
+
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 8;
+  map.needsUpdate = true;
+
+  const roughnessMap = new THREE.CanvasTexture(rc);
+  roughnessMap.anisotropy = 4;
+  roughnessMap.needsUpdate = true;
+
+  return { map: markShared(map), roughnessMap: markShared(roughnessMap) };
+}
+
 function getSystemcoreMaterials(): SharedSystemcoreMats {
   if (!cachedSystemcoreMats) {
-    const brushed = makeBrushedAnodizedTextures();
+    const topTex = makeSystemcoreTopSilkscreenTexture();
+    const body = markShared(
+      new THREE.MeshStandardMaterial({
+        color: 0x353942,
+        roughness: 0.52,
+        metalness: 0.28,
+        envMapIntensity: 0.9,
+      }),
+    );
+    const topFace = markShared(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: topTex.map,
+        roughnessMap: topTex.roughnessMap,
+        roughness: 0.62,
+        metalness: 0.18,
+        envMapIntensity: 0.85,
+      }),
+    );
+    const rj45Metal = markShared(
+      new THREE.MeshStandardMaterial({
+        color: 0xd8e0ea,
+        roughness: 0.24,
+        metalness: 0.84,
+        envMapIntensity: 1.15,
+      }),
+    );
+    const oledGlass = markShared(
+      new THREE.MeshStandardMaterial({
+        color: 0x05070c,
+        roughness: 0.08,
+        metalness: 0.12,
+        envMapIntensity: 1.25,
+      }),
+    );
+    const usbBlue = markShared(
+      new THREE.MeshStandardMaterial({
+        color: 0x1d4ed8,
+        roughness: 0.34,
+        metalness: 0.18,
+        envMapIntensity: 0.9,
+      }),
+    );
+    const portRecess = markShared(
+      new THREE.MeshStandardMaterial({
+        color: 0x11141b,
+        roughness: 0.72,
+        metalness: 0.12,
+        envMapIntensity: 0.55,
+      }),
+    );
+    const backplate = markShared(
+      new THREE.MeshStandardMaterial({
+        color: 0x454c57,
+        roughness: 0.36,
+        metalness: 0.62,
+        envMapIntensity: 1.0,
+      }),
+    );
     cachedSystemcoreMats = {
-      body: markShared(
-        new THREE.MeshStandardMaterial({
-          color: 0xdbe3ee,
-          map: brushed.map,
-          roughnessMap: brushed.roughnessMap,
-          roughness: 0.42,
-          metalness: 0.3,
-          envMapIntensity: 0.92,
-        }),
-      ),
+      body,
+      // Indices match buildSystemcoreMultiMaterialGeometry groups 0..6
+      multi: [topFace, rj45Metal, oledGlass, usbBlue, portRecess, backplate, body],
       edgeLine: markShared(
         new THREE.LineBasicMaterial({
-          color: 0xcbd5e1,
+          color: 0x94a3b8,
           transparent: true,
-          opacity: 0.34,
+          opacity: 0.2,
         }),
       ),
     };
@@ -1371,36 +1645,93 @@ function getSystemcoreMaterials(): SharedSystemcoreMats {
   return cachedSystemcoreMats;
 }
 
-function ensureBoxProjectedUvs(geo: THREE.BufferGeometry): THREE.BufferGeometry {
-  if (geo.getAttribute("uv")) return geo;
+/**
+ * Generates planar top-face UVs and partitions the non-indexed SystemCore CAD triangles into
+ * 7 authentic physical material groups (top silkscreen, brushed stainless RJ45 cage, glossy OLED,
+ * royal-blue USB 3.0 recesses, dark connector banks, machined aluminum backplate, matte walls).
+ */
+function buildSystemcoreMultiMaterialGeometry(src: THREE.BufferGeometry): THREE.BufferGeometry {
+  const geo = src.index ? src.toNonIndexed() : src.clone();
+  geo.computeBoundingBox();
+  if (!geo.getAttribute("normal")) geo.computeVertexNormals();
+  const bb = geo.boundingBox!;
+  const minX = bb.min.x;
+  const minY = bb.min.y;
+  const minZ = bb.min.z;
+  const spanX = Math.max(1e-5, bb.max.x - minX);
+  const spanY = Math.max(1e-5, bb.max.y - minY);
+  const spanZ = Math.max(1e-5, bb.max.z - minZ);
+
   const pos = geo.getAttribute("position");
   const norm = geo.getAttribute("normal");
-  if (!pos) return geo;
-  const uvs = new Float32Array(pos.count * 2);
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const y = pos.getY(i);
-    const z = pos.getZ(i);
-    const ax = norm ? Math.abs(norm.getX(i)) : 0;
-    const ay = norm ? Math.abs(norm.getY(i)) : 0;
-    const az = norm ? Math.abs(norm.getZ(i)) : 1;
-    let u = 0;
-    let v = 0;
-    if (az >= ax && az >= ay) {
-      u = x / 0.1355 + 0.5;
-      v = y / 0.0715 + 0.5;
-    } else if (ax >= ay) {
-      u = y / 0.0715 + 0.5;
-      v = z / 0.0286 + 0.5;
-    } else {
-      u = x / 0.1355 + 0.5;
-      v = z / 0.0286 + 0.5;
+  const triCount = Math.floor(pos.count / 3);
+
+  const buckets: number[][] = [[], [], [], [], [], [], []];
+  for (let t = 0; t < triCount; t++) {
+    const i0 = t * 3;
+    const cx = (pos.getX(i0) + pos.getX(i0 + 1) + pos.getX(i0 + 2)) / 3;
+    const cy = (pos.getY(i0) + pos.getY(i0 + 1) + pos.getY(i0 + 2)) / 3;
+    const cz = (pos.getZ(i0) + pos.getZ(i0 + 1) + pos.getZ(i0 + 2)) / 3;
+    const nz = (norm.getZ(i0) + norm.getZ(i0 + 1) + norm.getZ(i0 + 2)) / 3;
+    const u = (cx - minX) / spanX;
+    const v = (cy - minY) / spanY;
+    const zn = (cz - minZ) / spanZ;
+
+    let matIdx = 6; // Default matte charcoal anodized walls
+    if (nz < -0.72 && zn < 0.25) {
+      matIdx = 5; // Machined satin aluminum backplate
+    } else if (u >= 0.81 && u <= 0.97 && v >= 0.45 && v <= 0.74 && zn > 0.45) {
+      matIdx = nz > 0.75 && zn > 0.88 ? 0 : 1; // Stainless RJ45 cage walls + textured top
+    } else if (u >= 0.36 && u <= 0.55 && v >= 0.46 && v <= 0.69 && zn > 0.45 && zn < 0.84) {
+      matIdx = 2; // Glossy recessed OLED glass
+    } else if (u >= 0.57 && u <= 0.85 && v >= 0.06 && v <= 0.30 && zn > 0.32 && zn < 0.72) {
+      matIdx = 3; // Royal-blue USB 3.0 recessed tongues only (keeps outer quad bezel clean charcoal)
+    } else if (nz > 0.68 && zn > 0.58) {
+      matIdx = 0; // Top face with high-DPI planar-UV silkscreen
+    } else if (zn > 0.25 && zn < 0.82 && (v > 0.78 || v < 0.28)) {
+      matIdx = 4; // Recessed top/bottom connector interiors
     }
-    uvs[i * 2] = u;
-    uvs[i * 2 + 1] = v;
+    buckets[matIdx]!.push(t);
   }
-  geo.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
-  return geo;
+
+  const outPos = new Float32Array(triCount * 9);
+  const outNorm = new Float32Array(triCount * 9);
+  const outUv = new Float32Array(triCount * 6);
+
+  const outGeo = new THREE.BufferGeometry();
+  let vertCursor = 0;
+  for (let m = 0; m < buckets.length; m++) {
+    const list = buckets[m]!;
+    const startVert = vertCursor;
+    for (let k = 0; k < list.length; k++) {
+      const t = list[k]!;
+      const srcBase = t * 3;
+      for (let c = 0; c < 3; c++) {
+        const si = srcBase + c;
+        const px = pos.getX(si);
+        const py = pos.getY(si);
+        const pz = pos.getZ(si);
+        outPos[vertCursor * 3] = px;
+        outPos[vertCursor * 3 + 1] = py;
+        outPos[vertCursor * 3 + 2] = pz;
+        outNorm[vertCursor * 3] = norm.getX(si);
+        outNorm[vertCursor * 3 + 1] = norm.getY(si);
+        outNorm[vertCursor * 3 + 2] = norm.getZ(si);
+        outUv[vertCursor * 2] = (px - minX) / spanX;
+        outUv[vertCursor * 2 + 1] = (py - minY) / spanY;
+        vertCursor++;
+      }
+    }
+    if (list.length > 0) {
+      outGeo.addGroup(startVert, list.length * 3, m);
+    }
+  }
+
+  outGeo.setAttribute("position", new THREE.BufferAttribute(outPos, 3));
+  outGeo.setAttribute("normal", new THREE.BufferAttribute(outNorm, 3));
+  outGeo.setAttribute("uv", new THREE.BufferAttribute(outUv, 2));
+  geo.dispose();
+  return outGeo;
 }
 
 function getSystemcoreTemplate(): Promise<{ group: THREE.Group; edges: Map<string, THREE.EdgesGeometry> } | null> {
@@ -1416,8 +1747,10 @@ function getSystemcoreTemplate(): Promise<{ group: THREE.Group; edges: Map<strin
           if (mesh.isMesh) {
             const key = mesh.name || `sc_${idx++}`;
             mesh.userData.scEdgeKey = key;
-            mesh.geometry = markShared(ensureBoxProjectedUvs(toCreasedNormals(mesh.geometry, Math.PI / 6)));
-            edges.set(key, markShared(new THREE.EdgesGeometry(mesh.geometry, 30)));
+            const creased = toCreasedNormals(mesh.geometry, Math.PI / 6);
+            mesh.geometry = markShared(buildSystemcoreMultiMaterialGeometry(creased));
+            creased.dispose();
+            edges.set(key, markShared(new THREE.EdgesGeometry(mesh.geometry, 35)));
             for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) markShared(m);
           }
         });
@@ -1429,10 +1762,10 @@ function getSystemcoreTemplate(): Promise<{ group: THREE.Group; edges: Map<strin
 }
 
 /**
- * Loads the official WPILib SystemCore CAD mesh (`/models/systemcore.glb`, 135.5 x 71.5 x 28.6 mm,
- * centered at (0,0,0) with +Z top face) with clean brushed anodized gunmetal aluminum PBR shading
- * (metalness 0.30, roughness 0.42 so it never crushes to black in dark/light theme or software GL)
- * and optional crisp 30 deg CAD crease lines — zero artificial floating overlays or proxy boxes.
+ * Loads the official WPILib SystemCore CAD mesh (`/models/systemcore.glb`, 135.4 x 71.6 x 28.6 mm,
+ * centered at (0,0,0) with +Z top face) with multi-material PBR shading (matte textured charcoal
+ * housing, planar-UV silkscreen top face, glossy recessed OLED + PWR/MODE/STATUS LEDs, brushed
+ * stainless RJ45 cage, royal-blue USB 3.0 ports, brass inserts, and machined aluminum backplate).
  */
 export async function loadSystemcoreMesh(opts: SystemcoreMeshOptions = {}): Promise<THREE.Group> {
   const edgeLines = opts.edgeLines ?? true;
@@ -1446,7 +1779,7 @@ export async function loadSystemcoreMesh(opts: SystemcoreMeshOptions = {}): Prom
     instance.traverse((node) => {
       const mesh = node as THREE.Mesh;
       if (!mesh.isMesh) return;
-      mesh.material = mats.body;
+      mesh.material = mats.multi;
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       if (edgeLines) {

@@ -32,7 +32,11 @@ export type VisualId =
   | "elasticCameraPublisher"
   | "diagnosticsFlow";
 
-export type WidgetId = "led-rings-showcase" | "cv-filters-demo" | "cv-color-morph-demo";
+export type WidgetId =
+  | "led-rings-showcase"
+  | "cv-filters-demo"
+  | "cv-color-morph-demo"
+  | "benchmarks-switcher";
 
 export type MediaCallout = {
   /** Target point X/Y in percentage (0–100) on the image */
@@ -42,6 +46,8 @@ export type MediaCallout = {
   lx: number;
   ly: number;
   label: string;
+  /** Optional semantic color accent: ok (emerald/green), warn (amber/red warning), or default accent */
+  tone?: "ok" | "warn" | "accent";
 };
 
 export type DocMediaFigure = {

@@ -34,10 +34,10 @@ export const ATLAS_PAGES: DocPage[] = [
       },
       {
         id: "navigation-ergonomics",
-        heading: "Collapsible Sidebar & Command Palette",
+        heading: "Collapsible Sidebar, Hover Flyouts & Command Palette",
         html: `
 <ul>
-  <li><strong>Collapsible Left Rail:</strong> Click the sidebar toggle icon in the top title bar (or bottom of the sidebar) to collapse the navigation rail into a compact <code>50 px</code> icon strip — giving maximum canvas room to the 3D Localization viewport, Pipeline Studio, and Embedded Docs on 13-inch pit laptops. Your state persists across launches.</li>
+  <li><strong>Collapsible Left Rail (<code>60 px</code>):</strong> Click the sidebar toggle beside the top-left Prometheus flame (or at the bottom of the sidebar) to collapse the rail into a compact <code>60 px</code> strip with distinct device-type icons, 2-character monogram badges (<code>R1</code>, <code>SC</code>, <code>BL</code>), corner status indicators, and rich hover flyout cards showing full board name, status, IP, and slot. The device list scrolls cleanly inside the rail even in compact windowed layouts (<code>1024×680</code>).</li>
   <li><strong>Command Palette (<code>Ctrl+K</code> / <code>⌘K</code>):</strong> Jump instantly to any board, workspace panel, action, or recovery command without touching the mouse.</li>
   <li><strong>Device Identity &amp; Status:</strong> Boards publishing family and serial identifiers key on <code>family:serial</code>; standard Orion nodes without Lemnos (such as a driver station PC or external controller) appear normally using their Orion key fingerprint.</li>
 </ul>`,
@@ -181,24 +181,25 @@ export const ATLAS_PAGES: DocPage[] = [
     sections: [
       {
         id: "workflow",
-        heading: "Editing, Validating & Hot-Deploying Graphs",
+        heading: "Editing, Validating, Live AI Models & Hot-Deploying Graphs",
         html: `
 <ol>
-  <li><strong>Start from a Preset or Blank Canvas:</strong> Choose a turnkey preset (such as <code>apriltag-live</code>, <code>stereo-depth-live</code>, or <code>stereo-mapping-3d-live</code>) or drag nodes from the categorized Eidos / Styx / Lemnos / HeliOS palette.</li>
+  <li><strong>Start from a Preset or Blank Canvas:</strong> Choose a turnkey preset (<code>apriltag-live</code>, <code>stereo-depth-live</code>, <code>stereo-mapping-3d-live</code>, <code>ml-detect-live</code>, or <code>ml-classify-live</code>) or drag nodes from the categorized Eidos / Styx / Lemnos / HeliOS palette.</li>
+  <li><strong>One-Click AI / ML Models:</strong> Click <strong>Models</strong> in the Pipelines toolbar to upload <code>.tflite</code> / <code>.onnx</code> models and <code>labels.txt</code> directly to <code>/api/models</code>, then click <strong>Run on Camera</strong> next to any model to auto-build, wire, and hot-deploy a live detector or classifier with color-coded 2D bounding boxes and Top-K probability bars overlaid right on the camera feed.</li>
   <li><strong>Typed Port Wiring:</strong> Ports are color-coded by payload type (<code>Frame</code>, <code>Mask</code>, <code>Detections</code>, <code>Pose</code>, <code>Scalar</code>, <code>Bool</code>). Atlas rejects incompatible wires before deployment.</li>
-  <li><strong>Live Parameter Tuning:</strong> Adjust thresholds, morphology kernels, exposure, or fusion weights in the right-hand inspector and see results immediately on the preview stage.</li>
-  <li><strong>Hot Deploy:</strong> Clicking <strong>Deploy</strong> swaps the active Daedalus graph atomically without rebooting the board or dropping NetworkTables / Orion connections.</li>
+  <li><strong>Live Parameter Tuning &amp; Hot Deploy:</strong> Adjust thresholds, morphology kernels, confidence cutoffs, or fusion weights in the right-hand inspector and click <strong>Deploy</strong> to swap the active Daedalus graph atomically without rebooting the board or dropping NetworkTables / Orion connections.</li>
 </ol>`,
       },
       {
         id: "microsecond-heatmap",
-        heading: "Per-Node Microsecond Profiling",
+        heading: "Per-Node Microsecond Profiling & Latency Troubleshooting",
         html: `
-<p>Every node renders its rolling execution time in microseconds (<code>µs</code>) with a green/amber/red thermal badge. To hold a rock-solid <strong>100 FPS</strong> on Raze, keep total graph compute under <code>9,500 µs</code> (9.5 ms). Common quick wins when optimizing custom graphs:</p>
+<p>Every node renders its rolling execution time in microseconds (<code>µs</code>) with a green/amber/red thermal badge. To hold a rock-solid <strong>100 FPS</strong> on Raze, keep total graph compute under <code>9,500 µs</code> (9.5 ms):</p>
 <ul>
   <li>Convert to luma (<code>eidos:color.to_luma</code>) once at the start of the graph instead of inside multiple branches.</li>
   <li>Downscale (<code>eidos:geometry.resize</code>) or ROI-crop (<code>eidos:geometry.crop</code>) before expensive morphological or stereo operators.</li>
   <li>Use <code>eidos:detectors.aruco_tracked</code> to track confirmed tags across consecutive frames using local search windows.</li>
+  <li><strong>If an AI node shows high ms on CPU:</strong> Switch to an <strong>INT8 quantized</strong> <code>.tflite</code> model (<code>320×320</code> or <code>640×640</code>) or plug an Edge TPU NPU and keep <code>accelerator = auto</code>.</li>
 </ul>`,
       },
     ],
@@ -248,20 +249,20 @@ export const ATLAS_PAGES: DocPage[] = [
       },
       {
         id: "depth-3d-studio",
-        heading: "Dedicated Depth & 3D Map Studio",
+        heading: "Dedicated Depth & 3D Map Studio (Depth Overlay, Split View & 3D Cloud)",
         html: `
-<p>Stereo depth point clouds and 3D feature reconstruction live on their own dedicated <strong>Depth &amp; 3D Map</strong> board tab beside Localization:</p>
+<p>Stereo depth, monocular depth, and 3D feature reconstruction live on their own dedicated <strong>Depth &amp; 3D Map</strong> board tab beside Localization with three instant viewing modes:</p>
 <ul>
-  <li><strong>Automatic Optical &amp; FLU Alignment:</strong> Converts Eidos optical-frame depth clouds (<code>+X right, +Y down, +Z forward</code>) and FLU rig maps cleanly into an upright Y-up studio frame centered straight ahead of the sensor frustum.</li>
-  <li><strong>Multi-Frame Accumulation Ring Buffer:</strong> Switch between <code>Live (1 frame)</code> and <code>10f / 25f / 60f</code> accumulation to sweep a stereo camera into a dense 3D reconstruction, with <strong>Pause/Resume</strong>, <strong>Clear</strong>, <strong>Point Size (1–8 px)</strong>, <strong>Near/Far Depth Clip</strong>, and <strong>Turbo / Height / RGB</strong> color modes.</li>
-  <li><strong>Quick Presets, 2D Stereo PiP &amp; ASCII <code>.ply</code> Export:</strong> Switch between <code>Stereo Depth</code>, <code>Stereo 3D Map</code>, <code>Mono Depth</code>, and <code>3D Mapping</code> in one click, monitor the live 2D stereo feed in the corner PiP, and download your reconstructed cloud as standard ASCII <code>.ply</code> for Blender, MeshLab, or CloudCompare.</li>
+  <li><strong>Depth Overlay (Default):</strong> Meshes a live semi-transparent bilinear metric depth heatmap directly over the camera image (consuming dense <code>depth.grid_b64</code> or projected sparse points) with an <strong>Overlay Blend</strong> opacity slider (default <code>55%</code>), 4 scientific colormaps (<strong>Turbo / Inferno / Magma / Gray</strong>), a <strong>live cursor metric crosshair</strong> reading exact distance in meters as you hover any object, and a calibrated min/max gradient legend bar.</li>
+  <li><strong>Split View:</strong> Displays the live 2D Depth Overlay side-by-side with the interactive 3D Point Cloud so you can correlate image pixels with 3D geometry in real time.</li>
+  <li><strong>Calm 3D Point Cloud:</strong> Automatically converts Eidos optical-frame clouds (<code>+X right, +Y down, +Z forward</code>) and FLU rig maps into an upright Y-up studio frame with calm <code>2.0 px</code> points, soft 95th-percentile outlier clamping, metric floor distance rings (<code>0.5 m / 1.0 m / 2.0 m / 3.0 m</code>), <code>Live / 10f / 25f / 60f</code> accumulation, <strong>Near/Far Depth Clip</strong>, and standard ASCII <code>.ply</code> export for Blender, MeshLab, or CloudCompare.</li>
 </ul>`,
         media: [
           {
             file: "ui-depth3d.webp",
-            alt: "Atlas dedicated Depth & 3D Map Studio workspace with reconstruction controls and telemetry",
+            alt: "Atlas dedicated Depth & 3D Map Studio workspace showing Depth Overlay default mode, colormap selector, blend slider, and telemetry",
             badge: "Depth & 3D Map",
-            caption: "Dedicated Depth & 3D Map Studio with quick stereo/SLAM presets, accumulation buffer, depth clip sliders, and .PLY export.",
+            caption: "Dedicated Depth & 3D Map Studio defaulting to live metric Depth Overlay with Turbo/Inferno/Magma/Gray colormaps, Split View, and 3D Point Cloud.",
           },
         ],
       },

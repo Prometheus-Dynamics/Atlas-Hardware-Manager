@@ -170,14 +170,17 @@ export function mountPrometheusDocs(root: HTMLElement, opts: DocsMountOptions = 
         const ty = c.y * 6.25;
         const lx = c.lx * 10;
         const ly = c.ly * 6.25;
-        const w = Math.max(88, c.label.length * 7.2 + 18);
+        const w = Math.max(88, c.label.length * 7.2 + 20);
         const rx = Math.max(8, Math.min(1000 - w - 8, lx - w / 2));
         const ry = Math.max(8, Math.min(625 - 26, ly - 13));
+        const toneCls = c.tone === "ok" ? " pd-co-ok" : c.tone === "warn" ? " pd-co-warn" : "";
         return `
-          <line class="pd-co-line" x1="${tx}" y1="${ty}" x2="${rx + w / 2}" y2="${ry + 13}" />
-          <circle class="pd-co-dot" cx="${tx}" cy="${ty}" r="5.5" />
-          <rect class="pd-co-pill" x="${rx}" y="${ry}" width="${w}" height="24" rx="2" />
-          <text class="pd-co-txt" x="${rx + w / 2}" y="${ry + 15.5}" text-anchor="middle">${escapeHtml(c.label)}</text>`;
+          <g class="pd-co-item${toneCls}">
+            <line class="pd-co-line" x1="${tx}" y1="${ty}" x2="${rx + w / 2}" y2="${ry + 13}" />
+            <circle class="pd-co-dot" cx="${tx}" cy="${ty}" r="5.5" />
+            <rect class="pd-co-pill" x="${rx}" y="${ry}" width="${w}" height="24" rx="2" />
+            <text class="pd-co-txt" x="${rx + w / 2}" y="${ry + 15.5}" text-anchor="middle">${escapeHtml(c.label)}</text>
+          </g>`;
       })
       .join("");
     return `<svg class="pd-callout-svg" viewBox="0 0 1000 625" preserveAspectRatio="none" aria-hidden="true">${items}</svg>`;

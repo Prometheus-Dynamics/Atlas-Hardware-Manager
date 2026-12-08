@@ -11,6 +11,7 @@
   import Notice from "../ui/Notice.svelte";
   import StudioControl from "../ui/StudioControl.svelte";
   import HelpTip from "../ui/HelpTip.svelte";
+  import MlOverlay, { type MlPayload } from "./MlOverlay.svelte";
   import { call } from "../api/client";
   import { IS_WEB_MODE } from "../api/mode";
   import { inventory, topic } from "../stores/app.svelte";
@@ -261,6 +262,63 @@
     notice = { tone: "info", text: `Copied ${entry.path} (add a YOLO Detect or Classifier node to auto-fill).` };
   }
 
+  async function runModelOnCamera(entry: BoardModelEntry) {
+    const isClassify = /classif|mobilenet|efficientnet|resnet/i.test(entry.name);
+    const presetId: TemplateKey = isClassify ? "ml-classify-live" : "ml-detect-live";
+    const labelsEntry = boardModels.find((m) => m.kind === "labels");
+    const labelsPath = labelsEntry ? labelsEntry.path : "/data/models/labels.txt";
+
+    // Create or switch to a matching local pipeline graph configured with this model
+    let targetPipe = pipelines.find((p) => p.id === presetId);
+    if (!targetPipe) {
+      const built = buildTemplateGraph(`${presetId}_`, presetId);
+      const tpl = TEMPLATES.find((t) => t.id === presetId)!;
+      targetPipe = {
+        id: presetId,
+        name: tpl.name,
+        icon: tpl.icon,
+        color: tpl.color,
+        cameraIds: built.cameraIds,
+        nodes: built.nodes,
+        edges: built.edges,
+      };
+      pipelines = [...pipelines, targetPipe];
+    }
+    for (const node of targetPipe.nodes) {
+      const mp = node.params.find((p) => p.key === "model_path");
+      if (mp) mp.text = entry.path;
+      const lp = node.params.find((p) => p.key === "labels_path");
+      if (lp) lp.text = labelsPath;
+    }
+    activePipeId = targetPipe.id;
+    showModelsModal = false;
+
+    // Activate the ML preset directly on the board with the selected model_path & labels_path
+    if (online && daedalusRpcMissingFor !== boardId) {
+      try {
+        await call("board.pipeline.activate", {
+          id: boardId,
+          name: presetId,
+          model_path: entry.path,
+          labels_path: labelsPath,
+        });
+        runningPipeId = presetId;
+        hasLiveDaedalus = true;
+        notice = { tone: "ok", text: `Running ${entry.name} live via "${presetId}" on ${boardName}.` };
+        return;
+      } catch (err) {
+        if (!isRpcMissingError(err) && hasLiveDaedalus) {
+          notice = { tone: "err", text: `Could not activate "${presetId}": ${err instanceof Error ? err.message : String(err)}` };
+          return;
+        }
+      }
+    }
+    runningPipeId = presetId;
+    notice = { tone: "ok", text: `Configured "${presetId}" with ${entry.path}.` };
+  }
+
+  let liveMlPayload = $state<MlPayload | null>(null);
+
   type LiveDetection = {
     id: number;
     label: string;
@@ -294,6 +352,8 @@
     | "stereo-depth-live"
     | "mono-depth-live"
     | "mapping-3d-live"
+    | "ml-detect-live"
+    | "ml-classify-live"
     | "contour";
 
   const NODE_W = 204;
@@ -374,6 +434,24 @@
       color: "#14b8a6",
       nodesCount: 5,
       badge: "3D SLAM · Map",
+    },
+    {
+      id: "ml-detect-live",
+      name: "AI YOLO Object Detection",
+      desc: "Real-time YOLOv5/v8/v11 INT8 TFLite 2D object detection (`ml-detect-live`) on CPU or Edge TPU NPU.",
+      icon: "cube",
+      color: "#8b5cf6",
+      nodesCount: 3,
+      badge: "AI · YOLO 2D",
+    },
+    {
+      id: "ml-classify-live",
+      name: "AI Image Classification",
+      desc: "Real-time TFLite top-K image classification (`ml-classify-live`) with live probability bars on CPU or NPU.",
+      icon: "bolt",
+      color: "#7c3aed",
+      nodesCount: 3,
+      badge: "AI · Classify",
     },
     {
       id: "contour",
@@ -508,6 +586,34 @@
           { id: `${prefix}e1`, fromNode: `${prefix}1`, fromPort: 0, toNode: `${prefix}2`, toPort: 0, type: "Frame" },
           { id: `${prefix}e2`, fromNode: `${prefix}1`, fromPort: 1, toNode: `${prefix}2`, toPort: 1, type: "Frame" },
           { id: `${prefix}e3`, fromNode: `${prefix}2`, fromPort: 0, toNode: `${prefix}3`, toPort: 0, type: "Frame" },
+        ],
+      };
+    }
+    if (kind === "ml-detect-live") {
+      return {
+        cameraIds: ["cam0"],
+        nodes: [
+          makeNode(`${prefix}1`, "styx.camera_source", 24, 120, 920),
+          makeNode(`${prefix}2`, "eidos:ml.yolo_detect", 300, 120, 6800),
+          makeNode(`${prefix}3`, "eidos:export.detections_2d_json", 580, 120, 140),
+        ],
+        edges: [
+          { id: `${prefix}e1`, fromNode: `${prefix}1`, fromPort: 0, toNode: `${prefix}2`, toPort: 0, type: "Frame" },
+          { id: `${prefix}e2`, fromNode: `${prefix}2`, fromPort: 0, toNode: `${prefix}3`, toPort: 0, type: "Detections" },
+        ],
+      };
+    }
+    if (kind === "ml-classify-live") {
+      return {
+        cameraIds: ["cam0"],
+        nodes: [
+          makeNode(`${prefix}1`, "styx.camera_source", 24, 120, 920),
+          makeNode(`${prefix}2`, "eidos:ml.classify", 300, 120, 4200),
+          makeNode(`${prefix}3`, "eidos:export.detections_2d_json", 580, 120, 140),
+        ],
+        edges: [
+          { id: `${prefix}e1`, fromNode: `${prefix}1`, fromPort: 0, toNode: `${prefix}2`, toPort: 0, type: "Frame" },
+          { id: `${prefix}e2`, fromNode: `${prefix}2`, fromPort: 0, toNode: `${prefix}3`, toPort: 1, type: "Detections" },
         ],
       };
     }
@@ -1568,6 +1674,11 @@
   function takeResult(raw: unknown) {
     const sample = tryParseJson(raw);
     if (!sample || typeof sample !== "object") return;
+    if (sample.ml && typeof sample.ml === "object") {
+      liveMlPayload = sample.ml as MlPayload;
+    } else if (sample.active === false) {
+      liveMlPayload = null;
+    }
     if (sample.active !== true) {
       liveBoardDetections = null;
       return;
@@ -3211,6 +3322,9 @@
             {#if showOverlay && liveDetections.length > 0}
               {@render annotatedOverlaySvg(false)}
             {/if}
+            {#if showOverlay}
+              <MlOverlay ml={liveMlPayload} />
+            {/if}
 
             <div class="stage-hud mono">
               <span class="hud-pill {isActiveRunning ? 'ok' : 'neu'}">
@@ -3837,6 +3951,9 @@
                     {#if showOverlay && liveDetections.length > 0}
                       {@render annotatedOverlaySvg(!previewExpanded && floatW < 460)}
                     {/if}
+                    {#if showOverlay}
+                      <MlOverlay ml={liveMlPayload} compact={!previewExpanded && floatW < 460} />
+                    {/if}
                   </div>
 
                   {#if previewExpanded || floatW >= 500}
@@ -4120,6 +4237,17 @@
                 <div class="faint mono" style="font-size:11px">{entry.path} · {formatModelBytes(entry.size_bytes)}</div>
               </div>
               <div class="model-acts">
+                {#if entry.kind === "tflite" || entry.kind === "onnx"}
+                  <button
+                    type="button"
+                    class="btn sm pri"
+                    data-model-run={entry.name}
+                    title="Configure and activate live AI inference with this model"
+                    onclick={() => void runModelOnCamera(entry)}
+                  >
+                    <Icon name="play" />Run on Camera
+                  </button>
+                {/if}
                 <button
                   type="button"
                   class="btn sm"

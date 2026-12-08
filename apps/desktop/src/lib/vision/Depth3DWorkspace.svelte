@@ -1,12 +1,15 @@
 <script lang="ts">
-  // Dedicated Depth & 3D Feature Reconstruction Studio (`Depth3DWorkspace.svelte`):
-  // - Cleanly separated from the FRC Field / Localization workspace.
-  // - Converts Eidos `export.depth_json` and `export.map_json` payloads from optical camera frame
-  //   (+X right, +Y down, +Z forward) or FLU rig frame (+X fwd, +Y left, +Z up) into a consistent
-  //   right-handed Three.js Y-up studio frame (+X right, +Y up, -Z forward).
-  // - Multi-frame point-cloud ring buffer (Live 1f vs Accumulate 10/25/60 frames) with Pause,
-  //   Clear Map, live Near/Far clip, Color Mode (Turbo / Height / RGB), Point Size, and ASCII .PLY export.
-  // - Live 2D stereo/camera PiP preview + SLAM keyframe trajectory & landmark reconstruction.
+  // Dedicated Depth & 3D Map Studio (`Depth3DWorkspace.svelte`):
+  // - Three clear view modes:
+  //   1. `Depth Overlay` (DEFAULT): live colored camera video with a smooth, bilinearly-upsampled
+  //      semi-transparent colorized depth heatmap meshed over pixels (`depth.grid_b64` u8 inverse-depth
+  //      grid with automatic fallback splatting `depth.points`), opacity slider (default 55%),
+  //      Colormap selector (Turbo / Inferno / Magma / Grayscale), live cursor metric distance crosshair,
+  //      and min/max gradient legend bar.
+  //   2. `Split View`: side-by-side Depth Overlay + Calm 3D Point Cloud.
+  //   3. `3D Point Cloud`: calm non-exaggerated scaling (2.0 px default), soft 95th-percentile outlier
+  //      clamping, subtle floor grid + metric distance rings (0.5 m, 1 m, 2 m, 3 m), sensor frustum,
+  //      multi-frame accumulation ring buffer (Live / 10f / 25f / 60f), SLAM landmarks/keyframes, & .PLY export.
   import { onMount } from "svelte";
   import { loadThree, loadOrbitControls, loadStudioScene } from "../3d/load";
   import { call } from "../api/client";
@@ -19,15 +22,21 @@
   import { directMjpegUrl, startCameraStream } from "./cameraStream";
   import { extractQuat, extractVec3 } from "./localizationMath";
   import {
+    buildColormapLut,
+    colormapCssGradient,
+    computeSoftDepthCap,
+    decodeDepthGridB64,
     detectPayloadFrame,
     fluQuatToDepthThree,
     fluToDepthThree,
     heightColorRgb,
+    inverseDepthByteToMeters,
     opticalQuatToThree,
     opticalToThree,
+    sampleColormapRgb,
     serializePointCloudPly,
-    turboColorRgb,
     type ColorMode,
+    type DepthColormap,
     type DepthCoordFrame,
   } from "./depthMath";
 
@@ -43,6 +52,8 @@
     onNavigate?: (ws: "pipelines" | "field" | "calibration") => void;
   } = $props();
 
+  type DepthViewMode = "overlay" | "split" | "cloud";
+
   type DepthPresetId =
     | "stereo-depth-live"
     | "stereo-mapping-3d-live"
@@ -50,7 +61,7 @@
     | "mapping-3d-live";
 
   const PRESETS: readonly { id: DepthPresetId; label: string; hint: string }[] = [
-    { id: "stereo-depth-live", label: "Stereo Depth", hint: "Metric stereo SGBM depth point cloud" },
+    { id: "stereo-depth-live", label: "Stereo Depth", hint: "Metric stereo SGBM depth overlay & cloud" },
     { id: "stereo-mapping-3d-live", label: "Stereo 3D Map", hint: "Stereo metric depth + SLAM landmarks" },
     { id: "mono-depth-live", label: "Mono Depth", hint: "Monocular keyframe dense depth" },
     { id: "mapping-3d-live", label: "3D Mapping", hint: "Feature SLAM landmarks & keyframes" },
@@ -60,15 +71,18 @@
   const MAX_MAP_PTS = 65_536;
   const MAX_KF_PTS = 2048;
 
-  // Controls state
+  // View & Controls state
+  let viewMode = $state<DepthViewMode>("overlay");
   let activePreset = $state<string | null>(null);
   let presetBusy = $state<string | null>(null);
   let selectedCamId = $state<string>("");
   let historyFrames = $state<1 | 10 | 25 | 60>(10);
-  let pointSizePx = $state(3.5);
+  let pointSizePx = $state(2.0);
   let nearClipM = $state(0.2);
   let farClipM = $state(6.0);
   let colorMode = $state<ColorMode>("turbo");
+  let overlayColormap = $state<DepthColormap>("turbo");
+  let overlayOpacityPct = $state<number>(55);
   let frameOverride = $state<"auto" | DepthCoordFrame>("auto");
   let detectedFrame = $state<DepthCoordFrame>("optical");
   let paused = $state(false);
@@ -90,7 +104,23 @@
   let observedRangeM = $state<[number, number]>([0.2, 6.0]);
   let hasDepthStream = $state(false);
   let hasMapStream = $state(false);
+  let hasGridStream = $state(false);
   let bufferFrameCount = $state(0);
+
+  // 2D Depth Overlay canvas + live cursor readout state
+  let overlayCanvasEl = $state<HTMLCanvasElement | null>(null);
+  let overlayStageEl = $state<HTMLDivElement | null>(null);
+  let cursorReadout = $state<{ xPct: number; yPct: number; distM: number | null } | null>(null);
+
+  type DepthGridState = {
+    bytes: Uint8Array;
+    w: number;
+    h: number;
+    minM: number;
+    maxM: number;
+  };
+  let latestGrid: DepthGridState | null = null;
+  let offscreenGridCanvas: HTMLCanvasElement | null = null;
 
   // 2D live camera / stereo preview state
   let depthPreviewSrc = $state<string | null>(null);
@@ -100,6 +130,8 @@
   let hostEl = $state<HTMLDivElement | null>(null);
   let notice = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
   let noticeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const legendGradient = $derived(colormapCssGradient(overlayColormap));
 
   function showNotice(tone: "ok" | "err" | "info", text: string) {
     notice = { tone, text };
@@ -122,11 +154,12 @@
     }
   });
 
-  // Live 2D camera stream for PiP preview (only while PiP is visible)
+  // Live 2D camera stream for Depth Overlay, Split View, or 3D PiP
   $effect(() => {
+    const needFeed = viewMode !== "cloud" || showCameraPip;
     const cam = activeCamera;
     const bid = boardId;
-    if (!showCameraPip || !cam || !bid) {
+    if (!needFeed || !cam || !bid) {
       liveCamSrc = null;
       liveCamFps = 0;
       return;
@@ -144,18 +177,141 @@
         if (u.src) liveCamSrc = u.src;
         liveCamFps = u.fps;
       },
-      { intervalMs: 66 }, // ~15 fps cap for PiP so 3D cloud keeps full GPU priority
+      { intervalMs: viewMode === "cloud" ? 66 : 33 },
     );
     return () => {
       stop();
     };
   });
 
+  function renderDepthOverlayCanvas() {
+    const canvas = overlayCanvasEl;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const cw = canvas.width;
+    const ch = canvas.height;
+    ctx.clearRect(0, 0, cw, ch);
+    if (!latestGrid || latestGrid.w <= 0 || latestGrid.h <= 0) return;
+
+    const { bytes, w, h, minM, maxM } = latestGrid;
+    const lut = buildColormapLut(overlayColormap);
+    const clipNear = Math.max(0.05, nearClipM);
+    const clipFar = Math.max(clipNear + 0.1, farClipM);
+
+    if (!offscreenGridCanvas) {
+      offscreenGridCanvas = document.createElement("canvas");
+    }
+    if (offscreenGridCanvas.width !== w || offscreenGridCanvas.height !== h) {
+      offscreenGridCanvas.width = w;
+      offscreenGridCanvas.height = h;
+    }
+    const octx = offscreenGridCanvas.getContext("2d");
+    if (!octx) return;
+    const imgData = octx.createImageData(w, h);
+    const px = imgData.data;
+
+    for (let i = 0; i < w * h; i++) {
+      const b = bytes[i] ?? 0;
+      const o = i * 4;
+      if (b === 0) {
+        px[o + 3] = 0;
+        continue;
+      }
+      const dist = inverseDepthByteToMeters(b, minM, maxM);
+      if (dist === null || dist < clipNear || dist > clipFar) {
+        px[o + 3] = 0;
+        continue;
+      }
+      const li = b * 3;
+      px[o] = lut[li]!;
+      px[o + 1] = lut[li + 1]!;
+      px[o + 2] = lut[li + 2]!;
+      px[o + 3] = 255;
+    }
+    octx.putImageData(imgData, 0, 0);
+
+    // Smooth bilinear upsampling onto the full overlay canvas
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(offscreenGridCanvas, 0, 0, cw, ch);
+  }
+
+  function updateCursorDepth(ev: MouseEvent) {
+    const el = overlayStageEl;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const u = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+    const v = Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height));
+    let distM: number | null = null;
+    if (latestGrid && latestGrid.w > 0 && latestGrid.h > 0) {
+      const gx = Math.min(latestGrid.w - 1, Math.floor(u * latestGrid.w));
+      const gy = Math.min(latestGrid.h - 1, Math.floor(v * latestGrid.h));
+      const byte = latestGrid.bytes[gy * latestGrid.w + gx] ?? 0;
+      distM = inverseDepthByteToMeters(byte, latestGrid.minM, latestGrid.maxM);
+    }
+    cursorReadout = {
+      xPct: u * 100,
+      yPct: v * 100,
+      distM,
+    };
+  }
+
+  /** Synthesize a smooth inverse-depth u8 grid from 3D optical points when `grid_b64` is absent. */
+  function synthesizeGridFromPoints(
+    coords: Float32Array,
+    dists: Float32Array,
+    count: number,
+    minM: number,
+    maxM: number,
+  ): DepthGridState | null {
+    if (count === 0) return null;
+    const gw = 64;
+    const gh = 40;
+    const bytes = new Uint8Array(gw * gh);
+    const far = 1 / Math.max(0.2, maxM);
+    const near = 1 / Math.max(0.05, minM);
+    const span = Math.max(1e-5, near - far);
+    // Approximate pinhole FOV (~90 deg horiz, ~64 deg vert) for fallback splatting
+    const tanX = 0.92;
+    const tanY = 0.62;
+    for (let i = 0; i < count; i++) {
+      const b = i * 3;
+      const tx = coords[b]!;
+      const ty = coords[b + 1]!;
+      const tz = coords[b + 2]!; // forward is -Z
+      const zFwd = -tz;
+      if (zFwd < minM || zFwd > maxM) continue;
+      const u = 0.5 + tx / (2 * zFwd * tanX);
+      const v = 0.5 - ty / (2 * zFwd * tanY);
+      if (u < 0 || u >= 1 || v < 0 || v >= 1) continue;
+      const gx = Math.floor(u * gw);
+      const gy = Math.floor(v * gh);
+      const invZ = 1 / Math.max(minM, dists[i]!);
+      const norm = Math.max(0, Math.min(1, (invZ - far) / span));
+      const val = Math.max(1, Math.min(255, Math.round(1 + norm * 254)));
+      // Splat a small 2x2 neighborhood for smooth bilinear interpolation
+      for (let dy = 0; dy <= 1; dy++) {
+        const ny = gy + dy;
+        if (ny < 0 || ny >= gh) continue;
+        for (let dx = 0; dx <= 1; dx++) {
+          const nx = gx + dx;
+          if (nx < 0 || nx >= gw) continue;
+          const idx = ny * gw + nx;
+          if (val > bytes[idx]!) bytes[idx] = val;
+        }
+      }
+    }
+    return { bytes, w: gw, h: gh, minM, maxM };
+  }
+
   // Pre-allocated ring buffer of decoded depth frames (re-filtered & re-colored on the fly)
   type StoredDepthFrame = {
-    coords: Float32Array; // 3D Three.js studio coords (x, y, z)
-    srcRgb: Float32Array; // Source RGB 0..1
-    dists: Float32Array;  // Metric distance from sensor (m)
+    coords: Float32Array;
+    srcRgb: Float32Array;
+    dists: Float32Array;
     count: number;
     minM: number;
     maxM: number;
@@ -171,10 +327,7 @@
   const stageKfPos = new Float32Array(MAX_KF_PTS * 3);
 
   let lastSensorPose: { pos: [number, number, number]; quat: [number, number, number, number] } | null = null;
-  let lastMapRaw: {
-    coords: Float32Array;
-    count: number;
-  } | null = null;
+  let lastMapRaw: { coords: Float32Array; count: number } | null = null;
 
   // Three.js runtime hooks wired inside onMount
   let uploadCloudFn: ((pos: Float32Array, col: Float32Array, count: number) => void) | null = null;
@@ -182,6 +335,7 @@
   let uploadTrajFn: ((pos: Float32Array, count: number) => void) | null = null;
   let updateSensorPoseFn: ((pos: [number, number, number], quat: [number, number, number, number]) => void) | null = null;
   let resetViewFn: (() => void) | null = null;
+  let resizeThreeFn: (() => void) | null = null;
   let markDirtyFn: (() => void) | null = null;
 
   function rebuildAccumulatedCloud() {
@@ -192,18 +346,19 @@
       return;
     }
 
-    // Trim ring buffer to configured history depth
     while (depthRing.length > historyFrames) {
       depthRing.shift();
     }
     bufferFrameCount = depthRing.length;
 
     const minC = Math.max(0.05, nearClipM);
-    const maxC = Math.max(minC + 0.1, farClipM);
-    const span = maxC - minC;
+    const rawMaxC = Math.max(minC + 0.1, farClipM);
+    const latest = depthRing[depthRing.length - 1]!;
+    // Soft 95th-percentile clamp so sparse stereo outlier dots never blow up 3D framing
+    const maxC = computeSoftDepthCap(latest.dists, latest.count, rawMaxC);
+    const span = Math.max(0.1, maxC - minC);
     const mode = colorMode;
 
-    // Count total candidate points so we stride evenly if over MAX_CLOUD_PTS
     let totalRaw = 0;
     for (let f = 0; f < depthRing.length; f++) totalRaw += depthRing[f]!.count;
     const stride = totalRaw > MAX_CLOUD_PTS ? Math.ceil(totalRaw / MAX_CLOUD_PTS) : 1;
@@ -215,7 +370,7 @@
     for (let f = 0; f < depthRing.length; f++) {
       const fr = depthRing[f]!;
       const ageFade =
-        depthRing.length <= 1 ? 1.0 : 0.62 + 0.38 * ((f + 1) / depthRing.length);
+        depthRing.length <= 1 ? 1.0 : 0.65 + 0.35 * ((f + 1) / depthRing.length);
       for (let i = 0; i < fr.count && out < MAX_CLOUD_PTS; i += stride) {
         const dist = fr.dists[i]!;
         if (dist < minC || dist > maxC) continue;
@@ -242,7 +397,7 @@
           [cr, cg, cb] = heightColorRgb(ty, -0.8, 1.4);
         } else {
           const norm = Math.max(0, Math.min(1, (dist - minC) / span));
-          [cr, cg, cb] = turboColorRgb(1 - norm);
+          [cr, cg, cb] = sampleColormapRgb(overlayColormap, 1 - norm);
         }
         stageCloudCol[db] = cr * ageFade;
         stageCloudCol[db + 1] = cg * ageFade;
@@ -287,7 +442,7 @@
         stageMapCol[db + 2] = b;
       } else {
         const norm = Math.max(0, Math.min(1, (dist - minC) / span));
-        const [r, g, b] = turboColorRgb(0.15 + (1 - norm) * 0.78);
+        const [r, g, b] = sampleColormapRgb(overlayColormap, 0.15 + (1 - norm) * 0.78);
         stageMapCol[db] = r;
         stageMapCol[db + 1] = g;
         stageMapCol[db + 2] = b;
@@ -315,6 +470,23 @@
     const minM = typeof d.min_m === "number" && Number.isFinite(d.min_m) ? d.min_m : 0.2;
     const maxM = typeof d.max_m === "number" && Number.isFinite(d.max_m) && d.max_m > minM ? d.max_m : 6.0;
 
+    // 1. Direct inverse-depth u8 grid (`grid_b64`, `grid_w`, `grid_h`) for smooth Depth Overlay
+    if (
+      typeof d.grid_b64 === "string" &&
+      d.grid_b64.length > 0 &&
+      typeof d.grid_w === "number" &&
+      typeof d.grid_h === "number" &&
+      d.grid_w > 0 &&
+      d.grid_h > 0
+    ) {
+      const decoded = decodeDepthGridB64(d.grid_b64, d.grid_w * d.grid_h);
+      if (decoded && decoded.length >= d.grid_w * d.grid_h) {
+        latestGrid = { bytes: decoded, w: d.grid_w, h: d.grid_h, minM, maxM };
+        hasGridStream = true;
+        renderDepthOverlayCanvas();
+      }
+    }
+
     // Optional pre-rendered 2D depth preview image
     const imgObj = d.image as Record<string, unknown> | undefined;
     if (imgObj && typeof imgObj.data_base64 === "string" && imgObj.data_base64) {
@@ -328,6 +500,7 @@
       depthPreviewSrc = null;
     }
 
+    // 2. 3D points array (`points: [[x,y,z,r,g,b], ...]`)
     const pts = Array.isArray(d.points) ? (d.points as unknown[]) : [];
     const frameKind: DepthCoordFrame =
       frameOverride === "auto" ? detectPayloadFrame(d, detectedFrame) : frameOverride;
@@ -371,10 +544,10 @@
           cg = Math.max(0, Math.min(1, gRaw * sc));
           cb = Math.max(0, Math.min(1, bRaw * sc));
         } else {
-          [cr, cg, cb] = turboColorRgb(1 - Math.max(0, Math.min(1, (dist - minM) / span)));
+          [cr, cg, cb] = sampleColormapRgb(overlayColormap, 1 - Math.max(0, Math.min(1, (dist - minM) / span)));
         }
       } else {
-        [cr, cg, cb] = turboColorRgb(1 - Math.max(0, Math.min(1, (dist - minM) / span)));
+        [cr, cg, cb] = sampleColormapRgb(overlayColormap, 1 - Math.max(0, Math.min(1, (dist - minM) / span)));
       }
       srcRgb[b] = cr;
       srcRgb[b + 1] = cg;
@@ -384,6 +557,10 @@
 
     lastFramePoints = count;
     if (count > 0) {
+      if (!hasGridStream) {
+        latestGrid = synthesizeGridFromPoints(coords, dists, count, minM, maxM);
+        renderDepthOverlayCanvas();
+      }
       depthRing.push({ coords, srcRgb, dists, count, minM, maxM });
       while (depthRing.length > historyFrames) depthRing.shift();
       rebuildAccumulatedCloud();
@@ -400,7 +577,6 @@
       frameOverride === "auto" ? detectPayloadFrame(m, "optical") : frameOverride;
     detectedFrame = frameKind;
 
-    // 3D map landmarks: [[x, y, z], ...]
     const pts = Array.isArray(m.points) ? (m.points as unknown[]) : [];
     const take = Math.min(pts.length, MAX_MAP_PTS);
     const coords = new Float32Array(take * 3);
@@ -422,7 +598,6 @@
     lastMapRaw = { coords, count };
     rebuildMapColors();
 
-    // SLAM keyframe trajectory
     const kfs = Array.isArray(m.keyframes) ? (m.keyframes as Record<string, unknown>[]) : [];
     let kfOut = 0;
     const kfStart = Math.max(0, kfs.length - MAX_KF_PTS);
@@ -440,7 +615,6 @@
     keyframeCount = kfOut;
     uploadTrajFn?.(stageKfPos, kfOut);
 
-    // Current SLAM camera pose
     const mp = m.pose as Record<string, unknown> | undefined;
     if (mp && typeof mp === "object" && mp.valid !== false) {
       const tr = extractVec3(mp.translation ?? mp);
@@ -463,6 +637,8 @@
   function clearCloud() {
     depthRing = [];
     lastMapRaw = null;
+    latestGrid = null;
+    hasGridStream = false;
     rxTimestamps = [];
     depthPointCount = 0;
     lastFramePoints = 0;
@@ -471,6 +647,8 @@
     bufferFrameCount = 0;
     cloudFps = 0;
     lastSensorPose = null;
+    cursorReadout = null;
+    renderDepthOverlayCanvas();
     uploadCloudFn?.(stageCloudPos, stageCloudCol, 0);
     uploadMapFn?.(stageMapPos, stageMapCol, 0);
     uploadTrajFn?.(stageKfPos, 0);
@@ -530,17 +708,28 @@
     showNotice("ok", `Exported ${offset.toLocaleString()} 3D points to ${safeName}-depth-3d-map.ply.`);
   }
 
-  // Re-apply color mode, clip bounds, or history depth live (even when paused!)
+  // Re-apply color mode, colormap, clip bounds, or history depth live (even when paused!)
   $effect(() => {
     void historyFrames;
     void nearClipM;
     void farClipM;
     void colorMode;
+    void overlayColormap;
+    renderDepthOverlayCanvas();
     rebuildAccumulatedCloud();
     rebuildMapColors();
   });
 
-  // Subscribe to board depth, map, and detections topics (also forwards embedded depth/map)
+  // Resize Three.js cleanly whenever switching view modes (overlay <-> split <-> cloud)
+  $effect(() => {
+    void viewMode;
+    requestAnimationFrame(() => {
+      resizeThreeFn?.();
+      renderDepthOverlayCanvas();
+    });
+  });
+
+  // Subscribe to board depth, map, and detections topics
   $effect(() => {
     const bid = boardId;
     clearCloud();
@@ -594,39 +783,58 @@
         const scene = new THREE.Scene();
         const studio = createStudioLighting(scene, renderer, {
           scale: 4,
-          groundY: -0.65,
-          center: [0, -0.65, -1.6],
+          groundY: -0.6,
+          center: [0, -0.6, -1.5],
           quality: prefs.quality3d,
           showGround: true,
-          groundSize: 16,
-          gridOpacity: 0.34,
+          groundSize: 12,
+          gridOpacity: 0.28,
           maxPixelRatio: 1.5,
         });
 
-        const camera = new THREE.PerspectiveCamera(52, 16 / 9, 0.05, 120);
+        // Subtle metric distance rings on the studio floor (0.5 m, 1.0 m, 2.0 m, 3.0 m)
+        const ringsGroup = new THREE.Group();
+        ringsGroup.position.y = -0.595;
+        for (const r of [0.5, 1.0, 2.0, 3.0]) {
+          const segs = 64;
+          const pts: number[] = [];
+          for (let i = 0; i <= segs; i++) {
+            const a = (i / segs) * Math.PI * 2;
+            pts.push(Math.cos(a) * r, 0, Math.sin(a) * r);
+          }
+          const rg = new THREE.BufferGeometry();
+          rg.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pts), 3));
+          const rm = new THREE.LineBasicMaterial({
+            color: r === 1.0 ? 0xe5484d : 0x64748b,
+            transparent: true,
+            opacity: r === 1.0 ? 0.45 : 0.24,
+          });
+          ringsGroup.add(new THREE.Line(rg, rm));
+        }
+        scene.add(ringsGroup);
+
+        const camera = new THREE.PerspectiveCamera(48, 16 / 9, 0.05, 80);
         const controls = new OrbitControls(camera, renderer.domElement);
         controls.enableDamping = true;
         controls.dampingFactor = 0.09;
-        controls.minDistance = 0.25;
-        controls.maxDistance = 24;
+        controls.minDistance = 0.35;
+        controls.maxDistance = 16;
 
         const applyDefaultCamera = () => {
-          // Sit cleanly behind & slightly above the sensor looking along -Z into the 0.4..4.0 m cloud
-          camera.position.set(1.35, 0.95, 1.45);
-          controls.target.set(0, 0, -1.65);
+          camera.position.set(1.25, 0.85, 1.35);
+          controls.target.set(0, -0.05, -1.5);
           controls.update();
         };
         applyDefaultCamera();
 
-        // Origin coordinate axes at sensor reference (0, 0, 0): X=Red(Right), Y=Green(Up), Z=Blue(Back)
-        const originAxes = new THREE.AxesHelper(0.32);
+        const originAxes = new THREE.AxesHelper(0.28);
         scene.add(originAxes);
 
         // Live sensor camera wireframe frustum (points cleanly along -Z forward)
         const sensorGroup = new THREE.Group();
-        const fz = -0.45;
-        const fx = 0.30;
-        const fy = 0.21;
+        const fz = -0.42;
+        const fx = 0.28;
+        const fy = 0.19;
         const frustumVerts = new Float32Array([
           0, 0, 0, -fx, -fy, fz,
           0, 0, 0, fx, -fy, fz,
@@ -641,9 +849,9 @@
         frustumGeo.setAttribute("position", new THREE.BufferAttribute(frustumVerts, 3));
         const frustumLines = new THREE.LineSegments(
           frustumGeo,
-          new THREE.LineBasicMaterial({ color: 0xe5484d, transparent: true, opacity: 0.92 }),
+          new THREE.LineBasicMaterial({ color: 0xe5484d, transparent: true, opacity: 0.9 }),
         );
-        const sensorAxes = new THREE.AxesHelper(0.18);
+        const sensorAxes = new THREE.AxesHelper(0.16);
         sensorGroup.add(frustumLines, sensorAxes);
         scene.add(sensorGroup);
 
@@ -655,11 +863,11 @@
         cloudGeo.setAttribute("color", new THREE.BufferAttribute(cloudColBuf, 3));
         cloudGeo.setDrawRange(0, 0);
         const cloudMat = new THREE.PointsMaterial({
-          size: 0.028,
+          size: 0.016,
           vertexColors: true,
           sizeAttenuation: true,
           transparent: true,
-          opacity: 0.94,
+          opacity: 0.9,
         });
         const cloudObj = new THREE.Points(cloudGeo, cloudMat);
         cloudObj.frustumCulled = false;
@@ -673,11 +881,11 @@
         mapGeo.setAttribute("color", new THREE.BufferAttribute(mapColBuf, 3));
         mapGeo.setDrawRange(0, 0);
         const mapMat = new THREE.PointsMaterial({
-          size: 0.048,
+          size: 0.028,
           vertexColors: true,
           sizeAttenuation: true,
           transparent: true,
-          opacity: 0.96,
+          opacity: 0.94,
         });
         const mapObj = new THREE.Points(mapGeo, mapMat);
         mapObj.frustumCulled = false;
@@ -690,12 +898,12 @@
         trajGeo.setDrawRange(0, 0);
         const trajLine = new THREE.Line(
           trajGeo,
-          new THREE.LineBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.92 }),
+          new THREE.LineBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.9 }),
         );
         trajLine.frustumCulled = false;
         const kfDots = new THREE.Points(
           trajGeo,
-          new THREE.PointsMaterial({ color: 0x38bdf8, size: 0.065, sizeAttenuation: true }),
+          new THREE.PointsMaterial({ color: 0x38bdf8, size: 0.05, sizeAttenuation: true }),
         );
         kfDots.frustumCulled = false;
         scene.add(trajLine, kfDots);
@@ -770,7 +978,6 @@
           dirty = true;
         };
 
-        // Sync any already-buffered data
         if (lastSensorPose) updateSensorPoseFn(lastSensorPose.pos, lastSensorPose.quat);
         rebuildAccumulatedCloud();
         rebuildMapColors();
@@ -784,6 +991,7 @@
           camera.updateProjectionMatrix();
           dirty = true;
         };
+        resizeThreeFn = resize;
         const ro = new ResizeObserver(resize);
         ro.observe(hostEl);
         resize();
@@ -800,11 +1008,12 @@
             dirty = true;
           }
 
-          const worldSize = 0.008 * pointSizePx;
+          // Calm non-exaggerated world point size
+          const worldSize = 0.0075 * pointSizePx;
           if (Math.abs(worldSize - lastPtSize) > 1e-5) {
             lastPtSize = worldSize;
             cloudMat.size = worldSize;
-            mapMat.size = worldSize * 1.45;
+            mapMat.size = worldSize * 1.4;
             dirty = true;
           }
 
@@ -814,7 +1023,7 @@
           trajLine.visible = showTrajectory && gpuTrajCount >= 2;
           kfDots.visible = showTrajectory && gpuTrajCount > 0;
 
-          if (dirty || isOrbiting) {
+          if (viewMode !== "overlay" && (dirty || isOrbiting)) {
             controls.update();
             renderer.render(scene, camera);
             dirty = false;
@@ -831,6 +1040,7 @@
           uploadTrajFn = null;
           updateSensorPoseFn = null;
           resetViewFn = null;
+          resizeThreeFn = null;
           markDirtyFn = null;
           controls.dispose();
           studio.dispose();
@@ -852,16 +1062,16 @@
   });
 </script>
 
-<section class="panel fill depth-ws" style="min-height:0;overflow:hidden" data-workspace="depth3d">
+<section class="panel fill depth-ws" style="min-height:0;overflow:hidden" data-workspace="depth3d" data-depth-view-active={viewMode}>
   <div class="ph depth-ph">
-    {#if depthPointCount > 0 || mapLandmarkCount > 0}
+    {#if depthPointCount > 0 || mapLandmarkCount > 0 || hasGridStream}
       <span class="chip ok mono" data-depth-status="live">
         <span class="dot ok pulse"></span>
-        {depthPointCount > 0 ? `${depthPointCount.toLocaleString()} depth` : ""}{depthPointCount > 0 && mapLandmarkCount > 0 ? " · " : ""}{mapLandmarkCount > 0 ? `${mapLandmarkCount.toLocaleString()} map` : ""}
+        {depthPointCount > 0 ? `${depthPointCount.toLocaleString()} depth` : hasGridStream ? "Depth Grid Live" : ""}{depthPointCount > 0 && mapLandmarkCount > 0 ? " · " : ""}{mapLandmarkCount > 0 ? `${mapLandmarkCount.toLocaleString()} map` : ""}
       </span>
     {:else}
       <span class="chip neu mono" data-depth-status="standby">
-        <span class="dot off"></span>Standby · No 3D cloud
+        <span class="dot off"></span>Standby · No depth stream
       </span>
     {/if}
 
@@ -870,6 +1080,19 @@
         SLAM: {slamState}
       </span>
     {/if}
+
+    <!-- Primary View Mode Switcher: Depth Overlay (DEFAULT) | Split View | 3D Point Cloud -->
+    <div class="seg" role="radiogroup" aria-label="Depth view mode" data-depth-view-mode>
+      <button type="button" class:on={viewMode === "overlay"} data-depth-view="overlay" onclick={() => (viewMode = "overlay")}>
+        Depth Overlay
+      </button>
+      <button type="button" class:on={viewMode === "split"} data-depth-view="split" onclick={() => (viewMode = "split")}>
+        Split View
+      </button>
+      <button type="button" class:on={viewMode === "cloud"} data-depth-view="cloud" onclick={() => (viewMode = "cloud")}>
+        3D Point Cloud
+      </button>
+    </div>
 
     <span class="sp"></span>
 
@@ -892,7 +1115,7 @@
       type="button"
       class="btn sm {paused ? 'pri' : 'quiet'}"
       data-depth-pause
-      title="Pause or resume incoming 3D cloud frames"
+      title="Pause or resume incoming depth frames"
       onclick={() => {
         paused = !paused;
         markDirtyFn?.();
@@ -921,74 +1144,143 @@
   {/if}
 
   <div class="depth-split">
-    <div class="depth-stage" data-depth-stage>
-      {#if webglFailed}
-        <div class="empty-box" style="margin:auto">
-          <div>WebGL unavailable in this renderer. Depth points: {depthPointCount.toLocaleString()}, Map landmarks: {mapLandmarkCount.toLocaleString()}.</div>
-        </div>
-      {:else}
-        <div class="three-host" bind:this={hostEl}></div>
+    <div class="depth-stage" class:is-split={viewMode === "split"} data-depth-stage>
+      <!-- 2D Live Camera + Smooth Colorized Depth Heatmap Overlay -->
+      {#if viewMode === "overlay" || viewMode === "split"}
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div
+          class="overlay-pane"
+          bind:this={overlayStageEl}
+          data-depth-overlay-pane
+          onmousemove={updateCursorDepth}
+          onmouseleave={() => (cursorReadout = null)}
+        >
+          {#if liveCamSrc}
+            <img class="overlay-video" src={liveCamSrc} alt="Live camera stream" />
+          {:else if depthPreviewSrc}
+            <img class="overlay-video" src={depthPreviewSrc} alt="Depth preview" />
+          {:else}
+            <div class="overlay-empty">
+              <div class="standby-row">
+                <span class="dot off"></span>
+                <b>Depth Overlay Ready</b>
+              </div>
+              <div class="faint" style="font-size:12px;max-width:340px;text-align:center">
+                Activate <span class="mono">Stereo Depth</span> or <span class="mono">Mono Depth</span> above on {boardName} to mesh a live semi-transparent metric depth heatmap over the camera feed.
+              </div>
+              {#if onNavigate}
+                <div class="standby-acts">
+                  <button type="button" class="btn sm pri" onclick={() => onNavigate("pipelines")}>
+                    <Icon name="bolt" />Open Pipelines
+                  </button>
+                  <button type="button" class="btn sm" onclick={() => onNavigate("field")}>
+                    <Icon name="locate" />Localization
+                  </button>
+                </div>
+              {/if}
+            </div>
+          {/if}
 
-        {#if depthPointCount === 0 && mapLandmarkCount === 0}
-          <div class="depth-standby" data-depth-standby>
-            <div class="standby-row">
-              <span class="dot off"></span>
-              <b>Depth &amp; 3D Reconstruction Standby</b>
+          <canvas
+            class="overlay-heat"
+            width="640"
+            height="400"
+            bind:this={overlayCanvasEl}
+            style="opacity:{overlayOpacityPct / 100}"
+            data-depth-overlay-canvas
+          ></canvas>
+
+          {#if cursorReadout}
+            <div
+              class="cursor-crosshair mono"
+              style="left:{cursorReadout.xPct}%;top:{cursorReadout.yPct}%"
+              data-depth-cursor-readout
+            >
+              <span class="cross-ring"></span>
+              <span class="cross-pill">
+                {cursorReadout.distM !== null ? `${cursorReadout.distM.toFixed(2)} m` : "—"}
+              </span>
+            </div>
+          {/if}
+
+          <!-- Depth Overlay Top HUD -->
+          <div class="depth-hud mono">
+            <div>
+              <b>{boardName}</b> · DEPTH OVERLAY · {overlayColormap.toUpperCase()} ({overlayOpacityPct}%)
+              {#if liveCamFps > 0}<span class="faint"> · {liveCamFps} fps</span>{/if}
             </div>
             <div class="faint">
-              Select a stereo or monocular depth preset above (e.g. <span class="mono">Stereo Depth</span> or <span class="mono">Stereo 3D Map</span>) on {boardName} to stream live 3D point clouds and SLAM landmarks.
+              Hover image to probe metric distance · Range {nearClipM.toFixed(2)}–{farClipM.toFixed(2)} m
             </div>
-            {#if onNavigate}
-              <div class="standby-acts">
-                <button type="button" class="btn sm pri" onclick={() => onNavigate("pipelines")}>
-                  <Icon name="bolt" />Open Pipelines
-                </button>
-                <button type="button" class="btn sm" onclick={() => onNavigate("field")}>
-                  <Icon name="locate" />Localization
-                </button>
-              </div>
-            {/if}
           </div>
-        {/if}
 
-        <!-- Floating Live Stats HUD -->
-        <div class="depth-hud mono" data-depth-hud>
-          <div>
-            <b>{boardName}</b> · DEPTH &amp; 3D MAP · Frame: <b>{detectedFrame.toUpperCase()}</b>{paused ? " · PAUSED" : ""}
-          </div>
-          <div class="faint">
-            Depth: {depthPointCount.toLocaleString()} pts ({bufferFrameCount}f) · Landmarks: {mapLandmarkCount.toLocaleString()} · Keyframes: {keyframeCount} · Range: {observedRangeM[0].toFixed(2)}–{observedRangeM[1].toFixed(2)} m{cloudFps > 0 ? ` · ${cloudFps.toFixed(1)} Hz` : ""}
+          <!-- Min / Max Depth Color Legend Bar -->
+          <div class="depth-legend mono" data-depth-legend>
+            <span>{nearClipM.toFixed(2)} m</span>
+            <div class="legend-grad" style="background:{legendGradient}"></div>
+            <span>{farClipM.toFixed(2)} m</span>
           </div>
         </div>
-
-        <!-- Live 2D Camera / Stereo PiP Overlay -->
-        {#if showCameraPip && (depthPreviewSrc || liveCamSrc)}
-          <div class="depth-pip" data-depth-pip>
-            <div class="pip-hdr mono">
-              <span class="dot ok"></span>
-              <span class="ell">{depthPreviewSrc ? "Depth Map 2D" : activeCamera?.name || "Camera Feed"}</span>
-              {#if liveCamFps > 0 && !depthPreviewSrc}
-                <span class="faint">{liveCamFps} fps</span>
-              {/if}
-              <button type="button" class="pip-close" aria-label="Hide 2D preview" onclick={() => (showCameraPip = false)}>×</button>
-            </div>
-            <img src={depthPreviewSrc ?? liveCamSrc ?? ""} alt="Live 2D camera / depth preview" />
-          </div>
-        {/if}
       {/if}
+
+      <!-- Calm 3D Point Cloud & SLAM Reconstruction Viewport (kept mounted for instant mode toggles) -->
+      <div class="cloud-pane" class:hidden-pane={viewMode === "overlay"} data-depth-cloud-pane>
+        {#if webglFailed}
+          <div class="empty-box" style="margin:auto">
+            <div>WebGL unavailable in this renderer. Depth points: {depthPointCount.toLocaleString()}, Map landmarks: {mapLandmarkCount.toLocaleString()}.</div>
+          </div>
+        {:else}
+          <div class="three-host" bind:this={hostEl}></div>
+
+          {#if depthPointCount === 0 && mapLandmarkCount === 0 && viewMode === "cloud"}
+            <div class="depth-standby" data-depth-standby>
+              <div class="standby-row">
+                <span class="dot off"></span>
+                <b>3D Point Cloud Standby</b>
+              </div>
+              <div class="faint">
+                Select a stereo or monocular preset above on {boardName} to stream live 3D points and SLAM landmarks. Distance rings mark 0.5 m, 1 m, 2 m, and 3 m.
+              </div>
+            </div>
+          {/if}
+
+          <div class="depth-hud mono" data-depth-hud>
+            <div>
+              <b>{boardName}</b> · 3D CLOUD · Frame: <b>{detectedFrame.toUpperCase()}</b>{paused ? " · PAUSED" : ""}
+            </div>
+            <div class="faint">
+              Depth: {depthPointCount.toLocaleString()} pts ({bufferFrameCount}f) · Landmarks: {mapLandmarkCount.toLocaleString()} · Rings: 0.5 / 1 / 2 / 3 m
+            </div>
+          </div>
+
+          {#if viewMode === "cloud" && showCameraPip && (depthPreviewSrc || liveCamSrc)}
+            <div class="depth-pip" data-depth-pip>
+              <div class="pip-hdr mono">
+                <span class="dot ok"></span>
+                <span class="ell">{depthPreviewSrc ? "Depth Map 2D" : activeCamera?.name || "Camera Feed"}</span>
+                {#if liveCamFps > 0 && !depthPreviewSrc}
+                  <span class="faint">{liveCamFps} fps</span>
+                {/if}
+                <button type="button" class="pip-close" aria-label="Hide 2D preview" onclick={() => (showCameraPip = false)}>×</button>
+              </div>
+              <img src={depthPreviewSrc ?? liveCamSrc ?? ""} alt="Live 2D camera / depth preview" />
+            </div>
+          {/if}
+        {/if}
+      </div>
     </div>
 
     <aside class="depth-dock" data-depth-inspector>
       <div class="dd-sec">
         <div class="dd-head">
-          <b>Reconstruction Controls</b>
+          <b>Depth &amp; Overlay Controls</b>
           <span class="sp"></span>
           <span class="chip neu mono">{prefs.quality3d}</span>
         </div>
 
         {#if cameras.length > 0}
           <label class="dd-field">
-            <span>Active Camera (2D PiP)</span>
+            <span>Camera Stream</span>
             <select class="sel mono" data-depth-cam bind:value={selectedCamId}>
               {#each cameras as c (c.id)}
                 <option value={c.id}>{c.name || c.id}</option>
@@ -997,39 +1289,26 @@
           </label>
         {/if}
 
-        <div class="dd-field">
-          <div class="dd-row">
-            <span>Accumulation Buffer</span>
-            <span class="mono">{historyFrames === 1 ? "Live (1 frame)" : `${historyFrames} frames`}</span>
-          </div>
-          <div class="seg" role="radiogroup" aria-label="Accumulation frames" data-depth-history>
-            {#each [1, 10, 25, 60] as n (n)}
-              <button type="button" class:on={historyFrames === n} onclick={() => (historyFrames = n as 1 | 10 | 25 | 60)}>
-                {n === 1 ? "Live" : `${n}f`}
-              </button>
-            {/each}
-          </div>
-        </div>
-
-        <div class="dd-field">
-          <div class="dd-row">
-            <span>Color Mode</span>
-            <span class="mono">{colorMode}</span>
-          </div>
-          <div class="seg" role="radiogroup" aria-label="Point cloud color mode" data-depth-color-mode>
-            <button type="button" class:on={colorMode === "turbo"} onclick={() => (colorMode = "turbo")}>Turbo</button>
-            <button type="button" class:on={colorMode === "height"} onclick={() => (colorMode = "height")}>Height</button>
-            <button type="button" class:on={colorMode === "rgb"} onclick={() => (colorMode = "rgb")}>RGB</button>
-          </div>
-        </div>
-
         <label class="dd-field">
           <div class="dd-row">
-            <span>Point Size</span>
-            <span class="mono">{pointSizePx.toFixed(1)} px</span>
+            <span>Overlay Blend</span>
+            <span class="mono">{overlayOpacityPct}%</span>
           </div>
-          <input type="range" min="1" max="8" step="0.5" data-depth-pt-size bind:value={pointSizePx} />
+          <input type="range" min="0" max="100" step="5" data-depth-opacity bind:value={overlayOpacityPct} />
         </label>
+
+        <div class="dd-field">
+          <div class="dd-row">
+            <span>Depth Colormap</span>
+            <span class="mono">{overlayColormap}</span>
+          </div>
+          <div class="seg" role="radiogroup" aria-label="Depth colormap" data-depth-colormap>
+            <button type="button" class:on={overlayColormap === "turbo"} onclick={() => (overlayColormap = "turbo")}>Turbo</button>
+            <button type="button" class:on={overlayColormap === "inferno"} onclick={() => (overlayColormap = "inferno")}>Inferno</button>
+            <button type="button" class:on={overlayColormap === "magma"} onclick={() => (overlayColormap = "magma")}>Magma</button>
+            <button type="button" class:on={overlayColormap === "grayscale"} onclick={() => (overlayColormap = "grayscale")}>Gray</button>
+          </div>
+        </div>
 
         <label class="dd-field">
           <div class="dd-row">
@@ -1046,6 +1325,44 @@
           </div>
           <input type="range" min="0.5" max="10.0" step="0.1" data-depth-far bind:value={farClipM} />
         </label>
+      </div>
+
+      <div class="dd-sec">
+        <div class="dd-head"><b>3D Cloud Settings</b></div>
+
+        <div class="dd-field">
+          <div class="dd-row">
+            <span>Accumulation Buffer</span>
+            <span class="mono">{historyFrames === 1 ? "Live (1f)" : `${historyFrames} frames`}</span>
+          </div>
+          <div class="seg" role="radiogroup" aria-label="Accumulation frames" data-depth-history>
+            {#each [1, 10, 25, 60] as n (n)}
+              <button type="button" class:on={historyFrames === n} onclick={() => (historyFrames = n as 1 | 10 | 25 | 60)}>
+                {n === 1 ? "Live" : `${n}f`}
+              </button>
+            {/each}
+          </div>
+        </div>
+
+        <div class="dd-field">
+          <div class="dd-row">
+            <span>3D Color Source</span>
+            <span class="mono">{colorMode}</span>
+          </div>
+          <div class="seg" role="radiogroup" aria-label="Point cloud color mode" data-depth-color-mode>
+            <button type="button" class:on={colorMode === "turbo"} onclick={() => (colorMode = "turbo")}>Depth</button>
+            <button type="button" class:on={colorMode === "height"} onclick={() => (colorMode = "height")}>Height</button>
+            <button type="button" class:on={colorMode === "rgb"} onclick={() => (colorMode = "rgb")}>RGB</button>
+          </div>
+        </div>
+
+        <label class="dd-field">
+          <div class="dd-row">
+            <span>Point Size</span>
+            <span class="mono">{pointSizePx.toFixed(1)} px</span>
+          </div>
+          <input type="range" min="1" max="8" step="0.5" data-depth-pt-size bind:value={pointSizePx} />
+        </label>
 
         <div class="dd-field">
           <div class="dd-row">
@@ -1058,10 +1375,7 @@
             <button type="button" class:on={frameOverride === "flu"} onclick={() => (frameOverride = "flu")}>FLU</button>
           </div>
         </div>
-      </div>
 
-      <div class="dd-sec">
-        <div class="dd-head"><b>Scene Layers</b></div>
         <div class="dd-pills" data-depth-layers>
           <button type="button" class="dock-pill" class:on={showDepthCloud} data-depth-layer="cloud" onclick={() => { showDepthCloud = !showDepthCloud; markDirtyFn?.(); }}>Depth Cloud</button>
           <button type="button" class="dock-pill" class:on={showMapLandmarks} data-depth-layer="landmarks" onclick={() => { showMapLandmarks = !showMapLandmarks; markDirtyFn?.(); }}>Landmarks</button>
@@ -1100,6 +1414,9 @@
     min-height: 0;
   }
   .depth-ph {
+    height: auto;
+    min-height: 38px;
+    padding: 5px 12px;
     flex-wrap: wrap;
     gap: 6px;
   }
@@ -1122,8 +1439,118 @@
     position: relative;
     min-width: 0;
     min-height: 0;
+    display: flex;
     overflow: hidden;
     background: var(--bg-canvas, var(--bg));
+  }
+  .depth-stage.is-split {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 1px;
+    background: var(--border);
+  }
+  .overlay-pane {
+    position: relative;
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+    background: var(--inset, var(--bg));
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: crosshair;
+  }
+  .overlay-video {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+    user-select: none;
+    pointer-events: none;
+  }
+  .overlay-heat {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    pointer-events: none;
+    z-index: 2;
+    mix-blend-mode: normal;
+  }
+  .overlay-empty {
+    position: relative;
+    z-index: 3;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 18px 20px;
+    border-radius: var(--r-md);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-elev);
+  }
+  .cursor-crosshair {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .cross-ring {
+    width: 14px;
+    height: 14px;
+    border-radius: 99px;
+    border: 2px solid #fff;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.75);
+  }
+  .cross-pill {
+    padding: 2px 6px;
+    border-radius: var(--r-sm);
+    background: rgba(12, 14, 19, 0.88);
+    color: #fff;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    font-size: 11px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .depth-legend {
+    position: absolute;
+    right: 10px;
+    bottom: 10px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 9px;
+    border-radius: var(--r-sm);
+    background: color-mix(in srgb, var(--bg-elev) 88%, transparent);
+    border: 1px solid var(--border);
+    backdrop-filter: blur(8px);
+    font-size: 10.5px;
+    z-index: 4;
+    pointer-events: none;
+  }
+  .legend-grad {
+    width: 112px;
+    height: 8px;
+    border-radius: 99px;
+    border: 1px solid var(--border);
+  }
+  .cloud-pane {
+    position: relative;
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    background: var(--bg-canvas, var(--bg));
+  }
+  .cloud-pane.hidden-pane {
+    display: none;
   }
   .three-host {
     position: absolute;
@@ -1141,7 +1568,7 @@
     top: 50%;
     left: 50%;
     transform: translate(-50%, -50%);
-    max-width: 420px;
+    max-width: 400px;
     padding: 14px 16px;
     border-radius: var(--r-md);
     background: var(--bg-elev);
@@ -1175,14 +1602,14 @@
     font-size: 11px;
     line-height: 1.4;
     pointer-events: none;
-    z-index: 3;
+    z-index: 4;
     max-width: calc(100% - 20px);
   }
   .depth-pip {
     position: absolute;
     left: 10px;
     bottom: 10px;
-    width: 248px;
+    width: 240px;
     max-width: 42%;
     border-radius: var(--r-md);
     overflow: hidden;
@@ -1216,7 +1643,7 @@
     display: block;
     width: 100%;
     height: auto;
-    max-height: 164px;
+    max-height: 158px;
     object-fit: cover;
   }
   .depth-dock {
