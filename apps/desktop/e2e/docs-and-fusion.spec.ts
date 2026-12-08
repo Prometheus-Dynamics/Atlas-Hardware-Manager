@@ -8,6 +8,8 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Locator } from "@playwright/test";
 import { DEMO, demoSettled, expect, expectNoOverflow, test } from "./bridge";
+import { buildCollapsedLabels, deviceIcon } from "../src/lib/shell/sidebarLabels";
+import type { Device } from "../src/lib/api/types";
 
 const BINARY_EXT = /\.(png|webp|jpg|jpeg|gif|ico|woff2?|ttf|glb)$/i;
 
@@ -94,7 +96,51 @@ test("apps/docs, public/docs, and synced lib/docs/site contain zero forbidden MC
   }
 });
 
-test("Atlas main sidebar collapses cleanly to a 60px icon+monogram rail with hover flyouts and windowed internal scroll", async ({ app }) => {
+test("sidebarLabels assigns distinct icons and collision-free human-readable micro-labels for full multi-device fleets", () => {
+  const mk = (id: string, name: string, opts: { role?: Device["role"]; product?: string } = {}): Device =>
+    ({
+      id,
+      name,
+      role: opts.role,
+      presence: "online",
+      identity: { state: "running", versions: opts.product ? { product: opts.product } : {} },
+    }) as unknown as Device;
+
+  const fleet: Device[] = [
+    mk("systemcore:001", "SystemCore", { role: "controller" }),
+    mk("esp32:c3-1", "ESP32-C3"),
+    mk("esp32:c5-1", "ESP32-C5"),
+    mk("esp32:p4-1", "ESP32-P4"),
+    mk("esp32:s3-147", "ESP32-S3 1.47B"),
+    mk("esp32:s3-316", "ESP32-S3 3.16"),
+    mk("pv:001", "PhotonVision", { product: "photonvision" }),
+    mk("raze:e5226d57", "raze-e5226d57"),
+    mk("raze:a1b2c399", "raze-a1b2c399"),
+  ];
+
+  const labels = buildCollapsedLabels(fleet);
+  expect(labels.get("systemcore:001")).toBe("SysCore");
+  expect(labels.get("esp32:c3-1")).toBe("C3");
+  expect(labels.get("esp32:c5-1")).toBe("C5");
+  expect(labels.get("esp32:p4-1")).toBe("P4");
+  expect(labels.get("esp32:s3-147")).toBe("S3 1.47");
+  expect(labels.get("esp32:s3-316")).toBe("S3 3.16");
+  expect(labels.get("pv:001")).toBe("Photon");
+  expect(labels.get("raze:e5226d57")).toBe("Raze·57");
+  expect(labels.get("raze:a1b2c399")).toBe("Raze·99");
+
+  // Strictly zero duplicate labels across the entire fleet
+  const values = Array.from(labels.values());
+  expect(new Set(values).size).toBe(values.length);
+
+  // Distinct crisp icons per category
+  expect(deviceIcon(fleet[0]!)).toBe("systemcore");
+  expect(deviceIcon(fleet[1]!)).toBe("esp32");
+  expect(deviceIcon(fleet[6]!)).toBe("aperture");
+  expect(deviceIcon(fleet[7]!)).toBe("camera");
+});
+
+test("Atlas main sidebar collapses cleanly to a 72px stacked icon rail with Overview icon, disambiguated labels, hover flyouts & windowed internal scroll", async ({ app }) => {
   await demoSettled(app);
   const side = app.locator("aside.side");
   const expandedWidth = await side.evaluate((el) => el.getBoundingClientRect().width);
@@ -113,26 +159,43 @@ test("Atlas main sidebar collapses cleanly to a 60px icon+monogram rail with hov
   }
   await app.setViewportSize({ width: 1320, height: 860 });
 
-  // Collapse via TitleBar toggle button
+  // Collapse via TitleBar toggle button -> 72px vertical stacked icon rail
   await app.locator("[data-toggle-sidebar]").click();
   await expect(side).toHaveClass(/collapsed/);
   const collapsedWidth = await side.evaluate((el) => el.getBoundingClientRect().width);
-  expect(collapsedWidth).toBeLessThanOrEqual(64);
-  expect(collapsedWidth).toBeGreaterThanOrEqual(52);
+  expect(collapsedWidth).toBeLessThanOrEqual(76);
+  expect(collapsedWidth).toBeGreaterThanOrEqual(68);
 
-  // Recognizable monogram badges render in collapsed mode + hover flyout card appears on hover
+  // Top item renders proper Overview SVG icon + "Overview" micro-label
+  const overview = side.locator("[data-overview-nav]");
+  await expect(overview).toContainText("Overview");
+  await expect(overview.locator("svg")).toBeVisible();
+
+  // Stacked device tiles show human-readable labels with zero clipping outside the rail
   const firstBadge = side.locator("[data-dev-badge]").first();
   await expect(firstBadge).toBeVisible();
-  const badgeText = (await firstBadge.textContent())?.trim() ?? "";
-  expect(badgeText.length).toBeGreaterThanOrEqual(1);
-  expect(badgeText.length).toBeLessThanOrEqual(2);
+  const badgeText = (await firstBadge.getAttribute("data-dev-badge"))?.trim() ?? "";
+  expect(badgeText.length).toBeGreaterThanOrEqual(2);
+  const clipped = await side.evaluate((el) => {
+    const railRect = el.getBoundingClientRect();
+    return Array.from(el.querySelectorAll(".rail-item")).some(
+      (item) => item.getBoundingClientRect().right > railRect.right + 1,
+    );
+  });
+  expect(clipped).toBe(false);
 
-  await side.locator(".side-scroll a.nav").first().hover();
+  // Hover flyout card appears beside the 72px rail
+  await side.locator(".side-scroll a.nav.dev-nav").first().hover();
   const flyout = app.locator("[data-sidebar-flyout]");
   await expect(flyout).toBeVisible();
   await app.locator(".main").hover();
 
-  // Expand back via bottom sidebar collapse button
+  // Windowed mode collapsed stays completely inside viewport with zero overflow
+  await app.setViewportSize({ width: 1024, height: 680 });
+  await expectNoOverflow(app);
+  await app.setViewportSize({ width: 1320, height: 860 });
+
+  // Expand back via bottom sidebar Expand button
   await app.locator("[data-side-collapse-btn]").click();
   await expect(side).not.toHaveClass(/collapsed/);
   const restoredWidth = await side.evaluate((el) => el.getBoundingClientRect().width);

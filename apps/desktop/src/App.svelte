@@ -133,6 +133,6 @@
     height: auto;
   }
   .shell-root :global(.app.side-collapsed) {
-    grid-template-columns: 60px minmax(0, 1fr);
+    grid-template-columns: 72px minmax(0, 1fr);
   }
 </style>

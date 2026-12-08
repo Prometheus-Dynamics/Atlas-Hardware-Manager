@@ -37,7 +37,7 @@ export const ATLAS_PAGES: DocPage[] = [
         heading: "Collapsible Sidebar, Hover Flyouts & Command Palette",
         html: `
 <ul>
-  <li><strong>Collapsible Left Rail (<code>60 px</code>):</strong> Click the sidebar toggle beside the top-left Prometheus flame (or at the bottom of the sidebar) to collapse the rail into a compact <code>60 px</code> strip with distinct device-type icons, 2-character monogram badges (<code>R1</code>, <code>SC</code>, <code>BL</code>), corner status indicators, and rich hover flyout cards showing full board name, status, IP, and slot. The device list scrolls cleanly inside the rail even in compact windowed layouts (<code>1024×680</code>).</li>
+  <li><strong>Collapsible Left Rail (<code>72 px</code>):</strong> Click the sidebar toggle beside the top-left Prometheus flame (or <em>Collapse</em> / <em>Expand</em> at the bottom of the sidebar) to collapse the rail into a sleek <code>72 px</code> vertical stacked icon rail with centered icons, disambiguated micro-labels, corner status indicators, and rich hover flyout cards showing full board name, status, IP, and slot. The device list scrolls cleanly inside the rail even in compact windowed layouts (<code>1024×680</code>).</li>
   <li><strong>Command Palette (<code>Ctrl+K</code> / <code>⌘K</code>):</strong> Jump instantly to any board, workspace panel, action, or recovery command without touching the mouse.</li>
   <li><strong>Device Identity &amp; Status:</strong> Boards publishing family and serial identifiers key on <code>family:serial</code>; standard Orion nodes without Lemnos (such as a driver station PC or external controller) appear normally using their Orion key fingerprint.</li>
 </ul>`,

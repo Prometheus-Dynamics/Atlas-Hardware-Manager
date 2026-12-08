@@ -165,42 +165,57 @@
   data-tauri-drag-region
   onmousedown={onBarMouseDown}
 >
-  <div class="tb-left" data-tauri-drag-region>
-    <button
-      type="button"
-      class="tb-brand"
-      title="All Devices"
-      onclick={() => {
-        if (!solo) go("devices");
-      }}
-    >
-      <img
-        class="tb-flame"
-        src="./prometheus-flame.png"
-        alt=""
-        aria-hidden="true"
-        draggable="false"
-      />
-      <b>Atlas</b>
-      {#if shortVersion}
-        <span class="tb-ver ell">{shortVersion}</span>
-      {/if}
-    </button>
-    {#if !solo}
+  <div class="tb-left" class:rail-collapsed={!solo && sidebarState.collapsed} data-tauri-drag-region>
+    <div class="tb-rail-zone">
       <button
         type="button"
-        class="tb-icon-btn"
-        class:on={sidebarState.collapsed}
-        data-toggle-sidebar
-        title={sidebarState.collapsed ? "Expand sidebar" : "Collapse sidebar"}
-        aria-label="Toggle sidebar"
-        onclick={toggleSidebar}
+        class="tb-brand"
+        title="All Devices"
+        onclick={() => {
+          if (!solo) go("devices");
+        }}
       >
-        <Icon name="sidebar" />
+        <img
+          class="tb-flame"
+          src="./prometheus-flame.png"
+          alt=""
+          aria-hidden="true"
+          draggable="false"
+        />
+        {#if solo || !sidebarState.collapsed}
+          <b>Atlas</b>
+          {#if shortVersion}
+            <span class="tb-ver ell">{shortVersion}</span>
+          {/if}
+        {/if}
       </button>
-    {/if}
+      {#if !solo}
+        <button
+          type="button"
+          class="tb-icon-btn tb-rail-toggle"
+          class:on={sidebarState.collapsed}
+          data-toggle-sidebar
+          title={sidebarState.collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          aria-label="Toggle sidebar"
+          onclick={toggleSidebar}
+        >
+          <Icon name={sidebarState.collapsed ? "sidebarOpen" : "sidebarClose"} />
+        </button>
+      {/if}
+    </div>
 
     <span class="tb-sep" aria-hidden="true"></span>
+
+    {#if !solo && sidebarState.collapsed}
+      <button
+        type="button"
+        class="tb-brand tb-brand-compact"
+        title="All Devices"
+        onclick={() => go("devices")}
+      >
+        <b>Atlas</b>
+      </button>
+    {/if}
 
     {#if solo}
       <span class="tb-crumb ell" data-tauri-drag-region>{activeCrumb}</span>
@@ -372,6 +387,36 @@
     align-items: center;
     gap: 8px;
     min-width: 0;
+    height: 100%;
+  }
+  .tb-rail-zone {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 100%;
+    flex: none;
+  }
+  .tb-left.rail-collapsed {
+    margin-left: -10px;
+    gap: 8px;
+  }
+  .tb-left.rail-collapsed .tb-rail-zone {
+    width: 72px;
+    justify-content: center;
+    gap: 4px;
+    padding: 0 4px;
+    border-right: 1px solid var(--hairline);
+  }
+  .tb-left.rail-collapsed .tb-sep {
+    display: none;
+  }
+  .tb-left.rail-collapsed .tb-brand:not(.tb-brand-compact) {
+    padding: 3px;
+  }
+  .tb-brand-compact {
+    padding: 3px 4px;
+    font-size: 12.5px;
+    letter-spacing: -0.01em;
   }
   .tb-brand {
     display: inline-flex;

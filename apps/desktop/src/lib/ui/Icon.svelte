@@ -61,6 +61,8 @@
     book: "M4 19.5A2.5 2.5 0 0 1 6.5 17H20 M4 4.5A2.5 2.5 0 0 1 6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5z M8 7h8 M8 11h6",
     moon: "M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z",
     sidebar: "M4 5h16v14H4z M9 5v14",
+    sidebarOpen: "M4 5h16v14H4z M9 5v14 M13 9.5l3 2.5-3 2.5",
+    sidebarClose: "M4 5h16v14H4z M9 5v14 M16 9.5l-3 2.5 3 2.5",
   } as const;
   export type IconName = keyof typeof ICONS;
 </script>
