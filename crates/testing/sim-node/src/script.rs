@@ -24,19 +24,19 @@ pub enum Behaviour {
     Stall,
     /// A starved board: the call makes no progress, and lemnosd ends it `TIMED_OUT` (code 110, with its
     /// words) once this much time has passed, as lemnosd does with a call it judges over its bound (up
-    /// to 8 times its deadline when the call waited for a CPU; Lemnos a0e861fb docs/daemon.md:841).
+    /// to 8 times its deadline when the call waited for a CPU; Lemnos 6716ee04 docs/daemon.md:841).
     Starved(Duration),
     /// The service restarts as this run starts: every running job is lost (`-4`), and this
     /// run is answered as lost too. Nothing resumes.
     RestartDaemon,
     /// Runs and takes effect, but the program that runs it goes away before it answers: node logic
-    /// ends the run as `Failed` with code 0, no output and [`PROVIDER_GONE`] (Orion 2f7740c1
+    /// ends the run as `Failed` with code 0, no output and [`PROVIDER_GONE`] (Orion e51e6dcd
     /// crates/node/action-list/src/lib.rs:735). A real board does this when it restarts into a
     /// trial or reboots: the bridge stops before the run's answer is sent.
     AnswerLost,
 }
 
-/// Node logic's words for a run whose program went away (Orion 2f7740c1
+/// Node logic's words for a run whose program went away (Orion e51e6dcd
 /// crates/node/action-list/src/lib.rs:735).
 pub const PROVIDER_GONE: &str = "the program that runs it went away";
 

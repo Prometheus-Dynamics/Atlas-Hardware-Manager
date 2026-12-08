@@ -12,7 +12,7 @@ use atlas_session::{AnswerBound, words};
 
 /// The longest a push waits for the board to answer one request (its commit above all) while the
 /// board keeps answering pings. Mirrors the backstop of Lemnos's job wait,
-/// `service/orion/src/stream.rs:48` at Lemnos a0e861fb (`JOB_WAIT`, "a backstop, not a pace", 900 s
+/// `service/orion/src/stream.rs:48` at Lemnos 6716ee04 (`JOB_WAIT`, "a backstop, not a pace", 900 s
 /// there). It is a sanity ceiling, not the pace: a board that answers within it
 /// is never cut, and one that is silent for the node's idle time is lost before it.
 pub const BOARD_COMMIT_CEILING: Duration = Duration::from_secs(900);
@@ -35,7 +35,7 @@ pub fn job_timing() -> JobTiming {
 }
 
 /// How many of the session's bounds on one answer Orion's push gives the board's commit when no
-/// ceiling is set: "twelve timeouts" (LOCK: Orion 2f7740c1, `crates/client/files/src/push.rs:411`,
+/// ceiling is set: "twelve timeouts" (LOCK: Orion e51e6dcd, `crates/client/files/src/push.rs:411`,
 /// `self.timeout * 12` under `Reply::Timeout`).
 pub const COMMIT_WAIT_IN_BOUNDS: u32 = 12;
 

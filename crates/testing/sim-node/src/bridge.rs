@@ -160,7 +160,7 @@ fn switch(spec: &'static Spec, method: &MethodSpec, values: &[&str]) -> Result<R
 /// The LED ring's contract.
 const PIXELS: &str = "pixels/1";
 
-/// The most LEDs one `set` takes from a local caller: Lemnos a0e861fb contracts/pixels/src/lib.rs:15
+/// The most LEDs one `set` takes from a local caller: Lemnos 6716ee04 contracts/pixels/src/lib.rs:15
 /// (`MAX_LOCAL_LEDS`, (64 - 2 - 4) / 4).
 const MAX_LOCAL_LEDS: usize = 14;
 
