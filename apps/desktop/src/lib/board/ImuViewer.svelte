@@ -91,6 +91,8 @@
 
   /** The view's smoothing time constant, in seconds: crisp stop response without overshoot. */
   const SMOOTH_S = 0.008;
+  /** Cached glide period (s), recomputed only when new samples arrive (zero per-frame array allocations). */
+  let cachedGlidePeriod = 0.033;
 
   /** The source's sample period in seconds: the median gap between its last samples' own stamps (0.033 before
    *  there are two). */
@@ -103,12 +105,16 @@
   /** Median wall-clock gap between distinct arrivals (s): matches `samplePeriod()` when packets arrive steadily,
    *  and widens automatically when high-rate updates arrive in batches under load so the viewer glides smoothly
    *  across the batch interval instead of jumping in 20 ms and holding still until the next batch. */
-  function glidePeriod(): number {
+  function recomputeGlidePeriod(): number {
     const base = samplePeriod();
-    if (arrivalTimes.length < 3) return base;
+    if (arrivalTimes.length < 3) {
+      cachedGlidePeriod = base;
+      return base;
+    }
     const gaps = arrivalTimes.slice(1).map((t, i) => (t - (arrivalTimes[i] ?? t)) / 1000).sort((a, b) => a - b);
     const arrival = Math.min(0.25, Math.max(0.005, gaps[Math.floor(gaps.length / 2)] ?? base));
-    return Math.min(MAX_DT, Math.max(base, arrival));
+    cachedGlidePeriod = Math.min(MAX_DT, Math.max(base, arrival));
+    return cachedGlidePeriod;
   }
 
   function ingestImu(imu: FastTelemetry["imu"], tsMs: number) {
@@ -194,6 +200,7 @@
       const span = (last - first) / 1000;
       rateHz = span > 0.08 ? Math.round((sampleTimes.length - 1) / span) : 0;
     }
+    recomputeGlidePeriod();
     invalidateFn?.();
     invalidate2dFn?.();
   }
@@ -257,6 +264,7 @@
     lastInput = "";
     sampleTimes = [];
     arrivalTimes = [];
+    cachedGlidePeriod = 0.033;
     return subscribeFast(boardId, (frame) => {
       if (frame.imu.quat || frame.imu.euler || frame.imu.accel) {
         fastStreamActive = true;
@@ -448,6 +456,12 @@
         let raf = 0;
         let inView = true;
         let lastFrameTime = performance.now();
+        let lastGpuRenderMs = 0;
+        // Software WebGL (SwiftShader/llvmpipe) renders on CPU; pace GPU draws to ~22 FPS so the
+        // main thread stays responsive while SLERP + telemetry keep running smoothly at 60 Hz.
+        const minRenderGapMs = isSoftGl ? 45 : 0;
+        let lastCssW = 0;
+        let lastCssH = 0;
 
         const qThree = new THREE.Quaternion();
         const prevRenderedQuat = new THREE.Quaternion(Number.NaN, 0, 0, 0);
@@ -463,7 +477,7 @@
           // Continuous gyro dead-reckoning between Orion packets + critically damped 60 FPS SLERP
           // eliminates visible stepping on both 4 Hz and 30 Hz boards.
           const ageSec = lastSamplePerfMs > 0 ? Math.max(0, (now - lastSamplePerfMs) / 1000) : 0;
-          const period = glidePeriod();
+          const period = cachedGlidePeriod;
           // Glide monotonically from where the view was when the newest sample arrived to `rawQuat` over
           // one delivery period (never extrapolating ahead of a sample, and never freezing between batched
           // arrivals under heavy load).
@@ -505,10 +519,13 @@
           controls.update();
           const camMoved = prevCamPos.distanceToSquared(camera.position) > 1e-10;
           if (dirty || quatChanged || camMoved) {
-            board.quaternion.copy(qThree);
-            prevRenderedQuat.copy(qThree);
-            dirty = false;
-            renderer.render(scene, camera);
+            if (dirty || minRenderGapMs === 0 || now - lastGpuRenderMs >= minRenderGapMs) {
+              board.quaternion.copy(qThree);
+              prevRenderedQuat.copy(qThree);
+              dirty = false;
+              lastGpuRenderMs = now;
+              renderer.render(scene, camera);
+            }
           }
 
           const needMore = dirty || !glideDone || qDist >= 1e-5 || isOrbiting || camMoved;
@@ -563,6 +580,9 @@
           const w = hostEl.clientWidth;
           const h = hostEl.clientHeight;
           if (w <= 0 || h <= 0) return;
+          if (w === lastCssW && h === lastCssH) return;
+          lastCssW = w;
+          lastCssH = h;
           renderer.setSize(w, h, false);
           camera.aspect = w / h;
           const vertical = (camera.fov * Math.PI) / 180;

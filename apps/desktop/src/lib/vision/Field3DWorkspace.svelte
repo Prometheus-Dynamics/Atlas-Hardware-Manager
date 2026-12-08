@@ -2141,8 +2141,12 @@
           alpha: true,
           powerPreference: "high-performance",
         });
-        // Cap DPR at 1.5 and disable automatic per-frame shadow re-renders for silky 60 FPS
-        renderer.setPixelRatio(Math.min(1.5, window.devicePixelRatio || 1));
+        const gl = renderer.getContext();
+        const glRenderer = String(gl?.getParameter(gl.RENDERER) ?? "");
+        const isSoftGl = /swiftshader|llvmpipe|software|mesa offscreen/i.test(glRenderer);
+        const effQuality = isSoftGl ? "low" : prefs.quality3d;
+        // Cap DPR at 1.5 (1 on software WebGL) and disable automatic per-frame shadow re-renders for silky 60 FPS
+        renderer.setPixelRatio(Math.min(isSoftGl ? 1 : 1.5, window.devicePixelRatio || 1));
         renderer.shadowMap.autoUpdate = false;
         renderer.shadowMap.needsUpdate = true;
         hostEl.appendChild(renderer.domElement);
@@ -2153,16 +2157,16 @@
           scale: 10,
           groundY: 0,
           center: [FIELD_L * 0.5, 0, FIELD_W * 0.5],
-          quality: prefs.quality3d,
+          quality: effQuality,
           exposure: 1.08,
           envIntensity: 0.9,
           showGround: false, // Shown only in Robot Space & Tag Space (Field Space uses arena carpet)
           groundSize: 18,
           shadowExtent: 10.5,
-          shadowMapSize: 1024,
+          shadowMapSize: isSoftGl ? 512 : 1024,
           shadowOpacity: 0.38,
           gridOpacity: 0.36,
-          maxPixelRatio: 1.5,
+          maxPixelRatio: isSoftGl ? 1 : 1.5,
         });
 
         const camera = new THREE.PerspectiveCamera(46, 1, 0.06, 95);

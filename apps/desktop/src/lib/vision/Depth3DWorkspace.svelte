@@ -1154,8 +1154,12 @@
           await Promise.all([loadThree(), loadOrbitControls(), loadStudioScene()]);
         if (gone || !hostEl) return;
 
-        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+        const renderer = new THREE.WebGLRenderer({ antialias: prefs.quality3d !== "low", alpha: true, powerPreference: "high-performance" });
+        const gl = renderer.getContext();
+        const glRenderer = String(gl?.getParameter(gl.RENDERER) ?? "");
+        const isSoftGl = /swiftshader|llvmpipe|software|mesa offscreen/i.test(glRenderer);
+        const effQuality = isSoftGl ? "low" : prefs.quality3d;
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isSoftGl ? 1 : 1.5));
         hostEl.appendChild(renderer.domElement);
 
         const scene = new THREE.Scene();
@@ -1163,11 +1167,11 @@
           scale: 4,
           groundY: -0.6,
           center: [0, -0.6, -1.5],
-          quality: prefs.quality3d,
+          quality: effQuality,
           showGround: true,
           groundSize: 12,
           gridOpacity: 0.28,
-          maxPixelRatio: 1.5,
+          maxPixelRatio: isSoftGl ? 1 : 1.5,
         });
 
         // Subtle metric distance rings on the studio floor (0.5 m, 1.0 m, 2.0 m, 3.0 m)

@@ -275,24 +275,24 @@ async fn handle_client(
                             } else {
                                 0.0
                             };
-                            let latency_ms = match preview_hdr
-                                .as_ref()
-                                .and_then(|h| h.capture_wall_ns)
-                            {
-                                Some(capture) => {
-                                    let need_refresh = cached_clock_offset
-                                        .is_none_or(|(at, _)| now.duration_since(at) >= CLOCK_REFRESH);
-                                    if need_refresh
-                                        && let Ok(offset) = reader.clock_offset_ns().await
-                                    {
-                                        cached_clock_offset = Some((now, offset));
+                            let latency_ms =
+                                match preview_hdr.as_ref().and_then(|h| h.capture_wall_ns) {
+                                    Some(capture) => {
+                                        let need_refresh =
+                                            cached_clock_offset.is_none_or(|(at, _)| {
+                                                now.duration_since(at) >= CLOCK_REFRESH
+                                            });
+                                        if need_refresh
+                                            && let Ok(offset) = reader.clock_offset_ns().await
+                                        {
+                                            cached_clock_offset = Some((now, offset));
+                                        }
+                                        cached_clock_offset.map(|(_, offset)| {
+                                            board::compute_preview_latency_ms(capture, offset)
+                                        })
                                     }
-                                    cached_clock_offset.map(|(_, offset)| {
-                                        board::compute_preview_latency_ms(capture, offset)
-                                    })
-                                }
-                                None => None,
-                            };
+                                    None => None,
+                                };
                             let (width, height) =
                                 preview_hdr.as_ref().map_or((0, 0), |h| (h.width, h.height));
                             core.boards().mjpeg_stats().update(
