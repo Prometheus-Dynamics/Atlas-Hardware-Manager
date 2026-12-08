@@ -11,7 +11,7 @@
     "sync:desktop": "node scripts/sync-to-desktop.mjs"
   },
   "devDependencies": {
-    "typescript": "~5.9.0",
-    "vite": "^8.0.0"
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
   }
 }

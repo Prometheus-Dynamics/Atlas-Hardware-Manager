@@ -1646,6 +1646,135 @@ fn open(core: &Core, id: &str) -> Result<(), CallError> {
     Ok(())
 }
 
+/// Active source for a board's dedicated `board_fast:<id>` streamer task.
+#[derive(Clone)]
+enum FastSource {
+    Idle,
+    Hosted { handle: Handle, resource: String },
+    Orion { read_at: String, real: bool },
+}
+
+impl FastSource {
+    fn key(&self) -> (u8, &str) {
+        match self {
+            Self::Idle => (0, ""),
+            Self::Hosted { resource, .. } => (1, resource.as_str()),
+            Self::Orion { read_at, .. } => (2, read_at.as_str()),
+        }
+    }
+}
+
+/// Streams `board_fast:<id>` independently of the 1 Hz full metadata/slots/boots cycle in `read()`
+/// so slow RPCs (`helios_settings`, `catalog`, `slots.list`, `slots.boots`) never stall live IMU
+/// or telemetry delivery.
+async fn stream_fast(core: Core, id: String, mut rx: watch::Receiver<FastSource>) {
+    let fast_key = fast_topic(&id);
+    let mut followed: Option<(u64, Arc<Notify>)> = None;
+    let mut last_hosted_ts: Option<u64> = None;
+    loop {
+        let source = rx.borrow_and_update().clone();
+        match source {
+            FastSource::Idle => {
+                followed = None;
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+            FastSource::Hosted { handle, resource } => {
+                followed = None;
+                let fast_topic_name = format!("{resource}.{HELIOS_FAST}");
+                loop {
+                    tokio::select! {
+                        changed = rx.changed() => {
+                            if changed.is_err() {
+                                return;
+                            }
+                            break;
+                        }
+                        () = tokio::time::sleep(READ_FAST) => {
+                            if let Some(bytes) = helios_sample(&handle, fast_topic_name.clone()).await
+                                && let Some(frame) = hosted_fast_frame(&bytes, &resource)
+                            {
+                                let ts = frame["ts_ms"].as_u64();
+                                if ts != last_hosted_ts {
+                                    last_hosted_ts = ts;
+                                    core.publish(&fast_key, frame);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            FastSource::Orion { read_at, real } => {
+                // The simulation streams a board's fast topic only by its samples: a board whose
+                // orientation or IMU is followed is published on each sample, as a real one is, so
+                // the 3D view's live rate is proven against the simulated node; the 33 ms timer
+                // stays off there, so the other simulated boards add no publishes.
+                loop {
+                    let reader = lock(&core.boards().hardware).get(&read_at).cloned();
+                    if !real
+                        && followed.is_none()
+                        && let Some(reader) = &reader
+                    {
+                        let snap = reader.snapshot().await;
+                        followed = follow_orientation(reader, &snap);
+                    }
+                    // A watch on an earlier session ended with it.
+                    let pushed = match (&followed, &reader) {
+                        (Some((session, wake)), Some(reader)) if *session == reader.session() => {
+                            Some(Arc::clone(wake))
+                        }
+                        _ => None,
+                    };
+                    let quiet = if pushed.is_some() {
+                        if real {
+                            Duration::from_millis(50)
+                        } else {
+                            PUSH_QUIET
+                        }
+                    } else if real {
+                        READ_FAST
+                    } else {
+                        READ_EVERY
+                    };
+                    let sample = async {
+                        match &pushed {
+                            Some(wake) => wake.notified().await,
+                            None => std::future::pending().await,
+                        }
+                    };
+                    tokio::select! {
+                        changed = rx.changed() => {
+                            if changed.is_err() {
+                                return;
+                            }
+                            followed = None;
+                            break;
+                        }
+                        () = sample => {
+                            if let Some(reader) = &reader {
+                                let snap = reader.snapshot().await;
+                                core.publish(&fast_key, fast_json(&snap));
+                            }
+                        }
+                        () = tokio::time::sleep(quiet) => {
+                            if let Some(reader) = &reader {
+                                let snap = reader.snapshot().await;
+                                if real || pushed.is_some() {
+                                    core.publish(&fast_key, fast_json(&snap));
+                                }
+                                if pushed.is_none() {
+                                    followed = follow_orientation(reader, &snap);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Reads one board until nobody asks for it any more.
 async fn read(core: Core, first: Target) {
     let id = first.id.clone();
@@ -1656,9 +1785,9 @@ async fn read(core: Core, first: Target) {
     let mut slots: Value = Value::Null;
     let mut pv_cameras: Option<Vec<Value>> = None;
     let mut tick: u64 = 0;
-    // The orientation followed on the board's session: the session watched and what wakes the
-    // fast publish (see PUSH_QUIET).
-    let mut followed: Option<(u64, Arc<Notify>)> = None;
+    let (fast_tx, fast_rx) = watch::channel(FastSource::Idle);
+    let fast_task = tokio::spawn(stream_fast(core.clone(), id.clone(), fast_rx));
+    let mut last_fast: (u8, String) = (0, String::new());
     loop {
         // Set by a read whose topics' first samples are on their way: the next read comes soon.
         let mut soon = false;
@@ -1888,108 +2017,28 @@ async fn read(core: Core, first: Target) {
         }
         let wait = if soon { READ_SOON } else { READ_EVERY };
         let real = *core.mode() == crate::core::Mode::Real;
-        // The simulation streams a board's fast topic only by its samples: a board whose orientation or IMU is
-        // followed is published on each sample, as a real one is, so the 3D view's live rate is proven against the
-        // simulated node; the 33 ms timer stays off there, so the other simulated boards add no publishes.
-        if !real && !soon && followed.is_none() {
-            let reader = lock(&core.boards().hardware).get(&read_at).cloned();
-            if let Some(reader) = reader {
-                let snap = reader.snapshot().await;
-                followed = follow_orientation(&reader, &snap);
+        let next_fast = if let Some((handle, resource)) = hosted_fast {
+            FastSource::Hosted { handle, resource }
+        } else if !no_reach && !soon && !read_at.is_empty() {
+            FastSource::Orion {
+                read_at: read_at.clone(),
+                real,
             }
-        }
-        if let Some((hosted_handle, hosted_res)) = hosted_fast {
-            // Stream live 20-30 Hz `board_fast` samples from hosted MCUs (IMU + scalars) between
-            // 1 Hz full views, deduplicated by `ts_ms` so idle boards add zero UI churn.
-            let deadline = Instant::now() + wait;
-            let fast_key = fast_topic(&id);
-            let fast_topic_name = format!("{hosted_res}.{HELIOS_FAST}");
-            let mut last_ts: Option<u64> = None;
-            while Instant::now() < deadline {
-                let step = READ_FAST.min(deadline.saturating_duration_since(Instant::now()));
-                tokio::select! {
-                    () = tokio::time::sleep(step) => {
-                        if let Some(bytes) = helios_sample(&hosted_handle, fast_topic_name.clone()).await
-                            && let Some(frame) = hosted_fast_frame(&bytes, &hosted_res)
-                        {
-                            let ts = frame["ts_ms"].as_u64();
-                            if ts != last_ts {
-                                last_ts = ts;
-                                core.publish(&fast_key, frame);
-                            }
-                        }
-                    }
-                    () = dirty.notified() => {
-                        slots = Value::Null;
-                        break;
-                    }
-                }
-            }
-        } else if !soon && (real || followed.is_some()) {
-            // Stream 20-30 Hz lightweight hardware/IMU snapshots from Orion's live subscriber ring
-            // while waiting for the next 1 Hz full metadata/slots cycle.
-            let deadline = Instant::now() + wait;
-            let fast_key = fast_topic(&id);
-            let mut woke = false;
-            while Instant::now() < deadline {
-                let reader = lock(&core.boards().hardware).get(&read_at).cloned();
-                // A watch on an earlier session ended with it.
-                let pushed = match (&followed, &reader) {
-                    (Some((session, wake)), Some(reader)) if *session == reader.session() => {
-                        Some(Arc::clone(wake))
-                    }
-                    _ => None,
-                };
-                let quiet = if pushed.is_some() {
-                    if real {
-                        Duration::from_millis(50)
-                    } else {
-                        PUSH_QUIET
-                    }
-                } else if real {
-                    READ_FAST
-                } else {
-                    // A simulated board whose watch ended with its session: looked at again at the next read.
-                    wait
-                };
-                let step = quiet.min(deadline.saturating_duration_since(Instant::now()));
-                let sample = async {
-                    match &pushed {
-                        Some(wake) => wake.notified().await,
-                        None => std::future::pending().await,
-                    }
-                };
-                tokio::select! {
-                    () = sample => {
-                        if let Some(reader) = &reader {
-                            let snap = reader.snapshot().await;
-                            core.publish(&fast_key, fast_json(&snap));
-                        }
-                    }
-                    () = tokio::time::sleep(step) => {
-                        if let Some(reader) = &reader {
-                            let snap = reader.snapshot().await;
-                            core.publish(&fast_key, fast_json(&snap));
-                            if pushed.is_none() {
-                                followed = follow_orientation(reader, &snap);
-                            }
-                        }
-                    }
-                    () = dirty.notified() => {
-                        slots = Value::Null;
-                        woke = true;
-                        break;
-                    }
-                }
-            }
-            let _ = woke;
         } else {
-            tokio::select! {
-                () = tokio::time::sleep(wait) => {}
-                () = dirty.notified() => { slots = Value::Null; }
-            }
+            FastSource::Idle
+        };
+        let next_key = next_fast.key();
+        if last_fast.0 != next_key.0 || last_fast.1 != next_key.1 {
+            last_fast = (next_key.0, next_key.1.to_owned());
+            let _ = fast_tx.send(next_fast);
+        }
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {}
+            () = dirty.notified() => { slots = Value::Null; }
         }
     }
+    drop(fast_tx);
+    let _ = fast_task.await;
     core.retire(&fast_topic(&id));
     core.retire(&topic);
 }

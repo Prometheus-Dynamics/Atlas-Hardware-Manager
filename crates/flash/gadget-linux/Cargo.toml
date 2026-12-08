@@ -23,7 +23,7 @@ tokio = { version = "1", features = ["rt", "rt-multi-thread"] }
 tokio = { version = "1", features = ["macros", "rt", "time"] }
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31", default-features = false, features = ["fs", "term"] }
+nix = { version = "0.32", default-features = false, features = ["fs", "term"] }
 
 [lints]
 workspace = true

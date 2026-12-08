@@ -45,7 +45,7 @@ tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "net", "
 atlas-sim-node = { path = "../../testing/sim-node" }
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31", default-features = false, features = ["fs", "term"] }
+nix = { version = "0.32", default-features = false, features = ["fs", "term"] }
 
 [lints]
 workspace = true

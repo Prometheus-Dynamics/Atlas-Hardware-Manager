@@ -343,7 +343,7 @@ fn list_physical() -> Result<Vec<Disk>, DiskError> {
             vendor: string_at(&strings, desc.VendorIdOffset),
             model: string_at(&strings, desc.ProductIdOffset),
             serial: string_at(&strings, desc.SerialNumberOffset),
-            removable: desc.RemovableMedia,
+            removable: desc.RemovableMedia != 0,
             usb: desc.BusType == BusTypeUsb,
             usb_port: None,
             bus: None,

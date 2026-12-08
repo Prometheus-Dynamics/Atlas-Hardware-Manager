@@ -38,7 +38,7 @@ bundle-source = []
 atlas-board-slots = { path = ".", features = ["bundle-source"] }
 atlas-inventory = { path = "../../core/inventory" }
 atlas-sim-node = { path = "../../testing/sim-node" }
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 

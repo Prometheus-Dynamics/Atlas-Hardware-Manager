@@ -10,9 +10,8 @@ rust-version.workspace = true
 atlas-flash-outcome = { path = "../outcome" }
 async-trait = "0.1"
 futures-core = "0.3"
-# The same nusb dev locks (0.2.7), with its tokio feature: opening a device
-# blocks without it.
-nusb = { version = "=0.2.7", features = ["tokio"] }
+# Pinned nusb with its tokio feature: opening a device blocks without it.
+nusb = { version = "=0.2.9", features = ["tokio"] }
 tokio = { version = "1", features = ["io-util", "macros", "rt", "sync", "time"] }
 tracing = "0.1"
 
