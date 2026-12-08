@@ -391,7 +391,7 @@ fn without_elevation_nothing_is_listed_or_prepared() {
         false,
         &mut |_| {},
     );
-    assert!(matches!(result, Err(DiskError::Unsafe(_))));
+    std::assert_matches!(result, Err(DiskError::Unsafe(_)));
     assert_eq!(platform.events(), ["may_write"]);
     let _ = fs::remove_file(target);
     let _ = fs::remove_file(image);
@@ -412,7 +412,7 @@ fn a_system_disk_is_refused_before_anything_is_prepared() {
         false,
         &mut |_| {},
     );
-    assert!(matches!(result, Err(DiskError::Unsafe(text)) if text.contains("running system")));
+    std::assert_matches!(result, Err(DiskError::Unsafe(text)) if text.contains("running system"));
     assert_eq!(platform.events(), ["may_write", "list"]);
     let _ = fs::remove_file(target);
     let _ = fs::remove_file(image);
@@ -452,7 +452,7 @@ fn a_disk_that_changed_or_vanished_ends_the_write_with_its_own_message() {
         false,
         &mut |_| {},
     );
-    assert!(matches!(result, Err(DiskError::NotFound(_))));
+    std::assert_matches!(result, Err(DiskError::NotFound(_)));
     assert!(!gone.events().iter().any(|e| e == "prepare"));
 
     let _ = fs::remove_file(target);
@@ -521,7 +521,7 @@ fn a_cancelled_write_is_not_finished_and_writes_nothing_after_the_cancel() {
         false,
         &mut |_| {},
     );
-    assert!(matches!(result, Err(DiskError::Cancelled)), "{result:?}");
+    std::assert_matches!(result, Err(DiskError::Cancelled), "{result:?}");
     let events = platform.events();
     assert!(
         !events.iter().any(|e| e == "finish"),
@@ -625,7 +625,7 @@ fn a_disk_that_vanishes_during_a_drop_is_reported_by_name_until_cancelled() {
             }
         },
     );
-    assert!(matches!(result, Err(DiskError::Cancelled)), "{result:?}");
+    std::assert_matches!(result, Err(DiskError::Cancelled), "{result:?}");
     assert!(
         reasons
             .iter()

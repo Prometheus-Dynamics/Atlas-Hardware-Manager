@@ -298,20 +298,20 @@ mod tests {
             is_flasher_of(Some("flasher"), Some("A317BCBEE5226D57"), &target()),
             Ok(())
         );
-        assert!(matches!(
+        std::assert_matches!(
             is_flasher_of(Some("flasher"), Some("0123456789abcdef"), &target()),
             Err(StepError::Refused(_))
-        ));
+        );
         for state in [Some("running"), Some("recovery"), None] {
-            assert!(matches!(
+            std::assert_matches!(
                 is_flasher_of(state, Some("a317bcbee5226d57"), &target()),
                 Err(StepError::Again(_))
-            ));
+            );
         }
-        assert!(matches!(
+        std::assert_matches!(
             is_flasher_of(Some("flasher"), None, &target()),
             Err(StepError::Again(_))
-        ));
+        );
     }
 
     #[test]
@@ -330,19 +330,19 @@ mod tests {
             is_flasher_of(Some("flasher"), Some("0708C973B00A37BC"), &rom_target),
             Ok(())
         );
-        assert!(matches!(
+        std::assert_matches!(
             is_flasher_of(Some("flasher"), Some("0708c973deadbeef"), &rom_target),
             Err(StepError::Refused(_))
-        ));
+        );
         // Full 16-hex target still refuses a board with a different upper half or shorter serial.
-        assert!(matches!(
+        std::assert_matches!(
             is_flasher_of(Some("flasher"), Some("00000000e5226d57"), &target()),
             Err(StepError::Refused(_))
-        ));
-        assert!(matches!(
+        );
+        std::assert_matches!(
             is_flasher_of(Some("flasher"), Some("e5226d57"), &target()),
             Err(StepError::Refused(_))
-        ));
+        );
     }
 
     #[test]
@@ -353,25 +353,25 @@ mod tests {
 
     #[test]
     fn a_lost_answer_is_told_apart_from_one_never_sent() {
-        assert!(matches!(
+        std::assert_matches!(
             sort(ActionError::NotConnected("x".into())),
             CallError::NotSent(_)
-        ));
-        assert!(matches!(
+        );
+        std::assert_matches!(
             sort(ActionError::NotAnswering("x".into())),
             CallError::Lost(_)
-        ));
-        assert!(matches!(
+        );
+        std::assert_matches!(
             sort(ActionError::StartInDoubt {
                 name: "n".into(),
                 reason: "r".into()
             }),
             CallError::Lost(_)
-        ));
-        assert!(matches!(
+        );
+        std::assert_matches!(
             sort(ActionError::BadArguments("x".into())),
             CallError::Refused(_)
-        ));
+        );
     }
 
     #[test]
@@ -382,13 +382,7 @@ mod tests {
             Some(0),
             "the program that runs it went away",
         );
-        assert!(matches!(
-            sort(ActionError::Failed(gone.clone())),
-            CallError::Ended(_)
-        ));
-        assert!(matches!(
-            sort(ActionError::Refused(gone)),
-            CallError::Refused(_)
-        ));
+        std::assert_matches!(sort(ActionError::Failed(gone.clone())), CallError::Ended(_));
+        std::assert_matches!(sort(ActionError::Refused(gone)), CallError::Refused(_));
     }
 }

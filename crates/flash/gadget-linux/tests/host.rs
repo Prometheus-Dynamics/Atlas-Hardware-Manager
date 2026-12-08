@@ -333,7 +333,7 @@ async fn opt_in_wipe_zeroes_residual_storage_on_linux_gadget_host() {
         .await
         .expect("wipe flow completes")
         .unwrap();
-    assert!(matches!(end, FlowEnd::Booted { .. }), "{end:?}");
+    std::assert_matches!(end, FlowEnd::Booted { .. }, "{end:?}");
 
     let written = fs::read(&dev_path).unwrap();
     assert_eq!(&written[..data.len()], data.as_slice());
@@ -369,7 +369,7 @@ fn wipe_tail_file_honors_cancellation() {
         &|_| {},
         &cancel,
     );
-    assert!(matches!(res, Err(StepError::Cancelled)));
+    std::assert_matches!(res, Err(StepError::Cancelled));
     assert!(fs::read(&path).unwrap()[4096..].iter().all(|&b| b == 0xCC));
     let _ = fs::remove_dir_all(&dir);
 }

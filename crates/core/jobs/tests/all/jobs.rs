@@ -918,7 +918,7 @@ async fn a_read_only_step_dropped_by_the_step_limit_is_still_retried() {
         matches!(job.status, JobStatus::Retrying { .. })
     })
     .await;
-    assert!(matches!(job.status, JobStatus::Retrying { .. }));
+    std::assert_matches!(job.status, JobStatus::Retrying { .. });
     jobs.shutdown();
 }
 

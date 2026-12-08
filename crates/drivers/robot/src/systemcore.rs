@@ -275,7 +275,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(matches!(error, DriverError::Other(_)), "{error:?}");
+        std::assert_matches!(error, DriverError::Other(_), "{error:?}");
         for body in ["not json", "<html></html>", ""] {
             let fake = Fake::new().page(
                 unit(),

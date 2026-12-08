@@ -331,6 +331,6 @@ mod tests {
         assert!(
             matches!(ring("pixels/1:set 15 1122334455667788"), Some(Err(why)) if why.contains("past"))
         );
-        assert!(matches!(ring("pixels/1:set 0 112233"), Some(Err(why)) if why.contains("4 bytes")));
+        std::assert_matches!(ring("pixels/1:set 0 112233"), Some(Err(why)) if why.contains("4 bytes"));
     }
 }

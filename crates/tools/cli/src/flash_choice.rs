@@ -186,7 +186,7 @@ mod tests {
         assert_eq!(replaces_line(&way), None);
         // The boot ROM's eight digits name the same board.
         let way = choose(false, false, Ok(&running()), "raze", "e5226d57").unwrap();
-        assert!(matches!(way, Way::Slot { .. }), "{way:?}");
+        std::assert_matches!(way, Way::Slot { .. }, "{way:?}");
     }
 
     #[test]

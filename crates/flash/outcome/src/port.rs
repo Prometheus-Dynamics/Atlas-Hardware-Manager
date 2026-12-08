@@ -166,38 +166,23 @@ mod tests {
 
     #[test]
     fn malformed_paths_are_refused_with_the_part_that_is_wrong() {
-        assert!(matches!(
-            "32".parse::<PortPath>(),
-            Err(PortPathError::NoBus(_))
-        ));
-        assert!(matches!(
-            "x-1".parse::<PortPath>(),
-            Err(PortPathError::BadBus(_, _))
-        ));
-        assert!(matches!(
-            "0-1".parse::<PortPath>(),
-            Err(PortPathError::BadBus(_, _))
-        ));
-        assert!(matches!(
-            "3-".parse::<PortPath>(),
-            Err(PortPathError::NoPorts(_))
-        ));
-        assert!(matches!(
+        std::assert_matches!("32".parse::<PortPath>(), Err(PortPathError::NoBus(_)));
+        std::assert_matches!("x-1".parse::<PortPath>(), Err(PortPathError::BadBus(_, _)));
+        std::assert_matches!("0-1".parse::<PortPath>(), Err(PortPathError::BadBus(_, _)));
+        std::assert_matches!("3-".parse::<PortPath>(), Err(PortPathError::NoPorts(_)));
+        std::assert_matches!(
             "3-4..1".parse::<PortPath>(),
             Err(PortPathError::BadPort(_, _))
-        ));
-        assert!(matches!(
-            "3-0".parse::<PortPath>(),
-            Err(PortPathError::BadPort(_, _))
-        ));
-        assert!(matches!(
+        );
+        std::assert_matches!("3-0".parse::<PortPath>(), Err(PortPathError::BadPort(_, _)));
+        std::assert_matches!(
             "3-256".parse::<PortPath>(),
             Err(PortPathError::BadPort(_, _))
-        ));
-        assert!(matches!(
+        );
+        std::assert_matches!(
             "3-1.2.3.4.5.6.7.8".parse::<PortPath>(),
             Err(PortPathError::TooDeep(_, 8))
-        ));
+        );
     }
 
     #[test]

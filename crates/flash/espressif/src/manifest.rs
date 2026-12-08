@@ -743,7 +743,7 @@ mod tests {
         let manifest = load_manifest(&manifest_path).unwrap();
         let entry = manifest.select_image(Some("demo")).unwrap();
         let err = verify_image_entry(dir.path(), entry, Some("esp32s3")).unwrap_err();
-        assert!(matches!(err, EspError::ChipMismatch { .. }), "{err:?}");
+        std::assert_matches!(err, EspError::ChipMismatch { .. }, "{err:?}");
     }
 
     #[test]
@@ -766,7 +766,7 @@ mod tests {
             .unwrap()
             .replace("images/demo.bin", "../etc/passwd");
         let err = parse_manifest_str(&raw).unwrap_err();
-        assert!(matches!(err, EspError::Manifest(_)), "{err:?}");
+        std::assert_matches!(err, EspError::Manifest(_), "{err:?}");
     }
 
     #[cfg(unix)]

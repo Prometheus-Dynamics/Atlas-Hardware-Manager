@@ -143,7 +143,7 @@ async fn a_start_that_times_out_is_reported_after_the_control_timeout() {
     let error = bootrom::load_and_start(&mut *io, &[9u8; 4], ADDRESSES[0])
         .await
         .unwrap_err();
-    assert!(matches!(error, UsbError::Timeout(_)), "{error:?}");
+    std::assert_matches!(error, UsbError::Timeout(_), "{error:?}");
     assert_eq!(started.elapsed(), Duration::from_secs(5));
 }
 

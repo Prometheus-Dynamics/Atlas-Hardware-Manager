@@ -70,10 +70,7 @@ fn a_manifest_of_another_schema_is_not_read() {
         text.replace("urn:atlas:controller-package:1", "urn:other:1"),
     )
     .unwrap();
-    assert!(matches!(
-        package::load(&dir),
-        Err(PackageError::Manifest(_))
-    ));
+    std::assert_matches!(package::load(&dir), Err(PackageError::Manifest(_)));
 }
 
 #[test]
@@ -174,10 +171,7 @@ fn ipk_archive_builds_loads_and_parses_control_metadata() {
     // Corrupt header is refused.
     let bad_path = dir.join("bad.ipk");
     std::fs::write(&bad_path, b"not an ar archive").unwrap();
-    assert!(matches!(
-        package::load_ipk(&bad_path),
-        Err(PackageError::Manifest(_))
-    ));
+    std::assert_matches!(package::load_ipk(&bad_path), Err(PackageError::Manifest(_)));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

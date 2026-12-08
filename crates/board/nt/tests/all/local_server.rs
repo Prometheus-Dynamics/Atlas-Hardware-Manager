@@ -84,10 +84,10 @@ async fn a_viewer_reads_and_writes_the_local_server() {
         matches!(refused, Err(Error::TypeMismatch { ref expected, got: "int", .. }) if expected == "double"),
         "{refused:?}"
     );
-    assert!(matches!(
+    std::assert_matches!(
         viewer.edit("/Cam/missing", Value::Double(1.0)).await,
         Err(Error::UnknownTopic(_))
-    ));
+    );
 
     viewer
         .edit("/Cam/exposure", Value::Double(5.5))

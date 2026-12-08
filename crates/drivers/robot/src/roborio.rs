@@ -336,7 +336,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(matches!(error, DriverError::Incompatible(_)), "{error:?}");
+        std::assert_matches!(error, DriverError::Incompatible(_), "{error:?}");
     }
 
     #[tokio::test]
@@ -350,7 +350,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(matches!(error, DriverError::Incompatible(_)), "{error:?}");
+        std::assert_matches!(error, DriverError::Incompatible(_), "{error:?}");
     }
 
     #[tokio::test]
@@ -363,7 +363,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(matches!(error, DriverError::Unreachable(_)), "{error:?}");
+        std::assert_matches!(error, DriverError::Unreachable(_), "{error:?}");
         let failing = Fake::new().page(rio(), 80, "/", 503, Some("Embedthis-http"), ROOT);
         let error = read(
             &RobotNet::new(failing.reach(), Arc::new(BTreeSet::new())),
@@ -372,7 +372,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(matches!(error, DriverError::Unreachable(_)), "{error:?}");
+        std::assert_matches!(error, DriverError::Unreachable(_), "{error:?}");
     }
 
     #[test]

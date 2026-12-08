@@ -321,10 +321,10 @@ mod tests {
             status.identity(radio()).unwrap().key.to_string(),
             "frc-radio:6390"
         );
-        assert!(matches!(
+        std::assert_matches!(
             status.identity(Ipv4Addr::new(192, 168, 1, 4)),
             Err(DriverError::Incompatible(_))
-        ));
+        );
     }
 
     #[tokio::test]
@@ -349,7 +349,7 @@ mod tests {
     async fn a_silent_radio_is_retried_not_settled() {
         let net = RobotNet::new(Fake::new().reach(), Arc::new(BTreeSet::new()));
         let error = read(&net, radio()).await.unwrap_err();
-        assert!(matches!(error, DriverError::Unreachable(_)), "{error:?}");
+        std::assert_matches!(error, DriverError::Unreachable(_), "{error:?}");
     }
 
     #[test]

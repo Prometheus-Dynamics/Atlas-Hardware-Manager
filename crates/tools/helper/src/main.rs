@@ -468,10 +468,10 @@ mod tests {
     fn a_disk_that_changed_size_or_vanished_is_refused() {
         let source = Listing(vec![disk("sdz")]);
         assert!(prepare(&args_for("/dev/sdz", 1), &source).is_err());
-        assert!(matches!(
+        std::assert_matches!(
             prepare(&args_for("/dev/sdq", 1), &source),
             Err(DiskError::NotFound(_))
-        ));
+        );
     }
 
     #[test]

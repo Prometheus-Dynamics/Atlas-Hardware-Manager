@@ -179,13 +179,13 @@ async fn a_download_refused_after_its_data_is_an_error() {
 
     let error = fastboot.download(&image(16)).await.unwrap_err();
 
-    assert!(matches!(
+    std::assert_matches!(
         error,
         FastbootError::Refused {
             command: "download",
             ..
         }
-    ));
+    );
 }
 
 #[tokio::test]
@@ -292,7 +292,7 @@ async fn a_transfer_with_no_answer_times_out() {
         .await
         .unwrap_err();
 
-    assert!(matches!(error, FastbootError::Usb(UsbError::Timeout(_))));
+    std::assert_matches!(error, FastbootError::Usb(UsbError::Timeout(_)));
 }
 
 #[tokio::test]
@@ -389,7 +389,7 @@ async fn a_reply_too_short_for_its_code_is_a_protocol_error() {
         .await
         .unwrap_err();
 
-    assert!(matches!(error, FastbootError::Protocol(_)));
+    std::assert_matches!(error, FastbootError::Protocol(_));
 }
 
 #[tokio::test]
@@ -405,7 +405,7 @@ async fn an_endless_stream_of_info_lines_is_a_protocol_error() {
         .await
         .unwrap_err();
 
-    assert!(matches!(error, FastbootError::Protocol(_)));
+    std::assert_matches!(error, FastbootError::Protocol(_));
 }
 
 #[tokio::test]

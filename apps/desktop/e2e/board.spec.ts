@@ -82,7 +82,7 @@ test("Hardware workspace displays unified interactive Canvas charts, controls, a
   await openBoard(app, bridge);
   await app.locator('[data-ws="system"]').click();
   await app.locator('[data-ws="hardware"]').click();
-  await expect(app.locator("[data-panel-hardware]")).toBeVisible();
+  await expect(app.locator("[data-panel-hardware]")).toBeVisible(SETTLE);
   await expect(app.locator("[data-hw-controls]")).toBeVisible();
   await expect(app.locator("[data-hw-charts] [data-chart]").first()).toBeVisible();
   await expect(app.locator("[data-imu-viewer] canvas")).toBeVisible(SETTLE);
@@ -93,7 +93,7 @@ test("Hardware workspace displays unified interactive Canvas charts, controls, a
 test("Workbench bar switches cleanly across Pipelines, Cameras, 3D & Depth, Calibration, and System sub-tabs", async ({ app, bridge }) => {
   await openBoard(app, bridge);
   await app.locator('[data-ws="pipelines"]').click();
-  await expect(app.locator('[data-workspace="pipelines"]')).toBeVisible();
+  await expect(app.locator('[data-workspace="pipelines"]')).toBeVisible(SETTLE);
   // Pipelines defaults to Simple view built dynamically from Graph I/O
   await expect(app.locator("[data-pipeline-simple-view]")).toBeVisible();
   await expect(app.locator("[data-pipeline-simple-io]")).toBeVisible();
@@ -105,10 +105,10 @@ test("Workbench bar switches cleanly across Pipelines, Cameras, 3D & Depth, Cali
   await expect(app.locator('[data-node-library]')).toContainText("IMU Pose Fusion");
 
   await app.locator('[data-ws="cameras"]').click();
-  await expect(app.locator('[data-workspace="cameras"]')).toBeVisible();
+  await expect(app.locator('[data-workspace="cameras"]')).toBeVisible(SETTLE);
 
   await app.locator('[data-ws="field"]').click();
-  await expect(app.locator('[data-workspace="field"]')).toBeVisible();
+  await expect(app.locator('[data-workspace="field"]')).toBeVisible(SETTLE);
   // Localization never fabricates poses, detections, map points, or depth points when idle.
   await expect(app.locator('[data-workspace="field"] [data-loc-status="standby"]')).toBeVisible();
   await expect(app.locator('[data-workspace="field"] [data-det-count]')).toHaveText("0");
@@ -130,7 +130,7 @@ test("Workbench bar switches cleanly across Pipelines, Cameras, 3D & Depth, Cali
   }
 
   await app.locator('[data-ws="calibration"]').click();
-  await expect(app.locator('[data-workspace="calibration"]')).toBeVisible();
+  await expect(app.locator('[data-workspace="calibration"]')).toBeVisible(SETTLE);
   await app.locator('[data-workspace="calibration"]').getByRole("tab", { name: /Capture/i }).click();
   await app.locator('[data-workspace="calibration"]').getByRole("button", { name: /Print \/ Board/i }).click();
   await expect(app.getByRole("dialog", { name: /Print calibration target/i })).toContainText("Print 100%");
@@ -138,7 +138,7 @@ test("Workbench bar switches cleanly across Pipelines, Cameras, 3D & Depth, Cali
 
   await app.locator('[data-ws="system"]').click();
   await app.locator('[data-ws="hardware"]').click();
-  await expect(app.locator("[data-imu-viewer]")).toBeVisible();
+  await expect(app.locator("[data-imu-viewer]")).toBeVisible(SETTLE);
   // Zero two-tier tab bar!
   await expect(app.locator("[data-workspace-subbar]")).toHaveCount(0);
 
@@ -229,7 +229,7 @@ for (const size of SIZES) {
     expect(barOverflow).toBe(false);
     await app.locator('[data-ws="system"]').click();
     await app.locator('[data-ws="hardware"]').click();
-    await expect(app.locator("[data-imu-viewer]")).toBeVisible();
+    await expect(app.locator("[data-imu-viewer]")).toBeVisible(SETTLE);
     await expectNoOverflow(app);
   });
 }

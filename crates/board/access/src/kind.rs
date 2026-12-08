@@ -168,12 +168,12 @@ mod tests {
     #[test]
     fn a_node_that_says_nothing_about_its_state_gets_no_shell_guess() {
         let node = node_with(&[("model", "simulated-board")]);
-        assert!(matches!(state_of(&node), Err(AccessError::NoState)));
+        std::assert_matches!(state_of(&node), Err(AccessError::NoState));
     }
 
     #[test]
     fn an_unknown_state_word_gets_no_shell_guess() {
         let node = node_with(&[("state", "updating")]);
-        assert!(matches!(state_of(&node), Err(AccessError::UnknownState(_))));
+        std::assert_matches!(state_of(&node), Err(AccessError::UnknownState(_)));
     }
 }

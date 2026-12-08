@@ -150,10 +150,10 @@ fn two_any_family_drivers_on_one_link_kind_are_refused_and_the_first_stays() {
     let refused = registry
         .try_register(Fake::any("label-b", "Second", vec![usb(), ethernet()]))
         .expect_err("a second on ethernet is refused");
-    assert!(matches!(
+    std::assert_matches!(
         refused,
         RegisterError::AnyFamilyTaken { ref holder, .. } if holder == "First"
-    ));
+    );
     assert_eq!(names(&registry.all()), vec!["First".to_string()]);
 
     // A different link kind is fine: the second one is accepted when it does not overlap.
@@ -170,7 +170,7 @@ fn an_any_family_label_cannot_be_a_named_family_and_the_reverse_is_refused_too()
     let clash = registry
         .try_register(Fake::any("rpi-like", "Board", vec![ethernet()]))
         .expect_err("the label is a family");
-    assert!(matches!(clash, RegisterError::LabelIsFamily { .. }));
+    std::assert_matches!(clash, RegisterError::LabelIsFamily { .. });
 
     let mut registry = DriverRegistry::new();
     registry
@@ -179,7 +179,7 @@ fn an_any_family_label_cannot_be_a_named_family_and_the_reverse_is_refused_too()
     let clash = registry
         .try_register(Fake::named("board-label", "Named", vec![usb()], 0))
         .expect_err("the family is a label");
-    assert!(matches!(clash, RegisterError::FamilyIsLabel { .. }));
+    std::assert_matches!(clash, RegisterError::FamilyIsLabel { .. });
 }
 
 #[test]

@@ -432,12 +432,12 @@ async fn bad_arguments_are_refused_before_anything_is_sent() {
         "{not_a_flag}"
     );
     let missing = rig.board.run(dry, &words("slot-1")).await.unwrap_err();
-    assert!(matches!(missing, ActionError::BadArguments(_)), "{missing}");
+    std::assert_matches!(missing, ActionError::BadArguments(_), "{missing}");
     let bad_job = jobs
         .submit(device(), &rig.address, dry, &words("slot-1 maybe"))
         .await
         .unwrap_err();
-    assert!(matches!(bad_job, ActionError::BadArguments(_)), "{bad_job}");
+    std::assert_matches!(bad_job, ActionError::BadArguments(_), "{bad_job}");
     assert!(
         jobs.jobs().list().is_empty(),
         "a refused submit queues nothing"
@@ -1054,7 +1054,7 @@ async fn the_run_survives_the_callers_silence() {
     rig.board.cancel(&call).await.expect("the cancel is sent");
     let ended = following.await.expect("the follow finishes");
     let error = ended.expect_err("a cancelled run does not succeed");
-    assert!(matches!(error, ActionError::Cancelled(_)), "{error:?}");
+    std::assert_matches!(error, ActionError::Cancelled(_), "{error:?}");
 }
 
 #[tokio::test]
@@ -1180,7 +1180,7 @@ async fn a_word_with_whitespace_is_refused_before_it_is_sent() {
         )
         .await
         .expect_err("refused");
-    assert!(matches!(error, ActionError::BadArguments(_)), "{error:?}");
+    std::assert_matches!(error, ActionError::BadArguments(_), "{error:?}");
     assert!(error.to_string().contains("argument 1"), "{error}");
     let empty = rig
         .board

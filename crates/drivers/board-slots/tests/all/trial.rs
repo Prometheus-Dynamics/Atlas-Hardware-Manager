@@ -456,10 +456,10 @@ async fn a_trial_is_followed_after_atlas_restarts_and_its_outcome_is_reported_on
     until("the board to be back", || rig.handle.node_key().is_some()).await;
 
     let after = follower(&rig, LONG);
-    assert!(matches!(
+    std::assert_matches!(
         after.states().as_slice(),
         [TrialState::NotBackYet { slot }] if slot == "slot-2"
-    ));
+    );
     let state = ended_state(
         spawn_follow(&after, &rig)
             .await
@@ -499,14 +499,14 @@ async fn a_board_that_never_returns_keeps_its_watch_and_a_person_can_stop_it() {
     // Nothing gives up on its own: the watch stays while the board stays away.
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(!task.is_finished(), "the watch is still followed");
-    assert!(matches!(
+    std::assert_matches!(
         follower.states().as_slice(),
         [TrialState::NotBackYet { .. }]
-    ));
+    );
 
     // A person stops it. Nothing on the board changes.
     let stopped = ended_state(follower.stop(board));
-    assert!(matches!(stopped, TrialState::Stopped { ref slot } if slot == "slot-2"));
+    std::assert_matches!(stopped, TrialState::Stopped { ref slot } if slot == "slot-2");
     assert!(task.await.expect("the follow task ends").is_none());
     assert!(follower.states().is_empty());
 

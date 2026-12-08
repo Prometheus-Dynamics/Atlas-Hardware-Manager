@@ -153,7 +153,7 @@ async fn a_timed_out_stage_waits_for_its_timeout_then_fails() {
     .into_result()
     .err();
     // The board is on the bus and does not answer: deaf, after the bulk bound.
-    assert!(matches!(error, Some(Outcome::Deaf(_))), "got {error:?}");
+    std::assert_matches!(error, Some(Outcome::Deaf(_)), "got {error:?}");
     // The default bulk timeout is five seconds.
     assert_eq!(started.elapsed(), Duration::from_secs(5));
     assert!(sim.stages().is_empty());
@@ -327,7 +327,7 @@ async fn a_board_with_another_identity_on_the_port_is_refused_before_any_downloa
     {
         Outcome::Refused(refused) => {
             assert_eq!(refused.by, Party::Host);
-            assert!(matches!(refused.reason, Reason::WrongIdentity { .. }));
+            std::assert_matches!(refused.reason, Reason::WrongIdentity { .. });
         }
         other => panic!("expected a refusal, got {other}"),
     }

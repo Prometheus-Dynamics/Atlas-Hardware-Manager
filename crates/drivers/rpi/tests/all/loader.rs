@@ -129,5 +129,5 @@ async fn another_board_on_the_port_is_refused_and_nothing_is_sent() {
 async fn an_empty_port_is_tried_again() {
     let bus = Arc::new(SimBus::new());
     let again = loader(bus).load(&target(), &|_| {}).await;
-    assert!(matches!(again, Err(StepError::Again(_))), "{again:?}");
+    std::assert_matches!(again, Err(StepError::Again(_)), "{again:?}");
 }

@@ -292,10 +292,10 @@ mod tests {
 
     #[test]
     fn a_root_that_is_not_a_digest_is_refused() {
-        assert!(matches!(
+        std::assert_matches!(
             Verity::from_manifest("abc", Some(SALT), 1, BLOCK),
             Err(VerityError::RootHash(_))
-        ));
+        );
     }
 
     #[test]

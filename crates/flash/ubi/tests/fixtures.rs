@@ -168,8 +168,8 @@ fn a_flipped_static_data_byte_is_refused() {
     // The kernel's LEB in nand-16k.ubi is PEB 4; its data starts at 1024.
     let mut bytes = fixture("nand-16k.ubi");
     bytes[4 * 16_384 + 1024 + 17] ^= 0x01;
-    assert!(matches!(
+    std::assert_matches!(
         read(&bytes, 16 * 1024),
         Err(ImageError::StaticDataCrc { peb: 4, .. })
-    ));
+    );
 }

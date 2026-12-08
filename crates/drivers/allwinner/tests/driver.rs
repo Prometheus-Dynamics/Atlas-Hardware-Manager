@@ -158,7 +158,7 @@ async fn a_device_not_in_fel_is_incompatible_not_identified() {
     bus.script("1-2", verify_answers(2));
     let driver = FelDriver::new(Arc::new(bus), IDS.to_vec(), None);
     let error = driver.identify(&candidate("1-2")).await.unwrap_err();
-    assert!(matches!(error, DriverError::Incompatible(text) if text.contains("mode 2")));
+    std::assert_matches!(error, DriverError::Incompatible(text) if text.contains("mode 2"));
 }
 
 #[tokio::test]
@@ -168,7 +168,7 @@ async fn a_device_that_drops_during_identify_is_unreachable() {
     bus.script("1-2", [Answer::Ok, Answer::Disconnect]);
     let driver = FelDriver::new(Arc::new(bus.clone()), IDS.to_vec(), None);
     let error = driver.identify(&candidate("1-2")).await.unwrap_err();
-    assert!(matches!(error, DriverError::Unreachable(_)), "{error:?}");
+    std::assert_matches!(error, DriverError::Unreachable(_), "{error:?}");
     assert!(bus.devices().await.unwrap().is_empty());
 }
 
@@ -205,7 +205,7 @@ async fn flash_without_images_is_refused_before_the_bus_is_touched() {
     bus.attach(device("1-2", 0x1f3a, 0xefe8));
     let driver = FelDriver::new(Arc::new(bus.clone()), IDS.to_vec(), None);
     let error = driver.flash(&candidate("1-2"), IDS[0]).await.unwrap_err();
-    assert!(matches!(error, DriverError::Incompatible(_)));
+    std::assert_matches!(error, DriverError::Incompatible(_));
     assert!(bus.records("1-2").is_empty());
 }
 
@@ -235,7 +235,7 @@ async fn a_wrong_soc_is_incompatible_and_a_drop_mid_flash_is_unreachable() {
         Some(images(Some(0x1234))),
     );
     let error = driver.flash(&candidate("1-2"), IDS[0]).await.unwrap_err();
-    assert!(matches!(error, DriverError::Incompatible(_)), "{error:?}");
+    std::assert_matches!(error, DriverError::Incompatible(_), "{error:?}");
     assert_eq!(bus.records("1-2").len(), 6);
 
     // A drop during the SPL's thunk write is a device that did not respond.
@@ -293,7 +293,7 @@ async fn a_candidate_with_no_port_path_is_refused() {
         Some(images(Some(MOCK_SOC_ID))),
     );
     let error = driver.flash(&candidate("usb-x"), IDS[0]).await.unwrap_err();
-    assert!(matches!(error, DriverError::Incompatible(_)), "{error:?}");
+    std::assert_matches!(error, DriverError::Incompatible(_), "{error:?}");
     assert!(bus.records("1-2").is_empty());
 }
 

@@ -511,20 +511,20 @@ mod tests {
         assert_eq!(Layout::from_value(Some(&value())).unwrap(), sample());
         let mut bad = value();
         bad["load_address"] = json!("2000");
-        assert!(matches!(
+        std::assert_matches!(
             Layout::from_value(Some(&bad)),
             Err(LayoutError::Malformed(_))
-        ));
+        );
     }
 
     #[test]
     fn an_unknown_thunk_isa_is_refused_and_the_known_ones_read() {
         let mut unknown = value();
         unknown["thunk_isa"] = json!("riscv");
-        assert!(matches!(
+        std::assert_matches!(
             Layout::from_value(Some(&unknown)),
             Err(LayoutError::Malformed(_))
-        ));
+        );
         let mut a64 = value();
         a64["thunk_isa"] = json!("aarch64");
         assert_eq!(
@@ -537,10 +537,10 @@ mod tests {
     fn the_rmr_mode_needs_a_nonzero_reset_vector_register() {
         let mut rmr = value();
         rmr["thunk_isa"] = json!("aarch32-rmr");
-        assert!(matches!(
+        std::assert_matches!(
             Layout::from_value(Some(&rmr)),
             Err(LayoutError::Malformed(_))
-        ));
+        );
         rmr["reset_vector"] = json!("0x08001004");
         assert_eq!(
             Layout::from_value(Some(&rmr)).unwrap().thunk_isa,
@@ -549,10 +549,7 @@ mod tests {
             }
         );
         rmr["reset_vector"] = json!("0x00000000");
-        assert!(matches!(
-            Layout::from_value(Some(&rmr)),
-            Err(LayoutError::Invalid(_))
-        ));
+        std::assert_matches!(Layout::from_value(Some(&rmr)), Err(LayoutError::Invalid(_)));
     }
 
     #[test]
@@ -571,10 +568,10 @@ mod tests {
         );
         let mut missing = value();
         missing.as_object_mut().unwrap().remove("confirmed");
-        assert!(matches!(
+        std::assert_matches!(
             Layout::from_value(Some(&missing)),
             Err(LayoutError::Malformed(_))
-        ));
+        );
     }
 
     #[test]
@@ -601,7 +598,7 @@ mod tests {
     fn a_thunk_inside_a_swap_is_refused() {
         let mut layout = sample();
         layout.thunk_address = 0x1900;
-        assert!(matches!(layout.check(), Err(LayoutError::Overlap(_))));
+        std::assert_matches!(layout.check(), Err(LayoutError::Overlap(_)));
     }
 
     #[test]
@@ -644,10 +641,7 @@ mod tests {
     fn an_spl_on_the_thunk_is_refused() {
         let mut layout = sample();
         layout.load_address = 0x1f000;
-        assert!(matches!(
-            layout.spl_pieces(0x2000),
-            Err(LayoutError::Overlap(_))
-        ));
+        std::assert_matches!(layout.spl_pieces(0x2000), Err(LayoutError::Overlap(_)));
     }
 
     /// The A733's record, as shipped: UNCONFIRMED. It reads, and nothing

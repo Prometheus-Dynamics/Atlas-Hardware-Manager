@@ -90,7 +90,7 @@ async fn scan_offer_install_update_and_remove_sample_product_ipk() {
 
     // Security on refuses unsigned update; security off installs it.
     let err = install(&sim, &entry_v2, true).await.unwrap_err();
-    assert!(matches!(err, ProductError::Unsigned { .. }), "{err:?}");
+    std::assert_matches!(err, ProductError::Unsigned { .. }, "{err:?}");
 
     let updated = install(&sim, &entry_v2, false).await.unwrap();
     assert_eq!(updated.version, "1.1.0");

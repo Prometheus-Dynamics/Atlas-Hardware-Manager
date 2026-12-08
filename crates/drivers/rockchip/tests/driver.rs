@@ -102,10 +102,10 @@ async fn a_device_that_left_is_unreachable() {
     let driver = driver_for(&sim);
     let candidate = driver.discover(&boot_link()).await.unwrap().remove(0);
     sim.unplug();
-    assert!(matches!(
+    std::assert_matches!(
         driver.identify(&candidate).await,
         Err(DriverError::Unreachable(_))
-    ));
+    );
 }
 
 #[tokio::test(start_paused = true)]

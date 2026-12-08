@@ -59,7 +59,7 @@ fn a_started_watch_is_saved_and_followed_again_after_a_restart() {
         .expect("the watch is held after the restart");
     assert_eq!(watch.slot(), "slot-2");
     assert_eq!(watch.started_ms(), 100);
-    assert!(matches!(watch.state(), TrialState::NotBackYet { .. }));
+    std::assert_matches!(watch.state(), TrialState::NotBackYet { .. });
 
     // The board is seen again: its records say the trial held, and the watch is released once.
     let watch = after.watch_mut(key(1)).expect("held");
@@ -72,7 +72,7 @@ fn a_started_watch_is_saved_and_followed_again_after_a_restart() {
     );
     watch.read(Read::List(confirmed_list()));
     let (reported, saved) = after.release(key(1));
-    assert!(matches!(reported, Some(TrialState::Held(_))));
+    std::assert_matches!(reported, Some(TrialState::Held(_)));
     assert!(saved.is_ok());
     assert!(after.watch(key(1)).is_none());
 }
@@ -89,10 +89,7 @@ fn an_outcome_is_reported_once_and_is_not_saved_again() {
         running: Some("slot-2".into()),
     });
     watch.read(Read::List(confirmed_list()));
-    assert!(matches!(
-        trials.release(key(2)).0,
-        Some(TrialState::Held(_))
-    ));
+    std::assert_matches!(trials.release(key(2)).0, Some(TrialState::Held(_)));
     assert!(
         trials.release(key(2)).0.is_none(),
         "a released watch is not reported again"

@@ -142,7 +142,7 @@ fn identify_refuses_a_disk_that_is_gone_or_no_longer_writable() {
 
     let gone = driver_without_disks();
     let error = block_on(gone.identify(&candidates[0])).unwrap_err();
-    assert!(matches!(error, DriverError::Unreachable(message) if message.contains("unplugged")));
+    std::assert_matches!(error, DriverError::Unreachable(message) if message.contains("unplugged"));
 }
 
 fn driver_without_disks() -> DiskDriver {
@@ -153,7 +153,7 @@ fn driver_without_disks() -> DiskDriver {
 fn a_listing_that_fails_is_unreachable_not_empty() {
     let driver = DiskDriver::new(Arc::new(Broken));
     let error = block_on(driver.discover(&link())).unwrap_err();
-    assert!(matches!(error, DriverError::Unreachable(_)));
+    std::assert_matches!(error, DriverError::Unreachable(_));
 }
 
 #[test]

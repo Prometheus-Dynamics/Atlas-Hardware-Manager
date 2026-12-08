@@ -263,7 +263,7 @@ fn a_small_image_damage_is_named() {
     bytes[PEB + 4096] ^= 1; // the second table copy
     let error = read(&bytes);
     assert!(error.to_string().contains("differ"), "{error}");
-    assert!(matches!(error, ImageError::TablesDiffer));
+    std::assert_matches!(error, ImageError::TablesDiffer);
 
     let mut bytes = dev_sample(&rootfs(100));
     bytes[2 * PEB + 512 + 13] ^= 1; // a VID header's lnum
@@ -356,28 +356,25 @@ fn a_gaia_sample_damage_is_named() {
     let read = |bytes: &[u8]| read_image(&mut Cursor::new(bytes), PEB as u32).unwrap_err();
     let mut bytes = gaia_sample(&[1; 100], &[2; 10]);
     bytes[PEB + 4096] ^= 1;
-    assert!(matches!(read(&bytes), ImageError::TablesDiffer));
+    std::assert_matches!(read(&bytes), ImageError::TablesDiffer);
 
     let mut bytes = gaia_sample(&[1; 100], &[2; 10]);
     bytes[2 * PEB + 512 + 13] ^= 1;
-    assert!(matches!(
+    std::assert_matches!(
         read(&bytes),
         ImageError::Header {
             peb: 2,
             error: HeaderError::Crc { .. }
         }
-    ));
+    );
 
     let mut bytes = gaia_sample(&[1; 100], &[2; 10]);
     bytes[3 * PEB + 1024] ^= 1; // the static volume's data
-    assert!(matches!(
-        read(&bytes),
-        ImageError::StaticDataCrc { peb: 3, .. }
-    ));
+    std::assert_matches!(read(&bytes), ImageError::StaticDataCrc { peb: 3, .. });
 
     let mut bytes = gaia_sample(&[1; 100], &[2; 10]);
     bytes[2 * PEB..3 * PEB].fill(0xff);
-    assert!(matches!(read(&bytes), ImageError::ErasedPeb { peb: 2 }));
+    std::assert_matches!(read(&bytes), ImageError::ErasedPeb { peb: 2 });
 }
 
 #[test]
@@ -439,7 +436,7 @@ fn hostile_fields_are_refused_without_allocation() {
         image_seq: SEQ,
     };
     bytes[..HEADER_SIZE].copy_from_slice(&enc_ec(&hostile));
-    assert!(matches!(read(&bytes), ImageError::Layout { peb: 0, .. }));
+    std::assert_matches!(read(&bytes), ImageError::Layout { peb: 0, .. });
 
     // A static LEB claiming four gigabytes of data.
     let mut bytes = gaia_sample(&[1; 100], &[2; 10]);
@@ -449,19 +446,13 @@ fn hostile_fields_are_refused_without_allocation() {
         ..vid(VolumeKind::Static, 2, 0)
     };
     bytes[3 * PEB + 512..3 * PEB + 512 + HEADER_SIZE].copy_from_slice(&enc_vid(&claim));
-    assert!(matches!(
-        read(&bytes),
-        ImageError::StaticDataCrc { peb: 3, .. }
-    ));
+    std::assert_matches!(read(&bytes), ImageError::StaticDataCrc { peb: 3, .. });
 
     // A volume id the table does not list (a valid id, so the header passes).
     let mut bytes = gaia_sample(&[1; 100], &[2; 10]);
     let stray = vid(VolumeKind::Dynamic, 127, 0);
     bytes[2 * PEB + 512..2 * PEB + 512 + HEADER_SIZE].copy_from_slice(&enc_vid(&stray));
-    assert!(matches!(
-        read(&bytes),
-        ImageError::UnlistedVolume { id: 127 }
-    ));
+    std::assert_matches!(read(&bytes), ImageError::UnlistedVolume { id: 127 });
 
     // A volume name length of 65535 in both table copies.
     let mut bytes = gaia_sample(&[1; 100], &[2; 10]);
@@ -471,18 +462,18 @@ fn hostile_fields_are_refused_without_allocation() {
     patch_record0(&mut bytes, 1, |record| {
         record[14..16].copy_from_slice(&0xffffu16.to_be_bytes())
     });
-    assert!(matches!(
+    std::assert_matches!(
         read(&bytes),
         ImageError::Record {
             id: 0,
             error: HeaderError::NameLength(65_535)
         }
-    ));
+    );
 
     // A PEB size no flash has: refused before any buffer is made.
     let image = gaia_sample(&[1; 100], &[2; 10]);
     let error = read_image(&mut Cursor::new(&image), u32::MAX).unwrap_err();
-    assert!(matches!(error, ImageError::PebSize { .. }), "{error}");
+    std::assert_matches!(error, ImageError::PebSize { .. }, "{error}");
     let error = read_image(&mut Cursor::new(&image), 0).unwrap_err();
     assert!(
         matches!(error, ImageError::PebSize { peb_size: 0 }),
@@ -508,15 +499,12 @@ fn headers_decode_what_they_encode_and_name_the_rest() {
     assert_eq!(ec.validate(), Ok(()));
     let mut damaged = bytes;
     damaged[9] ^= 1;
-    assert!(matches!(
-        EcHeader::decode(&damaged),
-        Err(HeaderError::Crc { .. })
-    ));
+    std::assert_matches!(EcHeader::decode(&damaged), Err(HeaderError::Crc { .. }));
     assert_eq!(EcHeader::decode(&[0xff; HEADER_SIZE]), Ok(None));
-    assert!(matches!(
+    std::assert_matches!(
         EcHeader::decode(&[0; 10]),
         Err(HeaderError::TooShort { len: 10, .. })
-    ));
+    );
 
     let static_vid = VidHeader {
         data_size: 100,
@@ -530,20 +518,20 @@ fn headers_decode_what_they_encode_and_name_the_rest() {
         Ok(Some(static_vid))
     );
     assert_eq!(static_vid.validate(), Ok(()));
-    assert!(matches!(
+    std::assert_matches!(
         VidHeader::decode(&bytes),
         Err(HeaderError::Magic {
             found: EC_MAGIC,
             ..
         })
-    ));
+    );
     let mut typed = enc_vid(&static_vid);
     typed[5] = 9;
     seal(&mut typed);
-    assert!(matches!(
+    std::assert_matches!(
         VidHeader::decode(&typed),
         Err(HeaderError::VolumeType { code: 9, .. })
-    ));
+    );
     let dynamic_with_crc = VidHeader {
         data_crc: 1,
         ..vid(VolumeKind::Dynamic, 0, 0)
@@ -556,14 +544,11 @@ fn headers_decode_what_they_encode_and_name_the_rest() {
     assert_eq!(VtblRecord::decode(&enc_empty_record()), Ok(None));
     let mut damaged = encoded;
     damaged[20] ^= 1;
-    assert!(matches!(
-        VtblRecord::decode(&damaged),
-        Err(HeaderError::Crc { .. })
-    ));
-    assert!(matches!(
+    std::assert_matches!(VtblRecord::decode(&damaged), Err(HeaderError::Crc { .. }));
+    std::assert_matches!(
         VtblRecord::decode(&encoded[..100]),
         Err(HeaderError::TooShort { .. })
-    ));
+    );
 }
 
 #[test]

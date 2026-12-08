@@ -135,7 +135,7 @@ async fn an_offer_of_time_a_board_does_not_want_is_recorded_and_costs_the_sessio
         .await
         .expect("a call still runs after the refused offer");
     assert!(!name.is_empty());
-    assert!(matches!(handle.presence(), Presence::Found(_)));
+    std::assert_matches!(handle.presence(), Presence::Found(_));
 
     drop(node);
     lost(&handle).await;
@@ -168,7 +168,7 @@ async fn a_call_that_fails_on_a_live_session_is_a_failure_not_a_gone_node() {
         "{refused:?}"
     );
     // The session is still up after a failed call.
-    assert!(matches!(handle.presence(), Presence::Found(_)));
+    std::assert_matches!(handle.presence(), Presence::Found(_));
 }
 
 #[tokio::test]
@@ -202,7 +202,7 @@ async fn a_busy_board_is_asked_again_on_the_backoff_and_the_caller_never_sees_th
         "{:?}",
         started.elapsed()
     );
-    assert!(matches!(handle.presence(), Presence::Found(_)));
+    std::assert_matches!(handle.presence(), Presence::Found(_));
 
     // Any other refusal is handed back at once, asked only once.
     let mut refused_asked = 0_u32;
@@ -321,7 +321,7 @@ async fn a_busy_board_is_tried_again_until_it_has_room_and_the_wait_is_shown() {
         None,
         "the call is over, nothing is shown"
     );
-    assert!(matches!(handle.presence(), Presence::Found(_)));
+    std::assert_matches!(handle.presence(), Presence::Found(_));
 }
 
 #[tokio::test]
@@ -523,7 +523,7 @@ async fn a_call_that_is_not_answered_in_the_call_wait_is_gone_and_the_session_su
     // unstarted (the next test), which drops its end of this channel. Both ways the call is gone
     // and the session must have survived, which is what this test is about.
     let _ = release.send(());
-    assert!(matches!(handle.presence(), Presence::Found(_)));
+    std::assert_matches!(handle.presence(), Presence::Found(_));
 }
 
 #[tokio::test]
@@ -733,5 +733,5 @@ async fn a_late_answer_completes_its_call_and_keeps_the_session() {
         "the call queued behind it is answered: {queued:?}"
     );
     assert_eq!(handle.session(), session, "the session was kept");
-    assert!(matches!(handle.presence(), Presence::Found(_)));
+    std::assert_matches!(handle.presence(), Presence::Found(_));
 }

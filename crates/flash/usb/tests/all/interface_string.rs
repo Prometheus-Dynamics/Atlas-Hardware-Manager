@@ -100,7 +100,7 @@ async fn a_device_without_the_string_is_not_matched() {
     let error = open_interface(&bus, "1-5", LINK, &OpenOptions::default())
         .await
         .err();
-    assert!(matches!(error, Some(UsbError::NotFound(_))), "{error:?}");
+    std::assert_matches!(error, Some(UsbError::NotFound(_)), "{error:?}");
     assert!(bus.claimed("1-5").is_empty());
 }
 
@@ -184,7 +184,7 @@ async fn a_string_interface_without_bulk_endpoints_is_refused_at_open() {
     let error = open_interface(&bus, "1-4", LINK, &OpenOptions::default())
         .await
         .err();
-    assert!(matches!(error, Some(UsbError::Protocol(_))), "{error:?}");
+    std::assert_matches!(error, Some(UsbError::Protocol(_)), "{error:?}");
 }
 
 #[tokio::test]
@@ -211,5 +211,5 @@ async fn a_bus_that_cannot_list_interfaces_skips_its_devices_with_a_reason() {
         .unwrap();
     assert!(scan.matches.is_empty());
     assert_eq!(scan.skipped.len(), 1);
-    assert!(matches!(scan.skipped[0].error, UsbError::Other(_)));
+    std::assert_matches!(scan.skipped[0].error, UsbError::Other(_));
 }

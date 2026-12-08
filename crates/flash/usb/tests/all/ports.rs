@@ -127,7 +127,7 @@ async fn a_device_present_but_silent_is_deaf() {
     let mut io = opened.io;
     bus.script("1-2", [Answer::Timeout]);
     let error = io.bulk_in(64).await.expect_err("silent");
-    assert!(matches!(error, UsbError::Timeout(_)));
+    std::assert_matches!(error, UsbError::Timeout(_));
     let outcome: Outcome<()> = observe(
         &bus,
         &port("1-2"),
@@ -212,10 +212,10 @@ async fn a_re_enumeration_on_the_same_port_follows_the_port_and_the_old_handle_d
         .expect_err("the old handle is dead");
     assert_eq!(stale, UsbError::Disconnected);
     // The boot ROM's identity is no longer what the port holds.
-    assert!(matches!(
+    std::assert_matches!(
         open_expected(&bus, &port("1-2"), expect(BOARD), &opts(), Duration::ZERO).await,
         Outcome::Refused(_)
-    ));
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -250,10 +250,10 @@ async fn a_device_that_reappears_on_another_port_is_absent_here_and_found_there(
     let bus = SimBus::new();
     attach(&bus, BOARD, "1-2");
     assert!(bus.move_device("1-2", "1-4"));
-    assert!(matches!(
+    std::assert_matches!(
         open_expected(&bus, &port("1-2"), expect(BOARD), &opts(), Duration::ZERO).await,
         Outcome::Absent(_)
-    ));
+    );
     let opened = open_expected(&bus, &port("1-4"), expect(BOARD), &opts(), Duration::ZERO).await;
     assert!(opened.is_done(), "found on 1-4: {opened}");
     assert_eq!(bus.claimed("1-4"), vec![0]);

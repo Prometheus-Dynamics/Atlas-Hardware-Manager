@@ -521,21 +521,12 @@ mod tests {
 
     #[test]
     fn operands_and_flags_are_checked() {
-        assert!(matches!(
-            parse(&words("slots a list extra")),
-            Parsed::Usage(_)
-        ));
-        assert!(matches!(parse(&words("slots a install")), Parsed::Usage(_)));
-        assert!(matches!(
-            parse(&words("slots a list --reflashed")),
-            Parsed::Usage(_)
-        ));
-        assert!(matches!(
-            parse(&words("slots a list --nope")),
-            Parsed::Usage(_)
-        ));
-        assert!(matches!(parse(&words("slots a")), Parsed::Usage(_)));
-        assert!(matches!(parse(&words("boards a list")), Parsed::Usage(_)));
+        std::assert_matches!(parse(&words("slots a list extra")), Parsed::Usage(_));
+        std::assert_matches!(parse(&words("slots a install")), Parsed::Usage(_));
+        std::assert_matches!(parse(&words("slots a list --reflashed")), Parsed::Usage(_));
+        std::assert_matches!(parse(&words("slots a list --nope")), Parsed::Usage(_));
+        std::assert_matches!(parse(&words("slots a")), Parsed::Usage(_));
+        std::assert_matches!(parse(&words("boards a list")), Parsed::Usage(_));
         assert_eq!(parse(&words("")), Parsed::Help);
     }
 
@@ -556,18 +547,18 @@ mod tests {
                 dry_run: true,
             })
         );
-        assert!(matches!(
+        std::assert_matches!(
             parse(&words("cycle a --good g.tar --bad b.tar")),
             Parsed::Usage(_)
-        ));
-        assert!(matches!(
+        );
+        std::assert_matches!(
             parse(&words("cycle --good g --bad b --scorecard s")),
             Parsed::Usage(_)
-        ));
-        assert!(matches!(
+        );
+        std::assert_matches!(
             parse(&words("cycle a --good g --bad b --scorecard s --reflashed")),
             Parsed::Usage(_)
-        ));
+        );
     }
 
     #[test]
@@ -583,19 +574,19 @@ mod tests {
                 identity: None,
             })
         );
-        assert!(matches!(parse(&words("hold a")), Parsed::Usage(_)));
-        assert!(matches!(parse(&words("hold a 0")), Parsed::Usage(_)));
-        assert!(matches!(parse(&words("hold a soon")), Parsed::Usage(_)));
-        assert!(matches!(parse(&words("hold a 9 extra")), Parsed::Usage(_)));
-        assert!(matches!(parse(&words("hold a 9 --nope")), Parsed::Usage(_)));
-        assert!(matches!(
+        std::assert_matches!(parse(&words("hold a")), Parsed::Usage(_));
+        std::assert_matches!(parse(&words("hold a 0")), Parsed::Usage(_));
+        std::assert_matches!(parse(&words("hold a soon")), Parsed::Usage(_));
+        std::assert_matches!(parse(&words("hold a 9 extra")), Parsed::Usage(_));
+        std::assert_matches!(parse(&words("hold a 9 --nope")), Parsed::Usage(_));
+        std::assert_matches!(
             parse(&words("time orion+tcp://[::1]:9200 90")),
             Parsed::Run(Command {
                 verb: Verb::Time(90),
                 ..
             })
-        ));
-        assert!(matches!(parse(&words("time a 0")), Parsed::Usage(_)));
+        );
+        std::assert_matches!(parse(&words("time a 0")), Parsed::Usage(_));
     }
 
     #[test]
@@ -607,11 +598,8 @@ mod tests {
                 json: true,
             }
         );
-        assert!(matches!(parse(&words("bench-key")), Parsed::Usage(_)));
-        assert!(matches!(parse(&words("bench-key a b")), Parsed::Usage(_)));
-        assert!(matches!(
-            parse(&words("bench-key a --state s")),
-            Parsed::Usage(_)
-        ));
+        std::assert_matches!(parse(&words("bench-key")), Parsed::Usage(_));
+        std::assert_matches!(parse(&words("bench-key a b")), Parsed::Usage(_));
+        std::assert_matches!(parse(&words("bench-key a --state s")), Parsed::Usage(_));
     }
 }

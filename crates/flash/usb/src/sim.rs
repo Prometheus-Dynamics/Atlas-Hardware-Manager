@@ -964,10 +964,10 @@ mod tests {
         let bus = SimBus::new();
         bus.attach(device("1-1"));
         let mut io = bus.open("1-1", &OpenOptions::default()).await.unwrap();
-        assert!(matches!(
+        std::assert_matches!(
             io.control_in(0x10, 0, 0, 4).await,
             Err(UsbError::Protocol(_))
-        ));
+        );
     }
 
     #[tokio::test]

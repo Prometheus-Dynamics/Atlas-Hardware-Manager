@@ -49,7 +49,7 @@ async fn a_restart_whose_answer_went_with_it_is_seen_by_the_board_coming_back() 
         .await
         .expect("the board's return is seen")
         .expect("the follow ends");
-    assert!(matches!(seen, Restart::Back { .. }), "{seen:?}");
+    std::assert_matches!(seen, Restart::Back { .. }, "{seen:?}");
     assert!(
         seen.words().starts_with("the board restarted"),
         "{}",
@@ -70,7 +70,7 @@ async fn a_restart_that_failed_and_left_the_session_up_did_not_restart() {
         "a failure after the send leaves it open: {error:?}"
     );
     let seen = follow_restart(&rig.handle, asked, since, Duration::from_millis(300)).await;
-    assert!(matches!(seen, Restart::Stayed(_)), "{seen:?}");
+    std::assert_matches!(seen, Restart::Stayed(_), "{seen:?}");
     assert!(
         seen.words().starts_with("the board did not restart"),
         "{}",

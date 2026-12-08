@@ -142,10 +142,10 @@ async fn local_files_are_hashed_and_rechecked_before_use() {
 
     // A tampered file is refused, even with security off: its hash is known.
     std::fs::write(&image, b"tampered").unwrap();
-    assert!(matches!(
+    std::assert_matches!(
         catalog.artifact(&entry.id).await,
         Err(ReleaseError::HashMismatch { .. } | ReleaseError::SizeMismatch { .. })
-    ));
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -159,7 +159,7 @@ async fn only_first_flash_images_are_added() {
         .add_local_file(&file, Family::new("example-family"), "1".into())
         .await
         .unwrap_err();
-    assert!(matches!(error, ReleaseError::NotAnImage(_)));
+    std::assert_matches!(error, ReleaseError::NotAnImage(_));
     assert!(catalog.entries().is_empty());
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -183,10 +183,10 @@ async fn unsigned_manifests_are_listed_but_marked() {
     assert!(good.signed);
     assert!(!forged.signed);
     assert_eq!(good.channel, Channel::Stable);
-    assert!(matches!(
+    std::assert_matches!(
         catalog.artifact(&good.id).await,
         Err(ReleaseError::NotDownloaded(_))
-    ));
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -374,7 +374,7 @@ async fn a_client_error_is_not_retried() {
 
     let error = catalog.download("pv", |_| {}).await.unwrap_err();
 
-    assert!(matches!(error, ReleaseError::Download { .. }), "{error}");
+    std::assert_matches!(error, ReleaseError::Download { .. }, "{error}");
     assert_eq!(script.offsets(), [0]);
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -390,7 +390,7 @@ async fn security_on_does_not_download_an_unsigned_release() {
 
     let error = catalog.download("pv", |_| {}).await.unwrap_err();
 
-    assert!(matches!(error, ReleaseError::Untrusted { .. }), "{error}");
+    std::assert_matches!(error, ReleaseError::Untrusted { .. }, "{error}");
     assert!(script.offsets().is_empty());
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -462,7 +462,7 @@ async fn security_on_refuses_a_tampered_image_and_an_untrusted_signature() {
     let refused = untrusted
         .add_local_file(&image, Family::new("example-family"), "1".into())
         .await;
-    assert!(matches!(refused, Err(ReleaseError::Untrusted { .. })));
+    std::assert_matches!(refused, Err(ReleaseError::Untrusted { .. }));
 
     // A tampered image is refused at use: its hash no longer matches.
     std::fs::write(&image, b"an image, tampered with after signing\n").unwrap();

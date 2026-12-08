@@ -1,7 +1,7 @@
 // App self-update E2E on the redesigned Settings screen: checks signed update feed, downloads,
 // applies, and refuses unsigned/untrusted manifests.
 import type { Page } from "@playwright/test";
-import { SIZES, demoSettled, expect, expectNoOverflow, test } from "./bridge";
+import { SETTLE, SIZES, demoSettled, expect, expectNoOverflow, test } from "./bridge";
 
 const open = async (page: Page) => {
   await demoSettled(page);
@@ -14,11 +14,11 @@ test("a newer signed release is offered, downloaded, and applied from Settings",
   await bridge.call("sim.feed", { state: "newer", kind: "deb" });
   const panel = app.locator('[data-panel="updates"]');
   await panel.getByRole("button", { name: "Check now" }).click();
-  await expect(panel.getByRole("button", { name: /Download 9999\.1\.0/ })).toBeVisible();
+  await expect(panel.getByRole("button", { name: /Download 9999\.1\.0/ })).toBeVisible(SETTLE);
   await panel.getByRole("button", { name: /Download 9999\.1\.0/ }).click();
-  await expect(panel.getByRole("button", { name: "Apply update" })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Apply update" })).toBeVisible(SETTLE);
   await panel.getByRole("button", { name: "Apply update" }).click();
-  await expect(panel).toContainText("handed to the system's installer");
+  await expect(panel).toContainText("handed to the system's installer", SETTLE);
 });
 
 test("an untrusted release manifest is refused even when security switch is off", async ({ app, bridge }) => {

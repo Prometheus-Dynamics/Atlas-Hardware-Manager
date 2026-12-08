@@ -110,7 +110,7 @@ fn a_threaded_multi_block_stream_with_a_signature_record_reads_its_image_and_its
         one.manifest, two.manifest,
         "the record is not part of the image"
     );
-    assert!(matches!(two.signature, SignatureState::Signed { .. }));
+    std::assert_matches!(two.signature, SignatureState::Signed { .. });
 
     let probed = probe_board(&path, scratch.path()).expect("probe");
     assert_eq!(probed.board, "example-board");

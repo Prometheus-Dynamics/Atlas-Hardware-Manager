@@ -143,7 +143,7 @@ async fn a_different_key_under_the_same_address_is_replaced_and_gets_no_call() {
     let refused = handle
         .with_client(|orion| call(orion, SLOTS_LIST, &[]).map(|_| ()))
         .await;
-    assert!(matches!(refused, Err(SessionError::Gone(_))), "{refused:?}");
+    std::assert_matches!(refused, Err(SessionError::Gone(_)), "{refused:?}");
     assert_eq!(
         node_b.calls_received(),
         0,

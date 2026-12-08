@@ -173,7 +173,7 @@ async fn a_device_the_crate_has_never_heard_of_shows_its_readings_with_their_uni
     // The vane: its description (label, bus, address, state, kind, contract, generation), and its
     // health from the status topic.
     let vane = device(&snapshot, "lemnos.vane0").expect("the vane is listed");
-    assert!(matches!(vane.description, DescriptionState::Described(_)));
+    std::assert_matches!(vane.description, DescriptionState::Described(_));
     assert_eq!(vane.shown_name(), "Wind vane");
     assert_eq!(vane.bus, Reported::Value("i2c".into()));
     assert_eq!(vane.address, Reported::Value(0x44));
@@ -263,7 +263,7 @@ async fn a_device_the_crate_has_never_heard_of_shows_its_readings_with_their_uni
     assert_eq!(heater.reading, Reported::Value(ReadingKind::Switch));
     assert_eq!(heater.unit_state, UnitState::Dimensionless);
     assert_eq!(heater.unit, Reported::NotReported);
-    assert!(matches!(heater.value, Some(Scalar::Switch(_))));
+    std::assert_matches!(heater.value, Some(Scalar::Switch(_)));
 
     // A value whose unit the description does not give is unknown, not dimensionless and not "".
     let level = item(vane, "level");
@@ -350,7 +350,7 @@ async fn a_device_the_crate_has_never_heard_of_shows_its_readings_with_their_uni
     let bare = device(&snapshot, "lemnos.bare0").expect("the bare device is listed");
     assert!(bare.listed);
     assert_eq!(bare.freshness, Freshness::Live);
-    assert!(matches!(bare.description, DescriptionState::Described(_)));
+    std::assert_matches!(bare.description, DescriptionState::Described(_));
     assert_eq!(bare.label, Reported::NotReported);
     assert_eq!(bare.bus, Reported::NotReported);
     assert_eq!(bare.state, Reported::NotReported);
@@ -723,7 +723,7 @@ async fn a_republish_that_withdraws_the_devices_is_held_not_faulted_and_not_remo
     .await;
     assert_eq!(held.devices.len(), 7, "the blip removes no device");
     let vane = device(&held, "lemnos.vane0").expect("still here");
-    assert!(matches!(vane.freshness, Freshness::Stale { .. }));
+    std::assert_matches!(vane.freshness, Freshness::Stale { .. });
     assert_eq!(
         vane.health,
         Reported::Value("ok".into()),

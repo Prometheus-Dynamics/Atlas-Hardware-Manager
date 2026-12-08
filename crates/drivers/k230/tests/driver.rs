@@ -123,7 +123,7 @@ async fn a_device_that_answers_something_else_is_incompatible() {
     let driver = driver(&bus);
     let candidate = driver.discover(&usb_boot_link()).await.unwrap().remove(0);
     let error = driver.identify(&candidate).await.unwrap_err();
-    assert!(matches!(error, DriverError::Incompatible(_)), "{error:?}");
+    std::assert_matches!(error, DriverError::Incompatible(_), "{error:?}");
     assert!(error.to_string().contains("some other chip"), "{error}");
 }
 
@@ -184,7 +184,7 @@ async fn a_burner_is_not_started_over_again() {
         .start_image("1-2", id(), &[1u8; 4], ADDRESS)
         .await
         .unwrap_err();
-    assert!(matches!(error, DriverError::Incompatible(_)), "{error:?}");
+    std::assert_matches!(error, DriverError::Incompatible(_), "{error:?}");
     assert_eq!(bus.records("1-2").len(), 1, "only the stage was asked");
 }
 

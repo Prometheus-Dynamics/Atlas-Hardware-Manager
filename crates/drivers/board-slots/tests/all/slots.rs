@@ -320,7 +320,7 @@ async fn set_default_changes_the_default_and_refuses_what_the_board_refuses() {
         rig.slots.set_default("slot-9", false)
     })
     .await;
-    assert!(matches!(unknown, Err(SlotError::Board(_))), "{unknown:?}");
+    std::assert_matches!(unknown, Err(SlotError::Board(_)), "{unknown:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -405,10 +405,7 @@ async fn a_person_confirms_the_running_trial_and_it_becomes_the_default() {
         ("slot-2", "confirmed")
     );
     // There is nothing to roll back once it is confirmed: refused here, nothing sent.
-    assert!(matches!(
-        rig.slots.roll_back().await,
-        Err(SlotError::NoTrial)
-    ));
+    std::assert_matches!(rig.slots.roll_back().await, Err(SlotError::NoTrial));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -581,7 +578,7 @@ async fn a_board_that_did_not_report_its_offers_is_not_told_it_has_no_slots() {
     let caps = atlas_types::CapabilitySet::offers_not_reported([]);
     let unknown = BoardSlots::for_capabilities(rig.handle.clone(), BOARD, &caps);
     assert!(!unknown.reported());
-    assert!(matches!(unknown.list().await, Err(SlotError::NotReported)));
+    std::assert_matches!(unknown.list().await, Err(SlotError::NotReported));
     assert_eq!(
         rig.node.runs_started(names::SLOTS_LIST),
         0,
@@ -592,14 +589,14 @@ async fn a_board_that_did_not_report_its_offers_is_not_told_it_has_no_slots() {
     let read = atlas_types::CapabilitySet::from_kinds([]);
     let plain = BoardSlots::for_capabilities(rig.handle.clone(), BOARD, &read);
     assert!(plain.reported());
-    assert!(matches!(plain.list().await, Err(SlotError::NoSlots)));
+    std::assert_matches!(plain.list().await, Err(SlotError::NoSlots));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_board_without_the_slot_contract_has_no_slots_and_is_asked_nothing() {
     let rig = Rig::start("no-slots").await;
     let plain = BoardSlots::new(rig.handle.clone(), BOARD, false);
-    assert!(matches!(plain.list().await, Err(SlotError::NoSlots)));
+    std::assert_matches!(plain.list().await, Err(SlotError::NoSlots));
     assert_eq!(
         rig.node.runs_started(names::SLOTS_LIST),
         0,

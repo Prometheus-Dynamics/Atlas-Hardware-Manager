@@ -261,7 +261,7 @@ pub(crate) mod tests {
         manifest.body.artifact.url = "https://evil.invalid/image.img.xz".into();
 
         let error = manifest.verify(&[public_key_for(&secret)]).unwrap_err();
-        assert!(matches!(error, ReleaseError::BadSignature { .. }));
+        std::assert_matches!(error, ReleaseError::BadSignature { .. });
     }
 
     #[test]
@@ -287,10 +287,7 @@ pub(crate) mod tests {
         assert!(body("1").check_image().is_ok());
         let mut other = body("1");
         other.artifact.name = "example-1.zip".into();
-        assert!(matches!(
-            other.check_image(),
-            Err(ReleaseError::NotAnImage(_))
-        ));
+        std::assert_matches!(other.check_image(), Err(ReleaseError::NotAnImage(_)));
         let mut empty = body("1");
         empty.artifact.size = 0;
         assert!(empty.check_image().is_err());

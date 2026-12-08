@@ -142,5 +142,5 @@ fn registered_driver_identifies_and_answers_capabilities() {
 fn fix_without_a_named_fix_is_unsupported() {
     let driver = SampleDriver::new(0);
     let error = block_on(driver.fix("reset")).expect_err("no fixes offered");
-    assert!(matches!(error, DriverError::Unsupported(_)));
+    std::assert_matches!(error, DriverError::Unsupported(_));
 }

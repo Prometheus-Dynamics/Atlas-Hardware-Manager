@@ -37,7 +37,6 @@
 //! `Origin` header), so another site open in the same browser cannot drive it.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::convert::Infallible;
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -473,7 +472,7 @@ async fn accept(listener: std::net::TcpListener, shared: Arc<Shared>) {
         tokio::spawn(async move {
             let service = hyper::service::service_fn(move |request| {
                 let shared = Arc::clone(&shared);
-                async move { Ok::<_, Infallible>(answer(request, connection, shared).await) }
+                async move { Ok::<_, !>(answer(request, connection, shared).await) }
             });
             // A connection the browser drops mid-request ends here; nothing else depends on it.
             let _ = hyper::server::conn::http1::Builder::new()

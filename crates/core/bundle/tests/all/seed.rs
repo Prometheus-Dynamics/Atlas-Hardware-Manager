@@ -141,7 +141,7 @@ fn seed_files_read_in_both_forms_and_wrong_forms_are_refused_without_content() {
         let path = file_with(dir.path(), name, content);
         let error = Seed::read(&path).expect_err(&format!("{name} is refused"));
         let shown = error.to_string();
-        assert!(matches!(error, BundleError::Seed(_)), "{name}: {shown}");
+        std::assert_matches!(error, BundleError::Seed(_), "{name}: {shown}");
         assert!(
             shown.contains(name),
             "{name}: the refusal names the path: {shown}"
@@ -270,11 +270,11 @@ fn a_stated_key_id_is_checked_before_anything_is_signed() {
     let seed_hex = hex(&VECTOR_SEED);
     let error =
         sign_slot_record(&seed, VECTOR_JSON, Some(&seed_hex)).expect_err("the seed is refused");
-    assert!(matches!(error, BundleError::Seed(_)), "{error}");
+    std::assert_matches!(error, BundleError::Seed(_), "{error}");
     assert!(!error.to_string().contains(&seed_hex), "{error}");
 
     let error = sign_slot_record(&seed, VECTOR_JSON, Some("not a key id")).expect_err("not hex");
-    assert!(matches!(error, BundleError::Seed(_)), "{error}");
+    std::assert_matches!(error, BundleError::Seed(_), "{error}");
 }
 
 // Proof 5: the Debug form holds no byte of the seed.

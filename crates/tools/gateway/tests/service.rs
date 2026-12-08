@@ -98,16 +98,6 @@ fn run_gateway(
     }
 }
 
-/// Sets the gateway's stop flag when dropped, so a failing test does not leave the gateway thread running
-/// (the scope would wait for it).
-struct StopOnDrop(Arc<AtomicBool>);
-
-impl Drop for StopOnDrop {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::SeqCst);
-    }
-}
-
 /// Waits (on the test thread) until `check` holds, or fails after a few seconds. If the gateway's
 /// thread ends first, its error is the failure.
 fn until(
@@ -145,7 +135,9 @@ fn a_board_in_usb_boot_is_a_resource_while_it_is_plugged_in() {
             release,
             stop.clone(),
         );
-        let _stop = StopOnDrop(stop.clone());
+        let _stop = std::mem::DropGuard::new(stop.clone(), |flag| {
+            flag.store(true, Ordering::SeqCst);
+        });
         let client = node.connect("client").unwrap();
 
         bus.attach(DeviceSummary::new("1-2", BOOT_VID, BOOT_PID).with_serial("ab12"));
@@ -197,7 +189,9 @@ fn an_image_in_the_cache_is_flashed_and_the_flash_outlives_the_client_that_asked
             release.clone(),
             stop.clone(),
         );
-        let _stop = StopOnDrop(stop.clone());
+        let _stop = std::mem::DropGuard::new(stop.clone(), |flag| {
+            flag.store(true, Ordering::SeqCst);
+        });
         bus.attach(DeviceSummary::new("1-2", BOOT_VID, BOOT_PID));
         let client = node.connect("client-a").unwrap();
         until("the board", &handle, || {
@@ -272,7 +266,9 @@ fn a_flash_with_no_board_or_no_image_is_refused_with_the_reason() {
             release,
             stop.clone(),
         );
-        let _stop = StopOnDrop(stop.clone());
+        let _stop = std::mem::DropGuard::new(stop.clone(), |flag| {
+            flag.store(true, Ordering::SeqCst);
+        });
         bus.attach(DeviceSummary::new("1-2", BOOT_VID, BOOT_PID));
         let client = node.connect("client").unwrap();
         until("the board", &handle, || {

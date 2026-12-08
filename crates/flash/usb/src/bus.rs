@@ -251,7 +251,7 @@ mod tests {
         )
         .await
         .err();
-        assert!(matches!(error, Some(UsbError::Access { .. })));
+        std::assert_matches!(error, Some(UsbError::Access { .. }));
         assert_eq!(started.elapsed(), Duration::ZERO);
     }
 
@@ -267,7 +267,7 @@ mod tests {
         )
         .await
         .err();
-        assert!(matches!(error, Some(UsbError::Timeout(_))));
+        std::assert_matches!(error, Some(UsbError::Timeout(_)));
         assert_eq!(started.elapsed(), Duration::from_secs(12));
     }
 }

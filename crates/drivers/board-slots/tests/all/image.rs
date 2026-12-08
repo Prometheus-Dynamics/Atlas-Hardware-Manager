@@ -95,10 +95,10 @@ async fn a_board_with_security_on_refuses_an_image_s_unsigned_slot_and_one_signe
     trust(&rig, SEED);
     // Unsigned in the image: sent unsigned, never signed on the computer, and the board refuses it.
     let unsigned = install(&rig, os_image(&rig, "slot-unsigned", None)).await;
-    assert!(matches!(unsigned, Stage::Failed { .. }), "{unsigned:?}");
+    std::assert_matches!(unsigned, Stage::Failed { .. }, "{unsigned:?}");
     // Signed by a key the board does not hold.
     let other = install(&rig, os_image(&rig, "slot-other", Some([3; 32]))).await;
-    assert!(matches!(other, Stage::Failed { .. }), "{other:?}");
+    std::assert_matches!(other, Stage::Failed { .. }, "{other:?}");
     let list = common::answered("the slot list", || rig.slots.list())
         .await
         .expect("the board lists its slots");

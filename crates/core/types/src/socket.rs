@@ -354,7 +354,7 @@ mod tests {
     fn no_base_that_fits_is_a_typed_error_naming_the_last_try() {
         let temp = std::env::temp_dir().join("t".repeat(120));
         let error = node_dir_from(None, temp.clone(), "nowhere").expect_err("no base fits");
-        assert!(matches!(error, SocketError::TooLong { .. }), "{error:?}");
+        std::assert_matches!(error, SocketError::TooLong { .. }, "{error:?}");
         assert!(error.to_string().contains(&temp.display().to_string()));
     }
 
@@ -363,10 +363,7 @@ mod tests {
         let ok = PathBuf::from("/".to_owned() + &"a".repeat(SUN_PATH_MAX - 1));
         assert!(check_socket_path(&ok).is_ok());
         let long = PathBuf::from("/".to_owned() + &"a".repeat(SUN_PATH_MAX));
-        assert!(matches!(
-            check_socket_path(&long),
-            Err(SocketError::TooLong { .. })
-        ));
+        std::assert_matches!(check_socket_path(&long), Err(SocketError::TooLong { .. }));
     }
 
     #[test]

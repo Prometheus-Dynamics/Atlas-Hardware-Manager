@@ -104,7 +104,7 @@ async fn a_refusal_names_the_command_and_its_message_without_the_junk_after_it()
     assert!(text.contains("0x11"), "{text}");
     assert!(text.contains("no medium"), "{text}");
     assert!(!text.contains("junk"), "{text}");
-    assert!(matches!(error, UsbError::Protocol(_)));
+    std::assert_matches!(error, UsbError::Protocol(_));
 }
 
 #[tokio::test]

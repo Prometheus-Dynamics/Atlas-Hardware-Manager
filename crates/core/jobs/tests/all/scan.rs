@@ -249,13 +249,13 @@ async fn a_driver_that_sleeps_in_every_call_delays_nothing_else() {
     )
     .await
     .expect("the slow discovery was never cut off");
-    assert!(matches!(
+    std::assert_matches!(
         slow,
         Event::ProbeFailed {
             timed_out: true,
             ..
         }
-    ));
+    );
     control.stop();
 }
 

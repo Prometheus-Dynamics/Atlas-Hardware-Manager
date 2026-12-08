@@ -107,7 +107,7 @@ async fn a_board_that_left_the_bus_cannot_be_identified() {
 
     let error = driver.identify(&candidate).await.err();
 
-    assert!(matches!(error, Some(DriverError::Unreachable(_))));
+    std::assert_matches!(error, Some(DriverError::Unreachable(_)));
 }
 
 #[tokio::test(start_paused = true)]
@@ -167,7 +167,7 @@ async fn boot_is_refused_without_flasher_files_and_health_says_so() {
     };
 
     let refused = driver.boot(&identity, &|_| {}, &|| false).await.err();
-    assert!(matches!(refused, Some(DriverError::Incompatible(_))));
+    std::assert_matches!(refused, Some(DriverError::Incompatible(_)));
 
     let health = driver.health().await;
     assert_eq!(health.len(), 1);
@@ -189,5 +189,5 @@ async fn a_model_the_config_does_not_know_is_unsupported() {
         attributes: Default::default(),
     };
     let refused = driver.boot(&identity, &|_| {}, &|| false).await.err();
-    assert!(matches!(refused, Some(DriverError::Unsupported(_))));
+    std::assert_matches!(refused, Some(DriverError::Unsupported(_)));
 }

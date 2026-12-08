@@ -348,6 +348,6 @@ mod tests {
         let error = tar
             .stream(ROOTFS, 10, "00", &mut &[1u8, 2, 3][..])
             .expect_err("three bytes are not ten");
-        assert!(matches!(error, BundleError::Changed { ref member, .. } if member == ROOTFS));
+        std::assert_matches!(error, BundleError::Changed { ref member, .. } if member == ROOTFS);
     }
 }

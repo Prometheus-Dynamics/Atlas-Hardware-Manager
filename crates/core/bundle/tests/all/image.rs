@@ -300,7 +300,7 @@ fn slot_root() -> String {
 fn a_missing_slot_is_refused_by_the_reader_with_its_message() {
     let dir = TestDir::new("missing");
     let error = make(&dir, "gamma").expect_err("refused");
-    assert!(matches!(error, BundleError::Image(_)), "{error:?}");
+    std::assert_matches!(error, BundleError::Image(_), "{error:?}");
     assert!(error.to_string().contains("gamma"), "{error}");
 }
 

@@ -242,7 +242,7 @@ async fn an_answer_without_the_fields_is_refused_not_read_from_prose() {
         "8388608 bytes written; signature verified",
     ));
     let (report, _) = write(&flash, &image(&dir)).await;
-    assert!(matches!(report, Err(StepError::Refused(_))), "{report:?}");
+    std::assert_matches!(report, Err(StepError::Refused(_)), "{report:?}");
     assert_eq!(
         without_ring(&flash.board().seen()).len(),
         2,
@@ -254,18 +254,18 @@ async fn an_answer_without_the_fields_is_refused_not_read_from_prose() {
 async fn a_count_that_is_not_the_image_s_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let short = BridgeFlash::new(Board::answering("raw_bytes=4096 outcome=0"));
-    assert!(matches!(
+    std::assert_matches!(
         write(&short, &image(&dir)).await.0,
         Err(StepError::Refused(_))
-    ));
+    );
 
     let mut board = Board::answering("raw_bytes=8388608 outcome=0");
     board.verify = Ok(b"raw_bytes=4096".to_vec());
     let misread = BridgeFlash::new(board);
-    assert!(matches!(
+    std::assert_matches!(
         write(&misread, &image(&dir)).await.0,
         Err(StepError::Refused(_))
-    ));
+    );
 }
 
 #[tokio::test]
@@ -274,10 +274,10 @@ async fn a_verify_whose_answer_is_lost_is_tried_again() {
     let mut board = Board::answering("raw_bytes=8388608 outcome=0");
     board.verify = Err(CallError::Lost("the session ended".into()));
     let flash = BridgeFlash::new(board);
-    assert!(matches!(
+    std::assert_matches!(
         write(&flash, &image(&dir)).await.0,
         Err(StepError::Again(_))
-    ));
+    );
 }
 
 #[tokio::test]
@@ -387,7 +387,7 @@ async fn an_image_the_write_refuses_before_sending_shows_image_refused_with_no_p
     let mut bad = image(&dir);
     bad.sha256 = "not-a-digest".into();
     let (report, _) = write(&flash, &bad).await;
-    assert!(matches!(report, Err(StepError::Refused(_))), "{report:?}");
+    std::assert_matches!(report, Err(StepError::Refused(_)), "{report:?}");
     let seen = flash.board().seen();
     assert!(without_ring(&seen).is_empty(), "nothing was sent");
     let sets = ring_sets(&seen);
@@ -417,7 +417,7 @@ async fn a_read_back_that_does_not_match_shows_verify_mismatch_on_the_ring() {
     let Err(error) = report else {
         panic!("a short read-back is not a write")
     };
-    assert!(matches!(error, StepError::Refused(_)));
+    std::assert_matches!(error, StepError::Refused(_));
     let sets = ring_sets(&flash.board().seen());
     assert_eq!(sets.last(), Some(&("verify_mismatch".to_owned(), 0xFFFF)));
 }

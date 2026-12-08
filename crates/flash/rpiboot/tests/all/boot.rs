@@ -367,7 +367,7 @@ async fn a_second_stage_that_is_missing_is_refused_before_the_device_is_touched(
     )
     .await;
 
-    assert!(matches!(outcome, Err(RpiBootError::MissingFile { .. })));
+    std::assert_matches!(outcome, Err(RpiBootError::MissingFile { .. }));
     assert!(bus.records(LOCATION).is_empty());
 }
 

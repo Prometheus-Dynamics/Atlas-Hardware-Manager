@@ -83,7 +83,7 @@ async fn several_boards_refuse_the_pick_and_name_each_serial() {
     bus.attach(rom("1-5", ROM_B));
     let rows = rows_of(&host, &bus).await;
     let error = ls::pick(&rows, None).expect_err("two boards are not picked by chance");
-    assert!(matches!(error, PickError::Several(_)), "{error:?}");
+    std::assert_matches!(error, PickError::Several(_), "{error:?}");
     let words = error.to_string();
     assert!(words.contains(ROM_A) && words.contains(ROM_B), "{words}");
     assert!(words.contains("--device"), "{words}");
@@ -115,7 +115,7 @@ async fn an_unknown_device_is_refused_with_the_boards_seen() {
     bus.attach(rom("1-4", ROM_A));
     let rows = rows_of(&host, &bus).await;
     let error = ls::pick(&rows, Some("ffff0000")).expect_err("no such board");
-    assert!(matches!(error, PickError::NotFound { .. }), "{error:?}");
+    std::assert_matches!(error, PickError::NotFound { .. }, "{error:?}");
     assert!(error.to_string().contains(ROM_A), "{error}");
     fs::remove_dir_all(&root).ok();
 }
@@ -128,7 +128,7 @@ async fn no_board_says_how_to_put_one_in_usb_boot() {
     let rows = rows_of(&host, &bus).await;
     assert!(rows.is_empty(), "{rows:?}");
     let error = ls::pick(&rows, None).expect_err("no board");
-    assert!(matches!(error, PickError::NoBoard), "{error:?}");
+    std::assert_matches!(error, PickError::NoBoard, "{error:?}");
     assert!(error.to_string().contains("boot button"), "{error}");
     fs::remove_dir_all(&root).ok();
 }

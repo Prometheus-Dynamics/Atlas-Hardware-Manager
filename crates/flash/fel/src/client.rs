@@ -216,6 +216,6 @@ mod tests {
         let mut io = open(&bus).await;
         bus.script("1-1", [Answer::Ok, Answer::Ok, Answer::Data(csw(1))]);
         let error = Fel::new(io.as_mut()).run(0x2000).await.unwrap_err();
-        assert!(matches!(error, UsbError::Protocol(text) if text.contains("status byte is 1")));
+        std::assert_matches!(error, UsbError::Protocol(text) if text.contains("status byte is 1"));
     }
 }

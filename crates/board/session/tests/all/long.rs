@@ -328,7 +328,7 @@ async fn a_lost_session_ends_the_transfer_and_queued_calls_and_nothing_steps_aft
             // A call that ran before the loss was noticed ran on the live session: that is allowed.
             assert!(!name.is_empty());
         } else {
-            assert!(matches!(answer, Err(SessionError::Gone(_))), "{answer:?}");
+            std::assert_matches!(answer, Err(SessionError::Gone(_)), "{answer:?}");
         }
     }
     lost(&handle).await;
@@ -374,7 +374,7 @@ async fn a_replaced_board_gets_no_step_and_no_long_operation_starts_on_it() {
     until("the operation is stepping", || log.steps_of("push") >= 1).await;
     drop(node_a);
     let outcome = op.await.expect("the task ends");
-    assert!(matches!(outcome, Err(SessionError::Gone(_))), "{outcome:?}");
+    std::assert_matches!(outcome, Err(SessionError::Gone(_)), "{outcome:?}");
     let steps_at_end = log.steps_of("push");
 
     // Another node answers at the address: it is replaced, and nothing is started on it.
@@ -390,7 +390,7 @@ async fn a_replaced_board_gets_no_step_and_no_long_operation_starts_on_it() {
             Ok(Box::new(Double::steps("late", &late_log, 1)) as Box<dyn SteppedTransfer<String>>)
         })
         .await;
-    assert!(matches!(late, Err(SessionError::Gone(_))), "{late:?}");
+    std::assert_matches!(late, Err(SessionError::Gone(_)), "{late:?}");
     assert!(
         !started.load(Ordering::SeqCst),
         "no start ran on the other node"

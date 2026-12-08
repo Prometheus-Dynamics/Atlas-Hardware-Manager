@@ -420,7 +420,7 @@ async fn a_read_back_that_does_not_match_waits_for_the_person_and_retry_writes_i
 
     run.control.retry_now();
     let end = tokio::time::timeout(WAIT, running).await.unwrap().unwrap();
-    assert!(matches!(end, FlowEnd::Booted { .. }), "{end:?}");
+    std::assert_matches!(end, FlowEnd::Booted { .. }, "{end:?}");
     assert_eq!(
         host.writes_opened.load(Ordering::SeqCst),
         2,
@@ -532,7 +532,7 @@ async fn a_family_with_no_gadget_is_refused_at_step_four_after_its_loader() {
     .await
     .unwrap();
     let view = flow.view();
-    assert!(matches!(view.step(StepKey::Loader), StepState::Done { .. }));
+    std::assert_matches!(view.step(StepKey::Loader), StepState::Done { .. });
     let StepState::Refused { error, .. } = view.step(StepKey::Flasher).clone() else {
         unreachable!()
     };
@@ -560,7 +560,7 @@ async fn default_flash_leaves_residual_tail_untouched_while_opt_in_wipe_zeroes_i
     let end = tokio::time::timeout(WAIT, run_fast.flow.run(&run_fast.control))
         .await
         .unwrap();
-    assert!(matches!(end, FlowEnd::Booted { .. }), "{end:?}");
+    std::assert_matches!(end, FlowEnd::Booted { .. }, "{end:?}");
     let disk_fast = std::fs::read(&host_fast.node).unwrap();
     assert_eq!(&disk_fast[..bytes.len()], bytes.as_slice());
     assert!(disk_fast[bytes.len()..].iter().all(|&b| b == 0xA5));
@@ -591,7 +591,7 @@ async fn default_flash_leaves_residual_tail_untouched_while_opt_in_wipe_zeroes_i
     let end = tokio::time::timeout(WAIT, run_wipe.flow.run(&run_wipe.control))
         .await
         .unwrap();
-    assert!(matches!(end, FlowEnd::Booted { .. }), "{end:?}");
+    std::assert_matches!(end, FlowEnd::Booted { .. }, "{end:?}");
     let disk_wipe = std::fs::read(&host_wipe.node).unwrap();
     assert_eq!(&disk_wipe[..bytes.len()], bytes.as_slice());
     assert!(

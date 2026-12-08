@@ -440,12 +440,10 @@ name = "atlas-cli"
 version = "2026.1.0-dev"
 dependencies = [
  "async-trait",
- "atlas-catalog",
  "atlas-controller",
  "atlas-controller-info",
  "atlas-controller-products",
  "atlas-controller-reach",
- "atlas-disk",
  "atlas-files",
  "atlas-first-flash",
  "atlas-flash-flow",
@@ -498,7 +496,6 @@ name = "atlas-controller-products"
 version = "2026.1.0-dev"
 dependencies = [
  "atlas-controller",
- "serde",
  "thiserror 2.0.21",
  "tokio",
 ]

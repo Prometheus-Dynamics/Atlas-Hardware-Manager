@@ -95,10 +95,7 @@ fn an_expired_key_is_warned_about_and_not_trusted() {
         &fixture("image.img"),
         &fixture_ring("production", "2026-01-01"),
     );
-    assert!(matches!(
-        status,
-        SignatureStatus::Signed { expired: true, .. }
-    ));
+    std::assert_matches!(status, SignatureStatus::Signed { expired: true, .. });
     assert!(!status.trusted());
     assert!(status.warning().unwrap().contains("expired on 2026-01-01"));
 }

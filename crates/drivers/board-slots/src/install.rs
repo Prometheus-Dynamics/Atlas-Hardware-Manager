@@ -1400,25 +1400,19 @@ mod answer_tests {
     fn a_slot_that_was_there_before_is_not_the_install() {
         // The old slot has the bundle's version, but it was listed before the start: not new.
         let board = list("idle", &[("slot-1", "p", "2.0.0")], None);
-        assert!(matches!(
-            decide(&before(), &board, &identity()),
-            Decision::Unknown(_)
-        ));
+        std::assert_matches!(decide(&before(), &board, &identity()), Decision::Unknown(_));
     }
 
     #[test]
     fn no_new_slot_yet_is_not_decided() {
         let board = list("staging", &[("slot-1", "p", "1.0.0")], None);
-        assert!(matches!(
+        std::assert_matches!(
             decide(&before(), &board, &identity()),
             Decision::Unknown(text) if text.contains("no new p 2.0.0 slot")
-        ));
+        );
         // A trial pending with no new slot is not decided on its own across a session change.
         let trial = list("idle", &[("slot-1", "p", "1.0.0")], Some("slot-3"));
-        assert!(matches!(
-            decide(&before(), &trial, &identity()),
-            Decision::Unknown(_)
-        ));
+        std::assert_matches!(decide(&before(), &trial, &identity()), Decision::Unknown(_));
     }
 
     #[test]
@@ -1432,10 +1426,10 @@ mod answer_tests {
             ],
             None,
         );
-        assert!(matches!(
+        std::assert_matches!(
             decide(&before(), &board, &identity()),
             Decision::Unknown(text) if text.contains("2 new slots match")
-        ));
+        );
     }
 
     #[test]

@@ -96,7 +96,7 @@ fn a_wrong_image_hash_stops_before_touching_the_disk() {
         &AtomicBool::new(false),
     );
 
-    assert!(matches!(result, Err(DiskError::ImageHashMismatch { .. })));
+    std::assert_matches!(result, Err(DiskError::ImageHashMismatch { .. }));
     assert!(disk.contents().iter().all(|byte| *byte == 0xAA));
     let _ = std::fs::remove_file(image);
 }
@@ -117,7 +117,7 @@ fn a_raw_image_larger_than_the_disk_is_refused_before_any_write() {
         &AtomicBool::new(false),
     );
 
-    assert!(matches!(result, Err(DiskError::TooLarge { .. })));
+    std::assert_matches!(result, Err(DiskError::TooLarge { .. }));
     assert!(disk.contents().iter().all(|byte| *byte == 0xAA));
     let _ = std::fs::remove_file(image);
 }
@@ -140,7 +140,7 @@ fn a_compressed_image_that_decodes_too_large_is_refused_before_any_write() {
         &AtomicBool::new(false),
     );
 
-    assert!(matches!(result, Err(DiskError::TooLarge { .. })));
+    std::assert_matches!(result, Err(DiskError::TooLarge { .. }));
     assert!(disk.contents().iter().all(|byte| *byte == 0xAA));
     let _ = std::fs::remove_file(image);
 }
@@ -161,7 +161,7 @@ fn a_zip_is_refused_with_advice() {
         &AtomicBool::new(false),
     );
 
-    assert!(matches!(result, Err(DiskError::Image(message)) if message.contains("zip")));
+    std::assert_matches!(result, Err(DiskError::Image(message)) if message.contains("zip"));
     let _ = std::fs::remove_file(image);
 }
 
@@ -183,7 +183,7 @@ fn a_broken_xz_stream_is_an_image_error_not_a_silent_raw_write() {
         &AtomicBool::new(false),
     );
 
-    assert!(matches!(result, Err(DiskError::Image(_))), "{result:?}");
+    std::assert_matches!(result, Err(DiskError::Image(_)), "{result:?}");
     let _ = std::fs::remove_file(image);
 }
 
@@ -203,7 +203,7 @@ fn cancelling_before_the_first_segment_writes_nothing() {
         &AtomicBool::new(true),
     );
 
-    assert!(matches!(result, Err(DiskError::Cancelled)));
+    std::assert_matches!(result, Err(DiskError::Cancelled));
     assert!(disk.contents().iter().all(|byte| *byte == 0xAA));
     let _ = std::fs::remove_file(image);
 }

@@ -282,7 +282,7 @@ mod tests {
         let error = load_spl(&mut board, &layout, &[0u8; 0x400], None)
             .await
             .unwrap_err();
-        assert!(matches!(error, FlashError::NotFel { mode: 2 }));
+        std::assert_matches!(error, FlashError::NotFel { mode: 2 });
         assert_eq!(board.commands, vec![cmd::VERIFY_DEVICE]);
     }
 
@@ -293,10 +293,10 @@ mod tests {
         let error = load_spl(&mut board, &layout, &[0u8; 0x400], Some(0x1234))
             .await
             .unwrap_err();
-        assert!(matches!(
+        std::assert_matches!(
             error,
             FlashError::WrongSoc { expected: 0x1234, found } if found == MOCK_SOC_ID
-        ));
+        );
         assert_eq!(board.commands, vec![cmd::VERIFY_DEVICE]);
     }
 
@@ -308,7 +308,7 @@ mod tests {
         let error = load_spl(&mut board, &layout, &[0u8; 0x2000], None)
             .await
             .unwrap_err();
-        assert!(matches!(error, FlashError::Layout(LayoutError::Overlap(_))));
+        std::assert_matches!(error, FlashError::Layout(LayoutError::Overlap(_)));
         assert!(board.spl_seen.is_empty());
         assert!(board.commands.is_empty());
     }
@@ -367,10 +367,7 @@ mod tests {
         let error = flash(&mut board, &layout, &[0u8; 0x400], &[0u8; 0x100], None)
             .await
             .unwrap_err();
-        assert!(matches!(
-            error,
-            FlashError::Layout(LayoutError::Unsupported(_))
-        ));
+        std::assert_matches!(error, FlashError::Layout(LayoutError::Unsupported(_)));
         assert!(board.commands.is_empty());
         assert!(board.spl_seen.is_empty());
     }

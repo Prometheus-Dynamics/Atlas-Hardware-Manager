@@ -222,30 +222,30 @@ mod tests {
     fn refuses_wrong_chip_offset_wrong_chip_id_and_missing_partition_table() {
         // C5 image checked as C3 must fail (0xE9 is at 0x2000, not 0x0).
         let c5 = synthetic_esp_merged("esp32c5", b"c5");
-        assert!(matches!(
+        std::assert_matches!(
             validate_esp_merged_bytes(&c5, Some("esp32c3")),
             Err(EspError::Manifest(_))
-        ));
+        );
 
         // C3 image checked as S3 shares offset 0x0 but disagrees on chip_id (5 vs 9).
         let c3 = synthetic_esp_merged("esp32c3", b"c3");
-        assert!(matches!(
+        std::assert_matches!(
             validate_esp_merged_bytes(&c3, Some("esp32s3")),
             Err(EspError::ChipMismatch { .. })
-        ));
+        );
 
         // Missing 0xAA 0x50 partition table magic fails closed.
         let mut no_pt = synthetic_esp_merged("esp32c3", b"c3");
         no_pt[PARTITION_TABLE_OFFSET] = 0x00;
-        assert!(matches!(
+        std::assert_matches!(
             validate_esp_merged_bytes(&no_pt, Some("esp32c3")),
             Err(EspError::Manifest(msg)) if msg.contains("partition table")
-        ));
+        );
 
         // Truncated image fails closed.
-        assert!(matches!(
+        std::assert_matches!(
             validate_esp_merged_bytes(&[0xE9; 64], Some("esp32c3")),
             Err(EspError::Manifest(msg)) if msg.contains("too small")
-        ));
+        );
     }
 }

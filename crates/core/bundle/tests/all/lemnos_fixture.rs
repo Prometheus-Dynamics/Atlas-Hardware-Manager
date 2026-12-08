@@ -113,7 +113,7 @@ fn a_changed_byte_of_slot_json_is_refused_as_a_bad_signature() {
         .expect("the product is in slot.json");
     json[at + 8] = b'0'; // "fixture-o0": the same length, another byte
     let error = inspect_bundle(&repack(&all)[..], &[test_key()]).expect_err("refused");
-    assert!(matches!(error, BundleError::BadSignature), "{error:?}");
+    std::assert_matches!(error, BundleError::BadSignature, "{error:?}");
 }
 
 #[test]
@@ -148,5 +148,5 @@ fn a_bare_64_byte_signature_is_not_a_slot_sig() {
 fn a_key_that_did_not_sign_does_not_verify() {
     let other = public_key_for(&[9u8; 32]);
     let error = inspect_bundle(BUNDLE, &[other]).expect_err("refused");
-    assert!(matches!(error, BundleError::BadSignature), "{error:?}");
+    std::assert_matches!(error, BundleError::BadSignature, "{error:?}");
 }

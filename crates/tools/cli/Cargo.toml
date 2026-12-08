@@ -12,7 +12,6 @@ path = "src/main.rs"
 
 [dependencies]
 async-trait = "0.1"
-atlas-catalog = { path = "../../core/catalog" }
 atlas-controller = { path = "../../drivers/controller" }
 atlas-controller-info = { path = "../../drivers/controller-info" }
 atlas-controller-products = { path = "../../drivers/controller-products" }
@@ -22,7 +21,6 @@ atlas-first-flash = { path = "../../board/first-flash" }
 atlas-image = { path = "../../flash/image" }
 atlas-jobs = { path = "../../core/jobs" }
 atlas-release = { path = "../../core/release" }
-atlas-disk = { path = "../../flash/disk" }
 atlas-flash-flow = { path = "../../core/flash-flow" }
 atlas-gadget-flash = { path = "../../flash/gadget-flash" }
 atlas-gadget-linux = { path = "../../flash/gadget-linux" }

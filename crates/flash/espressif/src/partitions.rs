@@ -253,14 +253,11 @@ mod tests {
             ),
             keep => panic!("{keep:?}"),
         }
-        assert!(matches!(
+        std::assert_matches!(
             settings_plan(&img, Some(&[0xFF; TABLE_BYTES])),
             SettingsPlan::Erase { .. }
-        ));
-        assert!(matches!(
-            settings_plan(&img, None),
-            SettingsPlan::Erase { .. }
-        ));
+        );
+        std::assert_matches!(settings_plan(&img, None), SettingsPlan::Erase { .. });
     }
 
     #[test]
@@ -273,9 +270,9 @@ mod tests {
         }
         let empty = table(&[(1, 2, 0x9000, 0), (0, 0x10, 0x20000, 0x10000)]);
         let img = image(&empty, 0x30000);
-        assert!(matches!(
+        std::assert_matches!(
             settings_plan(&img, Some(&empty)),
             SettingsPlan::Erase { .. }
-        ));
+        );
     }
 }

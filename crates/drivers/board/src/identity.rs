@@ -640,7 +640,7 @@ mod tests {
             &link(),
             "x",
         );
-        assert!(matches!(unknown, Err(DriverError::Incompatible(_))));
+        std::assert_matches!(unknown, Err(DriverError::Incompatible(_)));
     }
 
     #[test]

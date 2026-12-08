@@ -173,6 +173,8 @@ async fn handle_client(
     let mut last_frame_at: Option<Instant> = None;
     let mut smooth_bps: f64 = 0.0;
     let mut recent: VecDeque<(Instant, Option<u64>)> = VecDeque::with_capacity(128);
+    let mut part_buf = String::with_capacity(96);
+    let mut len_buf = std::fmt::NumBuffer::new();
     let key = stats_key(&id, &topic, &field);
 
     while !stop.load(Ordering::Relaxed) {
@@ -199,13 +201,15 @@ async fn handle_client(
                         }
                     };
                     if is_new {
-                        let part = format!(
-                            "--{BOUNDARY}\r\n\
-                             Content-Type: {mime}\r\n\
-                             Content-Length: {}\r\n\r\n",
-                            img.len()
-                        );
-                        if stream.write_all(part.as_bytes()).await.is_err()
+                        part_buf.clear();
+                        part_buf.push_str("--");
+                        part_buf.push_str(BOUNDARY);
+                        part_buf.push_str("\r\nContent-Type: ");
+                        part_buf.push_str(mime);
+                        part_buf.push_str("\r\nContent-Length: ");
+                        part_buf.push_str(img.len().format_into(&mut len_buf));
+                        part_buf.push_str("\r\n\r\n");
+                        if stream.write_all(part_buf.as_bytes()).await.is_err()
                             || stream.write_all(img).await.is_err()
                             || stream.write_all(b"\r\n").await.is_err()
                             || stream.flush().await.is_err()

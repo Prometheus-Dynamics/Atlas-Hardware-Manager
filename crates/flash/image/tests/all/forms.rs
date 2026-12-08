@@ -161,7 +161,7 @@ fn a_slot_the_image_does_not_have_is_refused_at_open() {
     let scratch = TestDir::new("missing-slot-scratch");
     let path = dir.write("first-flash.img", &image_disk());
     let error = open(&path, scratch.path(), &["gamma"], &Options::default()).unwrap_err();
-    assert!(matches!(error, ImageError::Missing(_)), "{error}");
+    std::assert_matches!(error, ImageError::Missing(_), "{error}");
     assert!(scratch.entries().is_empty());
 }
 
@@ -193,7 +193,7 @@ fn an_image_with_no_partition_labelled_as_the_data_partition_is_refused_saying_w
     }]);
     let path = dir.write("unlabelled.img", &disk);
     let error = open(&path, scratch.path(), &["alpha"], &Options::default()).unwrap_err();
-    assert!(matches!(error, ImageError::Layout(_)), "{error}");
+    std::assert_matches!(error, ImageError::Layout(_), "{error}");
     let words = error.to_string();
     assert!(words.contains("labelled \"lemnos-data\""), "{words}");
     assert!(
@@ -294,7 +294,7 @@ fn an_mbr_image_with_no_or_two_labelled_data_partitions_is_refused_by_name() {
     let path = dir.write("none.img", &none);
     let error = open(&path, scratch.path(), &["alpha"], &Options::default()).unwrap_err();
     let words = error.to_string();
-    assert!(matches!(error, ImageError::Layout(_)), "{words}");
+    std::assert_matches!(error, ImageError::Layout(_), "{words}");
     assert!(
         words.contains("partition 1 (type 0x0c, vfat, no label), partition 2 (type 0x83, ext, labelled \"other\")"),
         "{words}"
@@ -403,7 +403,7 @@ fn a_boot_file_that_is_not_its_name_is_refused() {
     disk[2048 * 512 + blob_at + 10] ^= 0x01;
     let path = dir.write("tampered.img", &disk);
     let error = open(&path, scratch.path(), &["alpha"], &Options::default()).unwrap_err();
-    assert!(matches!(error, ImageError::Malformed(_)), "{error}");
+    std::assert_matches!(error, ImageError::Malformed(_), "{error}");
     assert!(scratch.entries().is_empty());
 }
 
@@ -417,7 +417,7 @@ fn the_spool_cap_refuses_the_data_partition_before_spooling_it() {
         ..Options::default()
     };
     let error = open(&path, scratch.path(), &["alpha"], &options).unwrap_err();
-    assert!(matches!(error, ImageError::Limit(_)), "{error}");
+    std::assert_matches!(error, ImageError::Limit(_), "{error}");
     assert!(scratch.entries().is_empty());
 }
 
@@ -431,13 +431,13 @@ fn the_boot_file_caps_refuse_a_big_file_and_a_big_total() {
         ..Options::default()
     };
     let error = open(&path, scratch.path(), &["alpha"], &per_file).unwrap_err();
-    assert!(matches!(error, ImageError::Limit(_)), "{error}");
+    std::assert_matches!(error, ImageError::Limit(_), "{error}");
     let total = Options {
         max_boot_bytes: 20_000,
         ..Options::default()
     };
     let error = open(&path, scratch.path(), &["alpha"], &total).unwrap_err();
-    assert!(matches!(error, ImageError::Limit(_)), "{error}");
+    std::assert_matches!(error, ImageError::Limit(_), "{error}");
     assert!(scratch.entries().is_empty());
 }
 

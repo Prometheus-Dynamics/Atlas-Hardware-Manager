@@ -87,7 +87,7 @@ fn malformed_records_are_refused_with_their_own_messages() {
     let mut bad_magic = good.clone();
     bad_magic[0] = b'X';
     let error = Record::parse(&bad_magic).expect_err("magic");
-    assert!(matches!(error, FlashError::Record(_)), "{error}");
+    std::assert_matches!(error, FlashError::Record(_), "{error}");
     assert!(
         error.to_string().starts_with("malformed signature record"),
         "{error}"
@@ -104,7 +104,7 @@ fn malformed_records_are_refused_with_their_own_messages() {
     assert!(error.to_string().contains("not zero"), "{error}");
 
     let error = Record::parse(&good[..107]).expect_err("length");
-    assert!(matches!(error, FlashError::NotFirstFlash(_)), "{error}");
+    std::assert_matches!(error, FlashError::NotFirstFlash(_), "{error}");
     assert!(
         error.to_string().starts_with("not a first-flash image"),
         "{error}"
@@ -231,7 +231,7 @@ fn the_two_stream_file_gives_the_single_stream_manifest_and_the_slot_reader_stop
         "size and hash cover stream 1 only"
     );
     assert_eq!(one.signature, SignatureState::Unsigned);
-    assert!(matches!(two.signature, SignatureState::Signed { .. }));
+    std::assert_matches!(two.signature, SignatureState::Signed { .. });
 
     let probed = probe_board(&double, dir.path()).expect("probe");
     assert_eq!(probed.board, "example-board");
@@ -339,7 +339,7 @@ fn the_layout_refusals_are_each_by_name() {
     padded.extend_from_slice(&record_stream(&record));
     let path = dir.write("padded.img.xz", &padded);
     let made = flash_manifest(&path, dir.path(), None).expect("zero padding accepted");
-    assert!(matches!(made.signature, SignatureState::Signed { .. }));
+    std::assert_matches!(made.signature, SignatureState::Signed { .. });
 
     assert!(
         dir.entries()
@@ -360,7 +360,7 @@ fn a_plain_image_is_unsigned_and_a_sidecar_changes_nothing() {
     assert_eq!(signature(&path).expect("state"), SignatureState::Unsigned);
     let made = flash_manifest(&path, dir.path(), None).expect("plain");
     assert_eq!(made.manifest.image_sha256(), hex(&sha256(&raw)));
-    assert!(matches!(made.signature, SignatureState::Unsigned));
+    std::assert_matches!(made.signature, SignatureState::Unsigned);
 }
 
 #[test]

@@ -267,10 +267,7 @@ mod tests {
         let mut read = Vec::new();
         reader.read_to_end(&mut read).unwrap();
         assert_eq!((size, read), (1500, boot));
-        assert!(matches!(
-            bundle.read("nope"),
-            Err(BundleError::Missing { .. })
-        ));
+        std::assert_matches!(bundle.read("nope"), Err(BundleError::Missing { .. }));
         let _ = std::fs::remove_file(path);
     }
 
@@ -278,10 +275,10 @@ mod tests {
     fn a_damaged_header_is_named() {
         let mut bytes = tar(&[("boot.img", b"x")]);
         bytes[3] ^= 1;
-        assert!(matches!(
+        std::assert_matches!(
             members(&mut Cursor::new(&bytes)),
             Err(BundleError::Damaged { at: 0 })
-        ));
+        );
     }
 
     #[test]
@@ -289,15 +286,15 @@ mod tests {
         let bytes = tar(&[("boot.img", &[1u8; 1500])]);
         // Cut inside the member's data.
         let cut = &bytes[..512 + 700];
-        assert!(matches!(
+        std::assert_matches!(
             members(&mut Cursor::new(cut)),
             Err(BundleError::Truncated { at: 0 })
-        ));
+        );
         // Cut inside a header.
-        assert!(matches!(
+        std::assert_matches!(
             members(&mut Cursor::new(&bytes[..300])),
             Err(BundleError::Truncated { at: 0 })
-        ));
+        );
         // Cut exactly after the member's data (no end blocks) is still a whole
         // bundle: a tar may end there.
         assert_eq!(
@@ -316,19 +313,19 @@ mod tests {
         bytes[148..156].fill(b' ');
         let sum: u32 = bytes[..512].iter().map(|byte| u32::from(*byte)).sum();
         bytes[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
-        assert!(matches!(
+        std::assert_matches!(
             members(&mut Cursor::new(&bytes)),
             Err(BundleError::Truncated { at: 0 })
-        ));
+        );
         // A size that is not octal.
         bytes[124..135].copy_from_slice(b"zzzzzzzzzzz");
         bytes[148..156].fill(b' ');
         let sum: u32 = bytes[..512].iter().map(|byte| u32::from(*byte)).sum();
         bytes[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
-        assert!(matches!(
+        std::assert_matches!(
             members(&mut Cursor::new(&bytes)),
             Err(BundleError::NoSize { at: 0 })
-        ));
+        );
     }
 
     #[test]
@@ -337,10 +334,7 @@ mod tests {
         let data = vec![0u8; SMALL_MEMBER_MAX as usize + 1];
         std::fs::write(&path, tar(&[("big.img", &data)])).unwrap();
         let bundle = Bundle::open(&path).unwrap();
-        assert!(matches!(
-            bundle.read("big.img"),
-            Err(BundleError::TooLarge { .. })
-        ));
+        std::assert_matches!(bundle.read("big.img"), Err(BundleError::TooLarge { .. }));
         // Through the reader it is still there.
         let (_, size) = bundle.reader("big.img").unwrap();
         assert_eq!(size, SMALL_MEMBER_MAX + 1);

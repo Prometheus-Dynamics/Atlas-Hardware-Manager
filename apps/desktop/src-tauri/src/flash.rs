@@ -2244,22 +2244,22 @@ mod tests {
     #[test]
     fn the_helpers_lines_are_read_as_progress_a_result_or_its_error() {
         let progress = r#"{"type":"progress","progress":{"phase":"writing","input_done":5,"input_total":10,"written":4096}}"#;
-        assert!(matches!(
+        std::assert_matches!(
             serde_json::from_str::<HelperLine>(progress).unwrap(),
             HelperLine::Progress {
                 progress: WriteProgress::Writing { written: 4096, .. }
             }
-        ));
+        );
         let done = r#"{"type":"done","report":{"bytes_written":10,"sha256":"ab","verified":true,"seconds":1}}"#;
-        assert!(matches!(
+        std::assert_matches!(
             serde_json::from_str::<HelperLine>(done).unwrap(),
             HelperLine::Done { report } if report.verified && report.bytes_written == 10
-        ));
+        );
         let error = r#"{"type":"error","message":"sda holds the running system"}"#;
-        assert!(matches!(
+        std::assert_matches!(
             serde_json::from_str::<HelperLine>(error).unwrap(),
             HelperLine::Error { message } if message.contains("running system")
-        ));
+        );
     }
 
     #[test]

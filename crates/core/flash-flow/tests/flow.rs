@@ -292,10 +292,7 @@ async fn an_image_for_another_board_is_refused_before_anything_is_sent() {
         "{end:?}"
     );
     assert_eq!(rig.loader.0.calls(), 0, "nothing reaches the board");
-    assert!(matches!(
-        flow.view().step(StepKey::Loader),
-        StepState::Pending
-    ));
+    std::assert_matches!(flow.view().step(StepKey::Loader), StepState::Pending);
 }
 
 #[tokio::test(start_paused = true)]
@@ -330,7 +327,7 @@ async fn a_failure_that_can_change_is_tried_again_after_a_wait_that_doubles_to_f
 
     let end = flow.run(&Control::new()).await;
 
-    assert!(matches!(end, FlowEnd::Booted { .. }));
+    std::assert_matches!(end, FlowEnd::Booted { .. });
     assert_eq!(rig.loader.0.calls(), 6);
     let waits: Vec<u64> = rig
         .states(StepKey::Loader)
@@ -363,7 +360,7 @@ async fn a_scaled_backoff_doubles_from_its_first_wait_to_its_cap() {
 
     let end = flow.run(&Control::new()).await;
 
-    assert!(matches!(end, FlowEnd::Booted { .. }));
+    std::assert_matches!(end, FlowEnd::Booted { .. });
     let waits: Vec<u64> = rig
         .states(StepKey::Loader)
         .iter()
@@ -401,14 +398,14 @@ async fn a_refusal_waits_for_the_person_and_is_never_retried_by_itself() {
         1,
         "ten minutes later, still one try"
     );
-    assert!(matches!(
+    std::assert_matches!(
         flow.view().step(StepKey::Write),
         StepState::Refused { attempt: 1, .. }
-    ));
+    );
 
     control.retry_now();
     let end = run.await.unwrap();
-    assert!(matches!(end, FlowEnd::Booted { .. }));
+    std::assert_matches!(end, FlowEnd::Booted { .. });
     assert_eq!(rig.board.writes.calls(), 2);
 }
 
@@ -435,16 +432,16 @@ async fn stopped_retries_wait_for_the_person_then_go_on() {
     control.stop();
     tokio::time::sleep(Duration::from_secs(120)).await;
     assert_eq!(rig.loader.0.calls(), 1, "no try while stopped");
-    assert!(matches!(
+    std::assert_matches!(
         flow.view().step(StepKey::Loader),
         StepState::Stopped { attempt: 1, .. }
-    ));
+    );
 
     control.retry_now();
     tokio::time::sleep(Duration::from_millis(10)).await;
     assert_eq!(rig.loader.0.calls(), 2, "try again now tries at once");
     let end = run.await.unwrap();
-    assert!(matches!(end, FlowEnd::Booted { .. }));
+    std::assert_matches!(end, FlowEnd::Booted { .. });
     assert_eq!(rig.loader.0.calls(), 3);
 }
 
@@ -489,10 +486,7 @@ async fn cancel_during_the_write_ends_the_flow_there_and_restarts_nothing() {
             step: StepKey::Write
         }
     );
-    assert!(matches!(
-        flow.view().step(StepKey::Write),
-        StepState::Cancelled
-    ));
+    std::assert_matches!(flow.view().step(StepKey::Write), StepState::Cancelled);
     assert_eq!(
         rig.board.reboots.calls(),
         0,
@@ -509,7 +503,7 @@ async fn the_restart_is_asked_once_while_the_slot_is_watched_again() {
         vec![again(), again(), booted()],
     );
     let end = rig.flow(target(), image()).run(&Control::new()).await;
-    assert!(matches!(end, FlowEnd::Booted { .. }));
+    std::assert_matches!(end, FlowEnd::Booted { .. });
     assert_eq!(rig.board.reboots.calls(), 1);
     assert_eq!(rig.watch.0.calls(), 3);
 }

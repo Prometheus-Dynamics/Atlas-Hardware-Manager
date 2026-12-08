@@ -376,7 +376,7 @@ async fn a_changed_source_is_refused_and_nothing_more_is_sent() {
         other => panic!("expected a refusal, got {other:?}"),
     };
     assert!(reason.contains("changed"), "{reason}");
-    assert!(matches!(push.progress().stage, Stage::Failed { .. }));
+    std::assert_matches!(push.progress().stage, Stage::Failed { .. });
     assert!(
         rig.node
             .shelf()

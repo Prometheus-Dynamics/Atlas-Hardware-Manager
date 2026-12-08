@@ -64,6 +64,8 @@
   let lastSampleMs = 0;
   let fastStreamActive = false;
   let sampleTimes: number[] = [];
+  /** Wall-clock delivery timestamps (`performance.now()`, ms) of distinct sample arrivals (ignoring intra-batch loops). */
+  let arrivalTimes: number[] = [];
   // The last raw accelerometer/gyro sample fused: the board's fast topic is published again with no new sample
   // (every 250 ms of quiet), and fusing that same sample twice would integrate its rate twice and count it twice.
   let lastInput = "";
@@ -84,12 +86,22 @@
   const SMOOTH_S = 0.008;
 
   /** The source's sample period in seconds: the median gap between its last samples' own stamps (0.033 before
-   *  there are two). The view glides sample-to-sample over one period so it never runs past a sample or snaps
-   *  backward when packet intervals jitter under load. */
+   *  there are two). */
   function samplePeriod(): number {
     if (sampleTimes.length < 3) return 0.033;
     const gaps = sampleTimes.slice(1).map((t, i) => (t - (sampleTimes[i] ?? t)) / 1000).sort((a, b) => a - b);
     return Math.min(MAX_DT, Math.max(0.005, gaps[Math.floor(gaps.length / 2)] ?? 0.033));
+  }
+
+  /** Median wall-clock gap between distinct arrivals (s): matches `samplePeriod()` when packets arrive steadily,
+   *  and widens automatically when high-rate updates arrive in batches under load so the viewer glides smoothly
+   *  across the batch interval instead of jumping in 20 ms and holding still until the next batch. */
+  function glidePeriod(): number {
+    const base = samplePeriod();
+    if (arrivalTimes.length < 3) return base;
+    const gaps = arrivalTimes.slice(1).map((t, i) => (t - (arrivalTimes[i] ?? t)) / 1000).sort((a, b) => a - b);
+    const arrival = Math.min(0.25, Math.max(0.005, gaps[Math.floor(gaps.length / 2)] ?? base));
+    return Math.min(MAX_DT, Math.max(base, arrival));
   }
 
   function ingestImu(imu: FastTelemetry["imu"], tsMs: number) {
@@ -153,8 +165,16 @@
     const worldCase = isRaze ? caseOrientation(next) : next;
     targetQuat = multiply(yawZero, worldCase);
     lastSampleMs = tsMs;
-    lastSamplePerfMs = performance.now();
+    const perfNow = performance.now();
+    lastSamplePerfMs = perfNow;
     hasLiveSignal = true;
+    const prevArrival = arrivalTimes[arrivalTimes.length - 1];
+    if (prevArrival === undefined || perfNow - prevArrival >= 5) {
+      arrivalTimes.push(perfNow);
+      while (arrivalTimes.length > 16 || (arrivalTimes.length > 0 && perfNow - (arrivalTimes[0] ?? perfNow) > 2000)) {
+        arrivalTimes.shift();
+      }
+    }
 
     // The rate is counted on the samples' own stamps (when the app published each one), not on when they reached
     // the page: frames that arrive bunched (a page busy loading) would otherwise read hundreds of hertz.
@@ -227,6 +247,7 @@
     lastGyroIn = null;
     lastInput = "";
     sampleTimes = [];
+    arrivalTimes = [];
     return subscribeFast(boardId, (frame) => {
       if (frame.imu.quat || frame.imu.euler || frame.imu.accel) {
         fastStreamActive = true;
@@ -428,10 +449,10 @@
           // Continuous gyro dead-reckoning between Orion packets + critically damped 60 FPS SLERP
           // eliminates visible stepping on both 4 Hz and 30 Hz boards.
           const ageSec = lastSamplePerfMs > 0 ? Math.max(0, (now - lastSamplePerfMs) / 1000) : 0;
-          const period = samplePeriod();
+          const period = glidePeriod();
           // Glide monotonically from where the view was when the newest sample arrived to `rawQuat` over
-          // one sample period (never extrapolating ahead of a sample, which previously overshot by ~0.2 deg
-          // and snapped backward on 50 Hz streams whenever sample intervals jittered under load).
+          // one delivery period (never extrapolating ahead of a sample, and never freezing between batched
+          // arrivals under heavy load).
           const predictedRaw = glideFrom
             ? slerp(glideFrom, rawQuat, Math.min(1, ageSec / period))
             : rawQuat;

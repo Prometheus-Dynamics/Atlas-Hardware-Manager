@@ -163,7 +163,7 @@ mod tests {
 
         // The layout is a C5's: a manifest naming the S3 is refused.
         let path = write_pair(dir.path(), &image, |m| m["chip"] = "esp32s3".into());
-        assert!(matches!(firmware_beside(&path), Err(EspError::Manifest(_))));
+        std::assert_matches!(firmware_beside(&path), Err(EspError::Manifest(_)));
 
         let path = write_pair(dir.path(), &image, |m| {
             m["format"] = "gaia.flash-manifest".into()

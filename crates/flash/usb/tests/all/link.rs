@@ -405,7 +405,7 @@ async fn a_read_timeout_loses_nothing_and_can_be_retried() {
     let peer = bus.peer("1-2").expect("a peer");
     let mut buf = [0u8; 4];
     let error = reader.read(&mut buf).await.expect_err("timed out");
-    assert!(matches!(usb_error(&error), Some(UsbError::Timeout(_))));
+    std::assert_matches!(usb_error(&error), Some(UsbError::Timeout(_)));
     assert!(!is_device_gone(&error));
     peer.send_packet(&[5]).await.unwrap();
     assert_eq!(reader.read(&mut buf).await.unwrap(), 1);
@@ -424,9 +424,9 @@ async fn a_write_timeout_is_sticky() {
     // The board never reads: the second transfer waits and times out.
     writer.write_all(&pattern(40_000, 2)).await.ok();
     let error = writer.flush().await.expect_err("timed out");
-    assert!(matches!(usb_error(&error), Some(UsbError::Timeout(_))));
+    std::assert_matches!(usb_error(&error), Some(UsbError::Timeout(_)));
     let error = writer.write_all(&[1]).await.expect_err("still timed out");
-    assert!(matches!(usb_error(&error), Some(UsbError::Timeout(_))));
+    std::assert_matches!(usb_error(&error), Some(UsbError::Timeout(_)));
 }
 
 fn runtime() -> tokio::runtime::Runtime {

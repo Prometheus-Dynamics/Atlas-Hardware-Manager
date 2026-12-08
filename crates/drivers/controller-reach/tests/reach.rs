@@ -52,14 +52,6 @@ impl Flasher for GatedFlasher {
     }
 }
 
-struct StopOnDrop(Arc<AtomicBool>);
-
-impl Drop for StopOnDrop {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::SeqCst);
-    }
-}
-
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("atlas-reach-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -135,7 +127,7 @@ fn target_selection_rules_auto_pick_one_and_refuse_two_with_paths() {
     ];
     let err = select_target(&two, None).unwrap_err();
     let msg = err.to_string();
-    assert!(matches!(err, SelectError::Ambiguous(_)), "{err:?}");
+    std::assert_matches!(err, SelectError::Ambiguous(_), "{err:?}");
     assert!(
         msg.contains("sc-6390/1-2") && msg.contains("sc-6390/1-3"),
         "{msg}"
@@ -149,10 +141,10 @@ fn target_selection_rules_auto_pick_one_and_refuse_two_with_paths() {
         Some("ef56gh78")
     );
     assert_eq!(select_target(&two, Some("ef56gh78")).unwrap().port, "1-3");
-    assert!(matches!(
+    std::assert_matches!(
         select_target(&two, Some("missing")),
         Err(SelectError::NotFound { .. })
-    ));
+    );
 }
 
 #[test]
@@ -170,7 +162,9 @@ fn detached_flash_survives_client_disconnect_and_completes_on_reconnect() {
     std::fs::write(cache.join(format!("{digest}.img")), &image).unwrap();
 
     std::thread::scope(|scope| {
-        let _stop = StopOnDrop(stop.clone());
+        let _stop = std::mem::DropGuard::new(stop.clone(), |flag| {
+            flag.store(true, Ordering::SeqCst);
+        });
         let handle = scope.spawn(|| {
             run_gateway(
                 &gw_node,
@@ -235,7 +229,9 @@ fn running_board_sent_into_usb_boot_remotely_appears_behind_gateway_and_flashes(
     std::fs::write(cache.join(format!("{digest}.img")), &image).unwrap();
 
     std::thread::scope(|scope| {
-        let _stop = StopOnDrop(stop.clone());
+        let _stop = std::mem::DropGuard::new(stop.clone(), |flag| {
+            flag.store(true, Ordering::SeqCst);
+        });
         let gw_handle = scope.spawn(|| {
             run_gateway(
                 &gw_node,

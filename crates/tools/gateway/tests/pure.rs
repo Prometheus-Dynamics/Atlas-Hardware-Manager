@@ -143,7 +143,7 @@ fn an_image_in_use_by_a_flash_is_never_evicted_and_a_full_cache_refuses_the_next
     let part = cache.part_path(2);
     std::fs::write(&part, [8_u8; 60]).unwrap();
     let error = cache.insert(&b.0, 60, &part).unwrap_err();
-    assert!(matches!(error, CacheError::Full { .. }), "{error:?}");
+    std::assert_matches!(error, CacheError::Full { .. }, "{error:?}");
     assert!(cache.contains(&a.0), "the pinned image stayed");
     assert!(part.exists(), "a refused part is left where it was");
 
@@ -158,10 +158,10 @@ fn an_image_larger_than_the_whole_cache_is_refused() {
     let mut cache = ImageCache::open(&dir, 10).unwrap();
     let part = cache.part_path(1);
     std::fs::write(&part, [0_u8; 11]).unwrap();
-    assert!(matches!(
+    std::assert_matches!(
         cache.insert(&image(&[0; 11]).0, 11, &part),
         Err(CacheError::TooLarge { size: 11, max: 10 })
-    ));
+    );
 }
 
 #[test]

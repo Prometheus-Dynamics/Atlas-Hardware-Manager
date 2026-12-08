@@ -23,7 +23,6 @@
 //! turns such an outcome into an unknown result rather than a clean failure.
 //! `Refused` never claims that: a refusal means the device or the host said no.
 
-use std::convert::Infallible;
 use std::fmt;
 use std::time::Duration;
 
@@ -40,7 +39,7 @@ pub enum Outcome<T> {
 }
 
 /// A stop: any outcome that is not Done. Carried by `atlas_driver::DriverError`.
-pub type Stop = Outcome<Infallible>;
+pub type Stop = Outcome<!>;
 
 /// The identity a port is expected to hold: one exact id, or whatever a
 /// re-enumeration brings (the port is then the only thing that selects).
@@ -174,7 +173,7 @@ impl Stop {
     /// The same stop as an outcome of any value type.
     pub fn typed<T>(self) -> Outcome<T> {
         match self {
-            Outcome::Done(never) => match never {},
+            Outcome::Done(never) => never,
             Outcome::Refused(refused) => Outcome::Refused(refused),
             Outcome::Deaf(deaf) => Outcome::Deaf(deaf),
             Outcome::Absent(absent) => Outcome::Absent(absent),

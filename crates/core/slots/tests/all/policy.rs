@@ -129,29 +129,26 @@ fn removal_guard_refuses_running_default_trial_only_missing_and_starred() {
            {"id":"a","flags":["running","default"],"pinned":false},
            {"id":"s","flags":[],"pinned":true}"#,
     );
-    assert!(matches!(
+    std::assert_matches!(
         check_remove(&list, "a", true),
         Err(RemoveRefusal::Running(_))
-    ));
-    assert!(matches!(
-        check_remove(&list, "b", true),
-        Err(RemoveRefusal::Trial(_))
-    ));
-    assert!(matches!(
+    );
+    std::assert_matches!(check_remove(&list, "b", true), Err(RemoveRefusal::Trial(_)));
+    std::assert_matches!(
         check_remove(&list, "zz", true),
         Err(RemoveRefusal::Missing(_))
-    ));
-    assert!(matches!(
+    );
+    std::assert_matches!(
         check_remove(&list, "s", false),
         Err(RemoveRefusal::Starred(_))
-    ));
+    );
     assert_eq!(check_remove(&list, "s", true), Ok(()));
     assert_eq!(check_remove(&list, "c", false), Ok(()));
     let only = board(r#"{"id":"a","flags":["running","default"],"pinned":false}"#);
-    assert!(matches!(
+    std::assert_matches!(
         check_remove(&only, "a", false),
         Err(RemoveRefusal::Running(_))
-    ));
+    );
 }
 
 #[test]
@@ -161,10 +158,10 @@ fn a_default_that_is_not_running_is_refused_as_default() {
         {"id":"d","flags":["default"],"pinned":false},{"id":"x","flags":["running"],"pinned":false}]}"#,
     )
     .unwrap();
-    assert!(matches!(
+    std::assert_matches!(
         check_remove(&list, "d", false),
         Err(RemoveRefusal::Default(_))
-    ));
+    );
 }
 
 #[test]

@@ -331,20 +331,20 @@ fn changing_one_byte_of_slot_json_breaks_the_signature() {
         .expect("the id is in slot.json");
     changed[at + 4] ^= 1;
     assert_ne!(changed, json);
-    assert!(matches!(
+    std::assert_matches!(
         verify_slot(&changed, &sig, &keys_of(&secret)),
         Err(BundleError::BadSignature)
-    ));
+    );
 
     // The same change inside the tar is refused by the inspector.
     let mut tampered = bundle.clone();
     let offset = 512 + at + 4; // slot.json's data starts after its 512-byte header
     assert_eq!(tampered[offset], json[at + 4]);
     tampered[offset] ^= 1;
-    assert!(matches!(
+    std::assert_matches!(
         inspect_bundle(&tampered[..], &keys_of(&secret)),
         Err(BundleError::BadSignature)
-    ));
+    );
 }
 
 #[test]
@@ -352,10 +352,10 @@ fn a_key_that_did_not_sign_does_not_verify() {
     let signer = throwaway("signer");
     let other = throwaway("other");
     let bundle = write(&Synthetic::new(2), &signer).expect("writes");
-    assert!(matches!(
+    std::assert_matches!(
         inspect_bundle(&bundle[..], &keys_of(&other)),
         Err(BundleError::BadSignature)
-    ));
+    );
     // With the right key among several, it is found and named.
     let mut keys = keys_of(&other);
     keys.extend(keys_of(&signer));
@@ -371,10 +371,10 @@ fn the_rootfs_must_give_the_root_hash() {
     let mut source = Synthetic::new(4);
     // The root hash is for the data as it was; the data on the source is not.
     source.data[10] ^= 1;
-    assert!(matches!(
+    std::assert_matches!(
         write(&source, &secret),
         Err(BundleError::RootHashMismatch { .. })
-    ));
+    );
 }
 
 #[test]
@@ -383,10 +383,7 @@ fn a_source_that_changes_between_reads_is_refused() {
     let mut source = Synthetic::new(3);
     // The first read (pass one) is right; the second (the tar) is not.
     source.tamper_on_call = Some(2);
-    assert!(matches!(
-        write(&source, &secret),
-        Err(BundleError::Changed { .. })
-    ));
+    std::assert_matches!(write(&source, &secret), Err(BundleError::Changed { .. }));
 }
 
 #[test]
@@ -415,10 +412,10 @@ fn invalid_inputs_are_refused_before_anything_is_signed() {
 
     let mut no_cmdline = Synthetic::new(2);
     no_cmdline.boot.retain(|(p, _)| p != "cmdline.txt");
-    assert!(matches!(
+    std::assert_matches!(
         write(&no_cmdline, &secret),
         Err(BundleError::MissingCmdline)
-    ));
+    );
 
     for bad in ["../evil", "/abs", "a//b", "a/./b", "x\\y"] {
         let mut source = Synthetic::new(2);
@@ -434,10 +431,10 @@ fn invalid_inputs_are_refused_before_anything_is_signed() {
 
     let mut twice = Synthetic::new(2);
     twice.boot.push(("kernel8.img".into(), vec![1]));
-    assert!(matches!(
+    std::assert_matches!(
         write(&twice, &secret),
         Err(BundleError::DuplicateBootFile(_))
-    ));
+    );
 }
 
 #[test]
@@ -446,10 +443,10 @@ fn a_wrong_salt_is_refused_by_the_root_hash() {
     let mut source = Synthetic::new(4);
     // The root was made with the real salt; the source now says another.
     source.verity.salt = [0x11; 32];
-    assert!(matches!(
+    std::assert_matches!(
         write(&source, &secret),
         Err(BundleError::RootHashMismatch { .. })
-    ));
+    );
 }
 
 #[test]
@@ -483,10 +480,10 @@ fn a_wrong_offset_is_refused_before_anything_is_read() {
     let secret = throwaway("offset");
     let mut source = Synthetic::new(4);
     source.verity.hash_offset = 3 * BLOCK as u64;
-    assert!(matches!(
+    std::assert_matches!(
         write(&source, &secret),
         Err(BundleError::Verity(VerityError::Offset { .. }))
-    ));
+    );
 }
 
 #[test]
@@ -494,10 +491,10 @@ fn a_truncated_tree_is_refused_by_the_size_rule() {
     let secret = throwaway("truncated");
     let mut source = Synthetic::new(4);
     source.tree.pop();
-    assert!(matches!(
+    std::assert_matches!(
         write(&source, &secret),
         Err(BundleError::Verity(VerityError::Size { .. }))
-    ));
+    );
 }
 
 #[test]
@@ -506,10 +503,10 @@ fn a_file_shorter_than_its_data_is_refused_by_the_size_rule() {
     let mut source = Synthetic::new(4);
     source.data.truncate(3 * BLOCK);
     source.tree.clear();
-    assert!(matches!(
+    std::assert_matches!(
         write(&source, &secret),
         Err(BundleError::Verity(VerityError::Size { .. }))
-    ));
+    );
 }
 
 /// A bundle's `slot.json` with the given verity values and a valid rest, signed.
@@ -606,10 +603,10 @@ fn a_bundle_with_an_extra_member_is_refused() {
             .expect("append");
         builder.finish().expect("finish");
     }
-    assert!(matches!(
+    std::assert_matches!(
         inspect_bundle(&out[..], &keys_of(&secret)),
         Err(BundleError::Malformed(_))
-    ));
+    );
 }
 
 #[test]
@@ -658,7 +655,7 @@ fn schema_2_input_is_refused_by_name() {
     let error = inspect_bundle(&bundle[..], &keys_of(&secret)).expect_err("refused");
     let text = error.to_string();
     assert!(text.contains("schema 2"), "names the schema found: {text}");
-    assert!(matches!(error, BundleError::Malformed(_)));
+    std::assert_matches!(error, BundleError::Malformed(_));
 }
 
 #[test]
@@ -700,19 +697,19 @@ fn a_board_or_product_name_outside_the_rules_is_refused() {
     let mut bad = meta();
     bad.board = "Example_Board".into();
     let mut out = Vec::new();
-    assert!(matches!(
+    std::assert_matches!(
         write_bundle(&source, "slot-a.1", &bad, &secret, &mut out),
         Err(BundleError::InvalidName { field: "board", .. })
-    ));
+    );
     bad = meta();
     bad.product = String::new();
-    assert!(matches!(
+    std::assert_matches!(
         write_bundle(&source, "slot-a.1", &bad, &secret, &mut out),
         Err(BundleError::InvalidName {
             field: "product",
             ..
         })
-    ));
+    );
     source.boot.clear();
 }
 

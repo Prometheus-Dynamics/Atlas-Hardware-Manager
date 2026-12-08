@@ -100,18 +100,18 @@ mod tests {
 
     #[test]
     fn bad_lines_and_keys_are_refused_with_their_line_number() {
-        assert!(matches!(
+        std::assert_matches!(
             Bootconf::parse("BOOT_UART 1"),
             Err(RpiBootError::Bootconf(message)) if message.contains("line 1")
-        ));
-        assert!(matches!(
+        );
+        std::assert_matches!(
             Bootconf::parse("BOOT_UART=1\nboot_uart=2"),
             Err(RpiBootError::Bootconf(message)) if message.contains("line 2")
-        ));
-        assert!(matches!(
+        );
+        std::assert_matches!(
             Bootconf::parse("BOOT_UART=1\nBOOT_UART=2"),
             Err(RpiBootError::Bootconf(message)) if message.contains("set twice")
-        ));
+        );
     }
 
     #[test]

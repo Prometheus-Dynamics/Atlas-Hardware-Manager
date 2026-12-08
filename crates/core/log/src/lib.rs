@@ -251,7 +251,15 @@ impl Logger {
         let Some(shared) = &self.shared else {
             return;
         };
-        let line = format!("{} {} {}", timestamp_millis(), kind.label(), text);
+        let mut ts_buf = core::fmt::NumBuffer::new();
+        let ts = timestamp_millis().format_into(&mut ts_buf);
+        let label = kind.label();
+        let mut line = String::with_capacity(ts.len() + 1 + label.len() + 1 + text.len());
+        line.push_str(ts);
+        line.push(' ');
+        line.push_str(label);
+        line.push(' ');
+        line.push_str(text);
         match shared.sender.try_send(Message::Line(line)) {
             Ok(()) | Err(TrySendError::Disconnected(_)) => {}
             Err(TrySendError::Full(_)) => {

@@ -564,10 +564,10 @@ mod tests {
         let mut gone = raw("lemnos.a", 1.0);
         gone.topics[0].live = TopicLive::Gone;
         state.observe_devices(vec![gone], t0, DEVICE_GRACE);
-        assert!(matches!(
+        std::assert_matches!(
             state.snapshot().devices[0].freshness,
             Freshness::Stale { .. }
-        ));
+        );
 
         let t1 = t0 + Duration::from_secs(1);
         state.observe_devices(vec![raw("lemnos.a", 2.0)], t1, DEVICE_GRACE);

@@ -513,7 +513,7 @@ mod tests {
         let error = check_app_update(&feed_of(&[escaping]), &keys, query("2026.1.0"))
             .await
             .unwrap_err();
-        assert!(matches!(error, ReleaseError::InvalidManifest(_)), "{error}");
+        std::assert_matches!(error, ReleaseError::InvalidManifest(_), "{error}");
     }
 
     #[tokio::test]

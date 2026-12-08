@@ -468,14 +468,14 @@ async fn explorer_and_editor_round_trip_on_sim_node() {
         .read_text("app", "configs/c.bin", 1024)
         .await
         .unwrap_err();
-    assert!(matches!(err, DataError::NotUtf8 { .. }), "got {err:?}");
+    std::assert_matches!(err, DataError::NotUtf8 { .. }, "got {err:?}");
 
     // Rename without replace fails when target exists; with replace succeeds.
-    assert!(matches!(
+    std::assert_matches!(
         data.rename("app", "configs/a.toml", "configs/c.bin", false)
             .await,
         Err(DataError::Refused(_))
-    ));
+    );
     data.rename("app", "configs/a.toml", "configs/c.bin", true)
         .await
         .expect("rename replace");
@@ -495,18 +495,15 @@ async fn explorer_and_editor_round_trip_on_sim_node() {
         data.read_text("logs", "boot.log", 1024).await.unwrap(),
         "booted ok\n"
     );
-    assert!(matches!(
-        data.mkdir("logs", "sub").await,
-        Err(DataError::Refused(_))
-    ));
-    assert!(matches!(
+    std::assert_matches!(data.mkdir("logs", "sub").await, Err(DataError::Refused(_)));
+    std::assert_matches!(
         data.remove("logs", "boot.log").await,
         Err(DataError::Refused(_))
-    ));
-    assert!(matches!(
+    );
+    std::assert_matches!(
         data.rename("logs", "boot.log", "moved.log", false).await,
         Err(DataError::Refused(_))
-    ));
+    );
 }
 
 #[tokio::test]

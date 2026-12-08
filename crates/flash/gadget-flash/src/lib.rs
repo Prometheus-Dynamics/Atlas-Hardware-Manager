@@ -279,16 +279,6 @@ struct GadgetWrite<H> {
     restarted: Arc<Mutex<Option<Instant>>>,
 }
 
-/// Sets the write's cancel flag when the step is dropped (the person cancelled): the blocking write stops at its
-/// next segment instead of running on.
-struct CancelOnDrop(Arc<AtomicBool>);
-
-impl Drop for CancelOnDrop {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::SeqCst);
-    }
-}
-
 /// What the blocking write sends back while it runs.
 enum Note {
     Line(String),
@@ -447,7 +437,11 @@ impl<H: GadgetHost> FirstFlash for GadgetWrite<H> {
         say: &Say<'_>,
     ) -> Result<WriteReport, StepError> {
         let cancel = Arc::new(AtomicBool::new(false));
-        let _guard = CancelOnDrop(Arc::clone(&cancel));
+        // Sets the write's cancel flag when the step is dropped (the person cancelled): the
+        // blocking write stops at its next segment instead of running on.
+        let _guard = std::mem::DropGuard::new(Arc::clone(&cancel), |flag| {
+            flag.store(true, Ordering::SeqCst);
+        });
         let (notes, mut heard) = tokio::sync::mpsc::unbounded_channel();
         let (host, gadget) = (Arc::clone(&self.host), self.gadget.clone());
         let (file, expected) = (PathBuf::from(&image.file), image.sha256.clone());

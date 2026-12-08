@@ -265,7 +265,7 @@ fn a_disk_that_never_comes_back_is_retried_with_capped_backoff_until_cancelled()
         &cancel,
     );
 
-    assert!(matches!(result, Err(DiskError::Cancelled)), "{result:?}");
+    std::assert_matches!(result, Err(DiskError::Cancelled), "{result:?}");
     assert!(disk.reattaches >= 6, "gave up after {}", disk.reattaches);
     assert!(
         disk.pauses
@@ -298,7 +298,7 @@ fn a_later_run_resumes_from_the_journal_without_rewriting() {
         &mut cancel_after_attempts(2, &cancel),
         &cancel,
     );
-    assert!(matches!(first, Err(DiskError::Cancelled)));
+    std::assert_matches!(first, Err(DiskError::Cancelled));
     assert!(journal.exists(), "an unfinished write keeps its journal");
 
     // The board is back for a new run.
@@ -416,7 +416,7 @@ fn cancelling_between_segments_stops_the_write() {
 
     let (result, _) = run(&path, &mut disk, &policy(), None, &AtomicBool::new(true));
 
-    assert!(matches!(result, Err(DiskError::Cancelled)));
+    std::assert_matches!(result, Err(DiskError::Cancelled));
     assert!(disk.writes.is_empty());
     let _ = std::fs::remove_file(path);
 }

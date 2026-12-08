@@ -255,7 +255,7 @@ async fn a_node_that_does_not_publish_a_family_still_identifies_by_fingerprint()
     let pause = std::sync::Arc::new(Delays::default());
     let driver = driver_for(board.network().port(), &pause);
     let identity = identify(&driver, &offered(&driver, &usb_link()).await).await;
-    assert!(matches!(identity.key, DeviceKey::Node { .. }));
+    std::assert_matches!(identity.key, DeviceKey::Node { .. });
 }
 
 #[tokio::test]
@@ -432,7 +432,7 @@ async fn a_malformed_serial_is_refused_with_its_reason_and_the_node_is_keyed_by_
     let pause = std::sync::Arc::new(Delays::default());
     let driver = driver_for(board.network().port(), &pause);
     let identity = identify(&driver, &offered(&driver, &usb_link()).await).await;
-    assert!(matches!(identity.key, DeviceKey::Node { .. }));
+    std::assert_matches!(identity.key, DeviceKey::Node { .. });
     assert!(
         identity
             .attributes

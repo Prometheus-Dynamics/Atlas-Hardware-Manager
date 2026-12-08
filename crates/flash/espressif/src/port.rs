@@ -554,7 +554,7 @@ mod tests {
             &PortSelector::Path(PathBuf::from("/dev/ttyACM9")),
         )
         .unwrap_err();
-        assert!(matches!(err, EspError::PortNotAllowed { .. }), "{err:?}");
+        std::assert_matches!(err, EspError::PortNotAllowed { .. }, "{err:?}");
     }
 
     #[test]

@@ -64,9 +64,9 @@ fn back(watch: &mut Watch, running: &str, read: Read) {
 #[test]
 fn a_started_trial_is_restarting_until_the_board_is_seen_go_and_come_back() {
     let mut watch = Watch::begin(BOARD, "slot-2", 1);
-    assert!(matches!(watch.state(), TrialState::Restarting { slot } if slot == "slot-2"));
+    std::assert_matches!(watch.state(), TrialState::Restarting { slot } if slot == "slot-2");
     assert_eq!(watch.seen(Seen::Away), Next::Wait);
-    assert!(matches!(watch.state(), TrialState::NotBackYet { .. }));
+    std::assert_matches!(watch.state(), TrialState::NotBackYet { .. });
     assert!(watch.seen_away());
     assert!(
         !watch.finished(),
@@ -116,14 +116,14 @@ fn several_power_cycles_before_the_outcome_are_followed_without_a_fault() {
     let mut watch = Watch::begin(BOARD, "slot-2", 1);
     for cycle in 1..=2 {
         watch.seen(Seen::Away);
-        assert!(matches!(watch.state(), TrialState::NotBackYet { .. }));
+        std::assert_matches!(watch.state(), TrialState::NotBackYet { .. });
         let trial = pending(cycle, "daemon-reached-not-yet-confirmed");
         back(
             &mut watch,
             "slot-2",
             Read::List(list("slot-2", &trial, NO_RESOLVED, None)),
         );
-        assert!(matches!(watch.state(), TrialState::Settling(_)));
+        std::assert_matches!(watch.state(), TrialState::Settling(_));
         assert!(!watch.finished());
     }
     watch.seen(Seen::Away);
@@ -337,7 +337,7 @@ fn a_board_that_came_back_with_no_records_is_could_not_tell_and_stays_watched() 
             None,
         )),
     );
-    assert!(matches!(watch.state(), TrialState::Held(_)));
+    std::assert_matches!(watch.state(), TrialState::Held(_));
 }
 
 #[test]
@@ -350,7 +350,7 @@ fn a_resolved_record_for_another_slot_is_no_record_for_this_trial() {
         "slot-2",
         Read::List(list("slot-2", NO_TRIAL, other, None)),
     );
-    assert!(matches!(watch.state(), TrialState::NoRecord { .. }));
+    std::assert_matches!(watch.state(), TrialState::NoRecord { .. });
 }
 
 #[test]
@@ -379,7 +379,7 @@ fn an_outcome_word_this_build_does_not_read_is_could_not_tell() {
         "slot-2",
         Read::List(list("slot-2", NO_TRIAL, odd, None)),
     );
-    assert!(matches!(watch.state(), TrialState::Unreadable { .. }));
+    std::assert_matches!(watch.state(), TrialState::Unreadable { .. });
     assert!(!watch.finished());
 }
 
@@ -407,7 +407,7 @@ fn a_board_that_leaves_during_a_read_waits_again_and_is_not_a_fault() {
     let mut watch = Watch::begin(BOARD, "slot-2", 1);
     assert_eq!(watch.seen(found("slot-2")), Next::ReadRecords);
     watch.read(Read::Gone("the node is not connected".into()));
-    assert!(matches!(watch.state(), TrialState::NotBackYet { .. }));
+    std::assert_matches!(watch.state(), TrialState::NotBackYet { .. });
     assert!(!watch.finished());
 }
 
@@ -438,7 +438,7 @@ fn a_replaced_board_ends_the_watch_with_the_reason_and_reads_nothing_from_the_ot
         &resolved("confirmed", "auto", "x"),
         None,
     )));
-    assert!(matches!(watch.state(), TrialState::Replaced { .. }));
+    std::assert_matches!(watch.state(), TrialState::Replaced { .. });
 }
 
 #[test]
@@ -451,7 +451,7 @@ fn a_found_key_other_than_the_trials_board_is_a_replacement_too() {
         }),
         Next::Wait
     );
-    assert!(matches!(watch.state(), TrialState::Replaced { .. }));
+    std::assert_matches!(watch.state(), TrialState::Replaced { .. });
 }
 
 #[test]
@@ -460,7 +460,7 @@ fn a_board_that_never_returns_keeps_its_watch_and_a_person_can_stop_it() {
     for _ in 0..50 {
         watch.seen(Seen::Away);
     }
-    assert!(matches!(watch.state(), TrialState::NotBackYet { slot } if slot == "slot-2"));
+    std::assert_matches!(watch.state(), TrialState::NotBackYet { slot } if slot == "slot-2");
     assert!(!watch.finished());
     watch.stop();
     assert_eq!(
@@ -475,7 +475,7 @@ fn a_board_that_never_returns_keeps_its_watch_and_a_person_can_stop_it() {
 #[test]
 fn a_resumed_watch_waits_for_its_board_and_then_reads_it() {
     let mut watch = Watch::resume(BOARD, "slot-2", 5);
-    assert!(matches!(watch.state(), TrialState::NotBackYet { .. }));
+    std::assert_matches!(watch.state(), TrialState::NotBackYet { .. });
     assert_eq!(watch.started_ms(), 5);
     assert_eq!(watch.board(), BOARD);
     back(
@@ -488,7 +488,7 @@ fn a_resumed_watch_waits_for_its_board_and_then_reads_it() {
             None,
         )),
     );
-    assert!(matches!(watch.state(), TrialState::Held(_)));
+    std::assert_matches!(watch.state(), TrialState::Held(_));
 }
 
 #[test]
