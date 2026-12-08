@@ -34,7 +34,13 @@
     height?: number;
   } = $props();
 
-  const MAX_SAMPLES = 220;
+  // Constant pixels-per-second timebase: wider charts automatically display proportionally more
+  // time history at the exact same calm horizontal scroll velocity (~10 px/s) instead of zipping!
+  const MAX_SAMPLES = 5400; // Up to 180 s at 30 Hz
+  const MAX_WINDOW_MS = 185_000;
+  const TARGET_PX_PER_SEC = 10;
+  const MIN_WINDOW_SEC = 15;
+  const MAX_WINDOW_SEC = 180;
 
   type LayoutMode = "combined" | "rows" | "cols";
 
@@ -42,6 +48,66 @@
   let layoutMode = $state<LayoutMode>("combined");
   let hidden = $state<Record<string, boolean>>({});
   let latestVals = $state<Record<string, number | null>>({});
+  let displayWindowSec = $state(30);
+
+  function computeWindowSec(plotW: number): number {
+    return Math.max(MIN_WINDOW_SEC, Math.min(MAX_WINDOW_SEC, Math.round(plotW / TARGET_PX_PER_SEC)));
+  }
+
+  function fmtTimeTick(relSec: number): string {
+    const s = Math.round(Math.abs(relSec));
+    if (s <= 0) return "now";
+    if (s >= 60 && s % 60 === 0) return `-${s / 60}m`;
+    if (s >= 90) {
+      const m = Math.floor(s / 60);
+      const rem = s % 60;
+      return rem === 0 ? `-${m}m` : `-${m}m${rem}s`;
+    }
+    return `-${s}s`;
+  }
+
+  function chooseTickStepSec(windowSec: number, plotW: number): number {
+    const maxTicks = Math.max(2, Math.floor(plotW / 72));
+    const candidates = [5, 10, 15, 20, 30, 45, 60];
+    for (const step of candidates) {
+      if (windowSec / step <= maxTicks) return step;
+    }
+    return 60;
+  }
+
+  function findNearestIdx(times: number[], targetTs: number): number {
+    let lo = 0;
+    let hi = times.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if ((times[mid] ?? 0) < targetTs) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0 && Math.abs((times[lo - 1] ?? 0) - targetTs) < Math.abs((times[lo] ?? 0) - targetTs)) {
+      return lo - 1;
+    }
+    return lo;
+  }
+
+  function latestBufferTs(laneSeries: ChartSeries[]): number {
+    let latest = 0;
+    for (const s of laneSeries) {
+      const b = buffers.get(s.scalarKey);
+      if (b && b.times.length > 0) {
+        const t = b.times[b.times.length - 1] ?? 0;
+        if (t > latest) latest = t;
+      }
+    }
+    return latest;
+  }
+
+  function rightEdgeTs(laneSeries: ChartSeries[]): number {
+    const latest = latestBufferTs(laneSeries);
+    const now = Date.now();
+    if (latest <= 0) return now;
+    // Smoothly glide right edge between 30 Hz frames without drifting away when a stream pauses
+    return Math.max(latest, Math.min(now, latest + 120));
+  }
 
   // Restore & auto-persist per-chart presentation preferences (Combined / Split Rows / Split Cols & series visibility).
   const prefKey = $derived(`atlas.chart.pref.v1:${title.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`);
@@ -74,41 +140,43 @@
   }
 
   // Interactive hover state (viewport-fixed tooltip so it is NEVER clipped by overflow:hidden!)
-  // Tracks `hoverFrac` so hovering steady over a live chart continuously refreshes values & timestamps!
-  let hoverIdx = $state<number | null>(null);
+  // Tracks `hoverFrac` + `hoverWindowSec` so hovering steady over a live chart continuously refreshes values & timestamps!
   let hoverFrac = $state<number | null>(null);
+  let hoverWindowSec = $state<number>(30);
   let hoverX = $state(0);
   let hoverClientX = $state(0);
   let hoverClientY = $state(0);
   let hoverSnap = $state<{ relSec: number; values: { label: string; color: string; val: number }[] } | null>(null);
 
-  function recomputeHoverFromFrac(frac: number) {
+  function recomputeHoverFromFrac(frac: number, winSec = hoverWindowSec) {
     const visible = series.filter((s) => !hidden[s.scalarKey]);
-    let maxLen = 0;
-    for (const s of visible) {
-      maxLen = Math.max(maxLen, buffers.get(s.scalarKey)?.vals.length ?? 0);
-    }
-    if (maxLen < 2) {
-      hoverIdx = null;
-      hoverSnap = null;
-      return;
-    }
-    const idx = Math.round(frac * (maxLen - 1));
-    hoverIdx = idx;
-    const now = Date.now();
-    let sampleTs = now;
+    const rTs = rightEdgeTs(visible);
+    const winMs = Math.max(MIN_WINDOW_SEC, winSec) * 1000;
+    const targetTs = rTs - winMs + frac * winMs;
     const vals: { label: string; color: string; val: number }[] = [];
+    let bestTs = targetTs;
+    let bestDist = Infinity;
     for (const s of visible) {
       const b = buffers.get(s.scalarKey);
       if (!b || b.vals.length === 0) continue;
-      const localIdx = Math.min(b.vals.length - 1, Math.max(0, idx - (maxLen - b.vals.length)));
-      const val = b.vals[localIdx];
+      const idx = findNearestIdx(b.times, targetTs);
+      const t = b.times[idx] ?? 0;
+      // Only snap to samples inside a reasonable window of the hovered timestamp
+      if (Math.abs(t - targetTs) > Math.max(1500, winMs * 0.08)) continue;
+      const val = b.vals[idx];
       if (val !== undefined) {
         vals.push({ label: s.label, color: s.color, val });
-        sampleTs = b.times[localIdx] ?? sampleTs;
+        if (Math.abs(t - targetTs) < bestDist) {
+          bestDist = Math.abs(t - targetTs);
+          bestTs = t;
+        }
       }
     }
-    hoverSnap = { relSec: Math.max(0, (now - sampleTs) / 1000), values: vals };
+    if (vals.length === 0) {
+      hoverSnap = null;
+      return;
+    }
+    hoverSnap = { relSec: Math.max(0, (rTs - bestTs) / 1000), values: vals };
   }
 
   // Mutable ring buffers kept outside Svelte reactivity for 60 FPS Canvas drawing.
@@ -156,11 +224,17 @@
             b = { vals: [], times: [] };
             buffers.set(s.scalarKey, b);
           }
+          const sampleTs = frame.ts_ms || Date.now();
           b.vals.push(v);
-          b.times.push(frame.ts_ms || Date.now());
-          if (b.vals.length > MAX_SAMPLES) {
-            b.vals.shift();
-            b.times.shift();
+          b.times.push(sampleTs);
+          const cutoff = sampleTs - MAX_WINDOW_MS;
+          let drop = 0;
+          while (b.vals.length - drop > MAX_SAMPLES || (drop < b.times.length - 2 && (b.times[drop] ?? 0) < cutoff)) {
+            drop++;
+          }
+          if (drop > 0) {
+            b.vals.splice(0, drop);
+            b.times.splice(0, drop);
           }
           updated = true;
         }
@@ -211,32 +285,32 @@
     if (!canvasEl) return;
     const rect = canvasEl.getBoundingClientRect();
     const x = event.clientX - rect.left;
-    const y = event.clientY - rect.top;
     const padL = 38;
     const padR = 8;
     const visible = series.filter((s) => !hidden[s.scalarKey]);
     let frac = 0;
+    let lanePlotW = Math.max(1, rect.width - padL - padR);
     if (layoutMode === "cols" && visible.length > 1) {
       const colGap = 10;
       const colW = Math.max(40, (rect.width - padR - colGap * (visible.length - 1)) / visible.length);
       const colIdx = Math.min(visible.length - 1, Math.max(0, Math.floor(x / (colW + colGap))));
       const colStart = colIdx * (colW + colGap) + 32;
-      const innerW = Math.max(1, colW - 36);
-      frac = Math.max(0, Math.min(1, (x - colStart) / innerW));
+      lanePlotW = Math.max(1, colW - 36);
+      frac = Math.max(0, Math.min(1, (x - colStart) / lanePlotW));
     } else {
-      const plotW = Math.max(1, rect.width - padL - padR);
-      frac = Math.max(0, Math.min(1, (x - padL) / plotW));
+      frac = Math.max(0, Math.min(1, (x - padL) / lanePlotW));
     }
 
+    const winSec = computeWindowSec(lanePlotW);
     hoverFrac = frac;
+    hoverWindowSec = winSec;
     hoverX = Math.max(padL, Math.min(rect.width - padR, x));
     hoverClientX = event.clientX;
     hoverClientY = event.clientY;
-    recomputeHoverFromFrac(frac);
+    recomputeHoverFromFrac(frac, winSec);
   }
 
   function clearHover() {
-    hoverIdx = null;
     hoverFrac = null;
     hoverSnap = null;
   }
@@ -253,17 +327,27 @@
       w: number,
       h: number,
       drawAxisLabels: boolean,
+      drawTimeAxis: boolean,
     ) => {
+      const winSec = computeWindowSec(w);
+      const winMs = winSec * 1000;
+      const rTs = rightEdgeTs(laneSeries);
+      const lTs = rTs - winMs;
+
       let lo = Infinity;
       let hi = -Infinity;
-      let maxLen = 0;
+      let visiblePts = 0;
       for (const s of laneSeries) {
         const b = buffers.get(s.scalarKey);
-        if (!b) continue;
-        maxLen = Math.max(maxLen, b.vals.length);
-        for (const v of b.vals) {
+        if (!b || b.vals.length === 0) continue;
+        // Start slightly before lTs so entering line segments connect smoothly at the left edge
+        let startIdx = findNearestIdx(b.times, lTs);
+        if (startIdx > 0 && (b.times[startIdx] ?? 0) > lTs) startIdx--;
+        for (let i = startIdx; i < b.vals.length; i++) {
+          const v = b.vals[i]!;
           if (v < lo) lo = v;
           if (v > hi) hi = v;
+          visiblePts++;
         }
       }
       if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
@@ -287,6 +371,27 @@
         ctx.lineTo(x0 + w, gy);
         ctx.stroke();
       }
+
+      // Vertical time gridlines + crisp dynamic time-axis ticks (-2m, -90s, -60s, -30s, now)
+      const stepSec = chooseTickStepSec(winSec, w);
+      for (let rel = 0; rel <= winSec; rel += stepSec) {
+        const tx = x0 + w - (rel / winSec) * w;
+        if (rel > 0 && rel < winSec) {
+          ctx.strokeStyle = "rgba(180, 165, 168, 0.08)";
+          ctx.beginPath();
+          ctx.moveTo(tx, y0);
+          ctx.lineTo(tx, y0 + h);
+          ctx.stroke();
+        }
+        if (drawTimeAxis) {
+          ctx.fillStyle = "rgba(180, 165, 168, 0.68)";
+          ctx.font = "9px ui-monospace, SFMono-Regular, Menlo, monospace";
+          ctx.textBaseline = "top";
+          ctx.textAlign = rel === 0 ? "right" : tx - x0 < 22 ? "left" : "center";
+          ctx.fillText(fmtTimeTick(rel), tx, y0 + h + 3);
+        }
+      }
+
       if (drawAxisLabels) {
         ctx.fillStyle = "rgba(180, 165, 168, 0.72)";
         ctx.font = "9.5px ui-monospace, SFMono-Regular, Menlo, monospace";
@@ -308,18 +413,34 @@
         ctx.restore();
       }
 
-      if (maxLen < 2) return;
+      if (visiblePts < 2) return;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(x0, y0 - 2, w + 1, h + 4);
+      ctx.clip();
 
       for (const s of laneSeries) {
         const b = buffers.get(s.scalarKey);
         if (!b || b.vals.length < 2) continue;
-        const offset = maxLen - b.vals.length;
+        let startIdx = findNearestIdx(b.times, lTs);
+        if (startIdx > 0 && (b.times[startIdx] ?? 0) > lTs) startIdx--;
+        const count = b.vals.length - startIdx;
+        if (count < 2) continue;
+
+        let firstPx = x0;
+        let lastPx = x0 + w;
         ctx.beginPath();
-        for (let i = 0; i < b.vals.length; i++) {
-          const px = x0 + ((i + offset) / (maxLen - 1)) * w;
+        for (let i = startIdx; i < b.vals.length; i++) {
+          const px = x0 + (((b.times[i] ?? rTs) - lTs) / winMs) * w;
           const py = y0 + h - ((b.vals[i]! - lo) / range) * h;
-          if (i === 0) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
+          if (i === startIdx) {
+            firstPx = px;
+            ctx.moveTo(px, py);
+          } else {
+            ctx.lineTo(px, py);
+          }
+          lastPx = px;
         }
         ctx.strokeStyle = s.color;
         ctx.lineWidth = 1.65;
@@ -327,8 +448,8 @@
 
         // Unified area-fade fill under every curve (soft when multi-series so curves stay legible)
         const fillAlpha = laneSeries.length === 1 ? 0.24 : 0.11;
-        ctx.lineTo(x0 + w, y0 + h);
-        ctx.lineTo(x0 + (offset / (maxLen - 1)) * w, y0 + h);
+        ctx.lineTo(lastPx, y0 + h);
+        ctx.lineTo(firstPx, y0 + h);
         ctx.closePath();
         const grad = ctx.createLinearGradient(0, y0, 0, y0 + h);
         grad.addColorStop(0, hexAlpha(s.color, fillAlpha));
@@ -336,23 +457,28 @@
         ctx.fillStyle = grad;
         ctx.fill();
 
-        // Highlight dot at interactive hover point
-        if (hoverIdx !== null) {
-          const localIdx = Math.min(b.vals.length - 1, Math.max(0, hoverIdx - offset));
-          const val = b.vals[localIdx];
-          if (val !== undefined) {
-            const hx = x0 + ((localIdx + offset) / (maxLen - 1)) * w;
-            const hy = y0 + h - ((val - lo) / range) * h;
-            ctx.beginPath();
-            ctx.arc(hx, hy, 3.2, 0, Math.PI * 2);
-            ctx.fillStyle = s.color;
-            ctx.fill();
-            ctx.strokeStyle = "#141112";
-            ctx.lineWidth = 1.2;
-            ctx.stroke();
+        // Highlight dot strictly matched by hovered timestamp
+        if (hoverFrac !== null) {
+          const targetTs = lTs + hoverFrac * winMs;
+          const idx = findNearestIdx(b.times, targetTs);
+          const t = b.times[idx] ?? 0;
+          if (Math.abs(t - targetTs) <= Math.max(1500, winMs * 0.08)) {
+            const val = b.vals[idx];
+            if (val !== undefined) {
+              const hx = x0 + ((t - lTs) / winMs) * w;
+              const hy = y0 + h - ((val - lo) / range) * h;
+              ctx.beginPath();
+              ctx.arc(hx, hy, 3.2, 0, Math.PI * 2);
+              ctx.fillStyle = s.color;
+              ctx.fill();
+              ctx.strokeStyle = "#141112";
+              ctx.lineWidth = 1.2;
+              ctx.stroke();
+            }
           }
         }
       }
+      ctx.restore();
     };
 
     const draw = () => {
@@ -376,15 +502,21 @@
           const padL = 38;
           const padR = 8;
           const padT = 6;
-          const padB = 6;
+          const padB = 16;
           const plotW = Math.max(1, cssW - padL - padR);
+          const nextWinSec =
+            mode === "cols" && visible.length > 1
+              ? computeWindowSec(Math.max(12, (cssW - padR - 10 * (visible.length - 1)) / visible.length - 36))
+              : computeWindowSec(plotW);
+          if (nextWinSec !== displayWindowSec) displayWindowSec = nextWinSec;
 
           if (mode === "rows") {
             const laneGap = 4;
-            const laneH = Math.max(18, (cssH - padT - padB - laneGap * (visible.length - 1)) / visible.length);
+            const laneH = Math.max(16, (cssH - padT - padB - laneGap * (visible.length - 1)) / visible.length);
             visible.forEach((s, idx) => {
               const ly = padT + idx * (laneH + laneGap);
-              drawLane(ctx, [s], padL, ly, plotW, laneH, laneH >= 28);
+              const isLast = idx === visible.length - 1;
+              drawLane(ctx, [s], padL, ly, plotW, laneH, laneH >= 26, isLast);
               ctx.fillStyle = s.color;
               ctx.font = "600 9px ui-monospace, SFMono-Regular, Menlo, monospace";
               ctx.textAlign = "left";
@@ -398,7 +530,7 @@
             visible.forEach((s, idx) => {
               const cx = idx * (colW + colGap) + 32;
               const cw = Math.max(12, colW - 36);
-              drawLane(ctx, [s], cx, padT, cw, laneH, true);
+              drawLane(ctx, [s], cx, padT, cw, laneH, true, true);
               ctx.fillStyle = s.color;
               ctx.font = "600 9px ui-monospace, SFMono-Regular, Menlo, monospace";
               ctx.textAlign = "left";
@@ -406,11 +538,11 @@
               ctx.fillText(s.label, cx + 4, padT + 1);
             });
           } else {
-            drawLane(ctx, visible, padL, padT, plotW, Math.max(10, cssH - padT - padB), true);
+            drawLane(ctx, visible, padL, padT, plotW, Math.max(10, cssH - padT - padB), true, true);
           }
 
           // Vertical interactive hover crosshair (drawn on combined/rows; dots drawn in all modes!)
-          if (hoverIdx !== null && mode !== "cols") {
+          if (hoverFrac !== null && mode !== "cols") {
             ctx.save();
             ctx.setLineDash([3, 3]);
             ctx.strokeStyle = "rgba(240, 224, 226, 0.52)";
@@ -436,10 +568,11 @@
   const canvasHeight = $derived(height);
 </script>
 
-<div class="uchart" data-chart data-unified-chart={title}>
+<div class="uchart" data-chart data-unified-chart={title} data-window-sec={displayWindowSec}>
   <div class="uc-head">
     <b class="ell">{title}</b>
     {#if unit}<span class="faint mono" style="font-size:10px">{unit}</span>{/if}
+    <span class="faint mono" style="font-size:9.5px;opacity:0.75" title="Visible time window scales with chart width (~10 px/s)">{displayWindowSec >= 60 && displayWindowSec % 60 === 0 ? `${displayWindowSec / 60}m` : `${displayWindowSec}s`}</span>
     <span class="sp"></span>
     <div class="uc-legend">
       {#each series as s (s.scalarKey)}

@@ -720,8 +720,39 @@
   } | null>(null);
   let canvasW = $state(920);
   let canvasH = $state(520);
-  let simpleTuneWidth = $state(310);
-  let simpleDetHeight = $state(148);
+  let simpleTuneWidth = $state(typeof window !== "undefined" && window.innerWidth < 1180 ? 256 : 296);
+  let simpleDetHeight = $state(typeof window !== "undefined" && window.innerWidth < 1180 ? 108 : 136);
+  const PRIMARY_PARAM_KEYS = new Set([
+    "family",
+    "tag_size_m",
+    "decimate",
+    "model_path",
+    "labels_path",
+    "confidence",
+    "accelerator",
+    "num_disparities",
+    "block_size",
+    "hue_min",
+    "hue_max",
+    "sat_min",
+    "val_min",
+  ]);
+  const simpleParamSplit = $derived.by(() => {
+    const primary: { node: GraphNode; param: CatalogParam }[] = [];
+    const advanced: { node: GraphNode; param: CatalogParam }[] = [];
+    for (const n of activePipe.nodes) {
+      for (const p of n.params) {
+        if (p.key === "camera" || p.key === "left_camera" || p.key === "right_camera" || p.key === "device") continue;
+        if (PRIMARY_PARAM_KEYS.has(p.key)) primary.push({ node: n, param: p });
+        else advanced.push({ node: n, param: p });
+      }
+    }
+    // If a custom graph has no recognized primary keys, surface its first 3 params cleanly up front.
+    if (primary.length === 0 && advanced.length > 0) {
+      return { primary: advanced.slice(0, 3), advanced: advanced.slice(3) };
+    }
+    return { primary, advanced };
+  });
   let activeSplitDrag = $state<"simple-v" | "simple-h" | null>(null);
   let splitStartPos = 0;
   let splitStartSize = 0;
@@ -3336,8 +3367,8 @@
 
   <!-- Main Workspace Area -->
   <section class="panel fill pipe-main" style="min-height:0">
-    <!-- Top Bar -->
-    <div class="ph pipe-ph">
+    <!-- Single Clean Top Bar (zero wrapped orphan rows even at 1024×680) -->
+    <div class="ph pipe-ph" class:is-simple={viewMode === "simple"}>
       <button
         type="button"
         class="btn sm {showLeftPanel ? '' : 'quiet'}"
@@ -3347,8 +3378,31 @@
         <Icon name="layers" />{showLeftPanel ? "Panel" : "Graphs"}
       </button>
 
-      <span class="pipe-dot" style="background:{activePipe.color}"></span>
-      <h2 class="ell" style="max-width:155px">{activePipe.name}</h2>
+      {#if viewMode === "simple"}
+        <div class="pipe-picker-wrap">
+          <span class="pipe-dot" style="background:{activePipe.color}"></span>
+          <select
+            class="sel pipe-picker"
+            aria-label="Active pipeline"
+            value={activePipe.id}
+            onchange={(e) => {
+              const nextId = (e.currentTarget as HTMLSelectElement).value;
+              activePipeId = nextId;
+              const found = pipelines.find((p) => p.id === nextId);
+              if (found) selectedNodeUid = found.nodes[1]?.uid ?? found.nodes[0]?.uid ?? "";
+            }}
+          >
+            {#each pipelines as p (p.id)}
+              <option value={p.id}>
+                {runningPipeIds.includes(p.id) ? "● " : ""}{p.name}
+              </option>
+            {/each}
+          </select>
+        </div>
+      {:else}
+        <span class="pipe-dot" style="background:{activePipe.color}"></span>
+        <h2 class="ell" style="max-width:155px">{activePipe.name}</h2>
+      {/if}
 
       {#if isActiveRunning}
         <span class="run-pill is-active" data-pipeline-status="active">
@@ -3374,24 +3428,26 @@
 
       <span class="sp"></span>
 
-      <button
-        type="button"
-        class="btn sm {showModelsModal ? 'pri' : 'quiet'}"
-        data-models-btn
-        title="Manage on-board AI models (/data/models)"
-        onclick={openModelsModal}
-      >
-        <Icon name="cube" />Models
-      </button>
-
-      <button
-        type="button"
-        class="btn sm pri"
-        data-new-pipeline
-        onclick={openNewPipelineModal}
-      >
-        <Icon name="plus" />New
-      </button>
+      {#if viewMode === "simple"}
+        <button
+          type="button"
+          class="btn sm {showOverlay ? 'pri' : 'quiet'}"
+          onclick={() => (showOverlay = !showOverlay)}
+        >
+          <Icon name={showOverlay ? "eye" : "eyeOff"} />
+          {showOverlay ? "Overlay" : "Raw"}
+        </button>
+      {:else}
+        <button
+          type="button"
+          class="btn sm {showModelsModal ? 'pri' : 'quiet'}"
+          data-models-btn
+          title="Manage on-board AI models (/data/models)"
+          onclick={openModelsModal}
+        >
+          <Icon name="cube" />Models
+        </button>
+      {/if}
 
       <div class="mode-seg" role="tablist" aria-label="Pipeline editor view">
         <button
@@ -3417,6 +3473,15 @@
           <Icon name="layers" />Graph
         </button>
       </div>
+
+      <button
+        type="button"
+        class="btn sm pri"
+        data-new-pipeline
+        onclick={openNewPipelineModal}
+      >
+        <Icon name="plus" />New
+      </button>
 
       {#if viewMode === "graph"}
         <button
@@ -3470,15 +3535,6 @@
         >
           Reset
         </button>
-      {:else}
-        <button
-          type="button"
-          class="btn sm"
-          data-pipeline-popout
-          onclick={popoutPipelinePreview}
-        >
-          <Icon name="external" />Pop-out
-        </button>
       {/if}
     </div>
 
@@ -3496,7 +3552,7 @@
     {/if}
 
     {#if viewMode === "simple"}
-      <!-- Pipeline-First Simple View (Default) built dynamically from the active graph's I/O & exposed parameters -->
+      <!-- Clean, Spacious Pipeline-First Simple View (single top bar, zero redundant toolbars) -->
       <div
         class="simple-grid"
         class:expanded={previewExpanded}
@@ -3504,55 +3560,6 @@
         style={!previewExpanded ? `grid-template-columns: minmax(0, 1fr) 6px ${simpleTuneWidth}px` : undefined}
       >
         <div class="simple-stage-col">
-          <div class="simple-cam-bar">
-            <span class="faint">Camera:</span>
-            {#if realCameras.length > 0}
-              {#each realCameras as cam (cam.id)}
-                <button
-                  type="button"
-                  class="btn sm {activePipe.cameraIds.includes(cam.id) || activeCamera?.id === cam.id ? 'pri' : 'quiet'}"
-                  onclick={() => togglePipeCamera(cam.id)}
-                >
-                  <Icon name="camera" />{cam.name}
-                </button>
-              {/each}
-            {:else}
-              <span class="chip neu mono">{activePipe.cameraIds.join(", ")}</span>
-            {/if}
-            <span class="sp"></span>
-            <button
-              type="button"
-              class="btn sm {showOverlay ? 'pri' : 'quiet'}"
-              onclick={() => (showOverlay = !showOverlay)}
-            >
-              <Icon name={showOverlay ? "eye" : "eyeOff"} />
-              {showOverlay ? "Overlay" : "Raw"}
-            </button>
-            <span
-              class="chip {previewStreamLive || camStatus === 'live' ? 'ok' : 'neu'} mono"
-              data-pipeline-rates
-            >
-              {camStatus === "live" && streamFps > 0 ? `camera ${streamFps} fps` : `${estFps} fps est`}{resultRateText ? ` · ${resultRateText}` : ""}
-            </span>
-            <button
-              type="button"
-              class="btn sm quiet"
-              title={previewExpanded ? "Restore split view" : "Expand preview pane"}
-              onclick={() => (previewExpanded = !previewExpanded)}
-            >
-              <Icon name={previewExpanded ? "minimize" : "maximize"} />
-              {previewExpanded ? "Restore" : "Expand"}
-            </button>
-            <button
-              type="button"
-              class="btn sm quiet"
-              title="Pop out pipeline.preview into standalone window"
-              onclick={popoutPipelinePreview}
-            >
-              <Icon name="external" />Pop-out
-            </button>
-          </div>
-
           <div class="simple-video" data-pipeline-preview data-pipeline-preview-pane>
             {#if activePreviewSrc}
               <img
@@ -3591,24 +3598,50 @@
               <MlOverlay ml={liveMlPayload} camera={activeCamera} />
             {/if}
 
+            <!-- Subtle floating stage corner actions (Expand + Pop-out) -->
+            <div class="stage-corner-acts">
+              <button
+                type="button"
+                class="stage-icon-btn"
+                title={previewExpanded ? "Restore split view" : "Expand preview pane"}
+                aria-label={previewExpanded ? "Restore split view" : "Expand preview pane"}
+                onclick={() => (previewExpanded = !previewExpanded)}
+              >
+                <Icon name={previewExpanded ? "minimize" : "maximize"} />
+              </button>
+              <button
+                type="button"
+                class="stage-icon-btn"
+                data-pipeline-popout
+                title="Pop out pipeline preview into standalone window"
+                aria-label="Pop out preview"
+                onclick={popoutPipelinePreview}
+              >
+                <Icon name="external" />
+              </button>
+            </div>
+
             <div class="stage-hud mono">
               <span class="hud-pill {isActiveRunning ? 'ok' : 'neu'}">
                 {#if previewStreamLive}
-                  PIPELINE.PREVIEW · LIVE
+                  LIVE
                 {:else if isActiveRunning}
-                  {isSelectedMlPipe ? "AI ML · RUNNING" : isSelectedDepthPipe ? "STEREO DEPTH · RUNNING" : "ANNOTATED · RUNNING"}
+                  {isSelectedMlPipe ? "AI · RUNNING" : isSelectedDepthPipe ? "DEPTH · RUNNING" : "RUNNING"}
                 {:else}
-                  PREVIEW · STORED
+                  STORED
                 {/if}
               </span>
               <span class="hud-pill neu">
                 {#if isSelectedMlPipe}
                   {liveMlPayload?.classes?.length ? `${liveMlPayload.classes.length} classes` : liveMlPayload?.detections?.length ? `${liveMlPayload.detections.length} objects` : "Awaiting inference"}
                 {:else if isSelectedDepthPipe}
-                  Depth &amp; 3D Map stream
+                  Depth &amp; 3D Map
                 {:else}
                   {`${pipelineKind === "fiducial" ? activeTagFamily : "HSV / Contour"} · ${liveDetections.length} ${liveDetections.length === 1 ? "tag" : "tags"}`}
                 {/if}
+              </span>
+              <span class="hud-pill {previewStreamLive || camStatus === 'live' ? 'ok' : 'neu'}" data-pipeline-rates>
+                {camStatus === "live" && streamFps > 0 ? `camera ${streamFps} fps` : `${estFps} fps est`}{resultRateText ? ` · ${resultRateText}` : ""}
               </span>
             </div>
           </div>
@@ -3751,33 +3784,41 @@
             <span class="split-grip-v"></span>
           </div>
 
-          <!-- Dynamic Graph I/O & Parameters Panel (Inputs -> Node Params -> Outputs + Open Graph Editor) -->
+          <!-- Clean Primary Controls + Collapsed Advanced Disclosure -->
           <aside class="simple-tune" data-pipeline-simple-io>
             <div class="tune-head">
-              <b>Pipeline Controls &amp; I/O</b>
+              <b>Controls</b>
               <span class="sp"></span>
+              <button
+                type="button"
+                class="btn sm {showModelsModal ? 'pri' : 'quiet'}"
+                data-models-btn
+                title="Manage on-board AI models (/data/models)"
+                onclick={openModelsModal}
+              >
+                <Icon name="cube" />Models
+              </button>
               <button
                 type="button"
                 class="btn sm quiet"
                 title="Open underlying node graph editor"
                 onclick={() => (viewMode = "graph")}
               >
-                <Icon name="layers" />Edit Graph
+                <Icon name="layers" />Graph
               </button>
             </div>
             <div class="tune-scroll">
-              <!-- Graph Inputs (dynamically surfaced from camera/sensor source nodes) -->
+              <!-- Graph Inputs (clean Camera / Sensor selectors) -->
               {#if graphInputNodes.length > 0}
-                <div class="tune-group" style="border-left:3px solid #38bdf8">
+                <div class="tune-group">
                   <div class="tune-g-title">
-                    <span>Inputs</span>
-                    <span class="src-pill src-styx">SOURCE</span>
+                    <span>Input Source</span>
                   </div>
                   <div class="tune-params">
                     {#each graphInputNodes as srcNode (srcNode.uid)}
                       {#if isSingleCamNode(srcNode.catalogId)}
                         <label class="ie-field">
-                          <span class="ie-lbl">{srcNode.name} · Camera</span>
+                          <span class="ie-lbl">Camera</span>
                           <select
                             class="sel mono"
                             value={nodeStringParam(srcNode, "camera", liveCameraOptions[0]?.id ?? "cam0")}
@@ -3797,7 +3838,7 @@
                         </label>
                       {:else if isStereoCamNode(srcNode.catalogId)}
                         <label class="ie-field">
-                          <span class="ie-lbl">{srcNode.name} · Left Camera</span>
+                          <span class="ie-lbl">Left Camera</span>
                           <select
                             class="sel mono"
                             value={nodeStringParam(srcNode, "left_camera", liveCameraOptions[0]?.id ?? "cam0")}
@@ -3816,7 +3857,7 @@
                           </select>
                         </label>
                         <label class="ie-field">
-                          <span class="ie-lbl">{srcNode.name} · Right Camera</span>
+                          <span class="ie-lbl">Right Camera</span>
                           <select
                             class="sel mono"
                             value={nodeStringParam(srcNode, "right_camera", liveCameraOptions[1]?.id ?? liveCameraOptions[0]?.id ?? "cam1")}
@@ -3836,7 +3877,7 @@
                         </label>
                       {:else if isDynamicLemnosNode(srcNode.catalogId)}
                         <label class="ie-field">
-                          <span class="ie-lbl">{srcNode.name} · Sensor</span>
+                          <span class="ie-lbl">Sensor</span>
                           <select
                             class="sel mono"
                             value={nodeStringParam(srcNode, "device", liveSensorOptions[0]?.id ?? "lemnos.imu")}
@@ -3860,55 +3901,43 @@
                 </div>
               {/if}
 
-              <!-- Graph Exposed Parameters (dynamically surfaced from every node in activePipe.nodes) -->
-              {#each activePipe.nodes.filter((n) => n.params.length > 0) as n (n.uid)}
-                {@const catCol = CATEGORY_COLOR[n.category] ?? "#64748b"}
-                <div class="tune-group" style="border-left:3px solid {catCol}">
+              <!-- Core Primary Parameters (calm, focused tuning) -->
+              {#if simpleParamSplit.primary.length > 0}
+                <div class="tune-group">
                   <div class="tune-g-title">
-                    <span>{n.name}</span>
-                    <span class="src-pill src-{n.source.toLowerCase()}">{n.source}</span>
+                    <span>Tuning</span>
                   </div>
                   <div class="tune-params">
-                    {#each n.params.filter((p) => p.key !== "camera" && p.key !== "left_camera" && p.key !== "right_camera" && p.key !== "device") as param (param.key)}
-                      {@render paramEditor(n, param)}
+                    {#each simpleParamSplit.primary as item (`${item.node.uid}-${item.param.key}`)}
+                      {@render paramEditor(item.node, item.param)}
                     {/each}
                   </div>
                 </div>
-              {/each}
+              {/if}
 
-              <!-- Graph Outputs (dynamically surfaced from sink/export nodes) -->
-              {#if graphOutputNodes.length > 0}
-                <div class="tune-group" style="border-left:3px solid #10b981">
-                  <div class="tune-g-title">
-                    <span>Outputs</span>
-                    <span class="src-pill src-daedalus">PUBLISH</span>
-                  </div>
-                  <div class="tune-params">
-                    {#each graphOutputNodes as outNode (outNode.uid)}
-                      <div class="io-out-row mono">
-                        <span class="ell">{outNode.name}</span>
-                        <span class="faint">{outNode.inputs.map((i) => i.name).join(", ") || "stream"}</span>
-                      </div>
+              <!-- Secondary Parameters & Graph Outputs tucked neatly behind Advanced disclosure -->
+              {#if simpleParamSplit.advanced.length > 0 || graphOutputNodes.length > 0}
+                <details class="adv-disclosure">
+                  <summary class="adv-summary">
+                    <span>Advanced ({simpleParamSplit.advanced.length} params{graphOutputNodes.length > 0 ? ` · ${graphOutputNodes.length} outputs` : ""})</span>
+                  </summary>
+                  <div class="adv-body">
+                    {#each simpleParamSplit.advanced as item (`${item.node.uid}-${item.param.key}`)}
+                      {@render paramEditor(item.node, item.param)}
                     {/each}
-                    {#if onNavigate}
-                      <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:4px">
-                        {#if isSelectedDepthPipe}
-                          <button type="button" class="btn sm pri" onclick={() => onNavigate("depth3d")}>
-                            <Icon name="cube" />Open 3D &amp; Depth →
-                          </button>
-                        {:else if isSelectedMlPipe}
-                          <button type="button" class="btn sm quiet" onclick={openModelsModal}>
-                            <Icon name="chip" />Manage AI Models
-                          </button>
-                        {:else}
-                          <button type="button" class="btn sm quiet" onclick={() => onNavigate("field")}>
-                            <Icon name="locate" />Open 3D Field →
-                          </button>
-                        {/if}
+                    {#if graphOutputNodes.length > 0}
+                      <div class="adv-outs">
+                        <span class="ie-lbl">Published Outputs</span>
+                        {#each graphOutputNodes as outNode (outNode.uid)}
+                          <div class="io-out-row mono">
+                            <span class="ell">{outNode.name}</span>
+                            <span class="faint">{outNode.inputs.map((i) => i.name).join(", ") || "stream"}</span>
+                          </div>
+                        {/each}
                       </div>
                     {/if}
                   </div>
-                </div>
+                </details>
               {/if}
             </div>
           </aside>
@@ -5412,10 +5441,99 @@
   .pipe-ph {
     flex: none;
     height: auto;
-    min-height: 40px;
-    padding: 6px 10px;
+    min-height: 38px;
+    padding: 5px 10px;
     flex-wrap: wrap;
     gap: 6px;
+  }
+  .pipe-ph.is-simple {
+    flex-wrap: nowrap;
+    overflow-x: hidden;
+  }
+  .pipe-picker-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .pipe-picker {
+    height: 26px;
+    max-width: 196px;
+    font-weight: 600;
+    font-size: 12px;
+    padding: 0 24px 0 8px;
+  }
+  .stage-corner-acts {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .stage-icon-btn {
+    width: 26px;
+    height: 26px;
+    border-radius: 5px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(10, 14, 22, 0.72);
+    color: #e2e8f0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    backdrop-filter: blur(6px);
+    transition: background 110ms ease, border-color 110ms ease;
+  }
+  .stage-icon-btn:hover {
+    background: rgba(20, 26, 38, 0.92);
+    border-color: var(--accent);
+    color: #fff;
+  }
+  .adv-disclosure {
+    border: 1px solid var(--hairline);
+    border-radius: var(--r);
+    background: var(--inset);
+    overflow: hidden;
+  }
+  .adv-summary {
+    padding: 7px 10px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--fg-muted);
+    cursor: pointer;
+    user-select: none;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .adv-summary::-webkit-details-marker {
+    display: none;
+  }
+  .adv-summary::after {
+    content: "▸";
+    font-size: 10px;
+    opacity: 0.7;
+    transition: transform 120ms ease;
+  }
+  .adv-disclosure[open] .adv-summary::after {
+    transform: rotate(90deg);
+  }
+  .adv-body {
+    padding: 8px 10px 10px;
+    border-top: 1px solid var(--hairline);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .adv-outs {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding-top: 4px;
+    border-top: 1px solid var(--hairline);
   }
   .pipe-dot {
     width: 9px;

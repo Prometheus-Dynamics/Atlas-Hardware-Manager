@@ -37,7 +37,7 @@
   import { makeTag36h11Canvas } from "./tag36h11";
   import { mountTransform, transformMount, type Transform } from "./calibrationMath";
   import { filterRealCameras, resolveMjpegUrl, startCameraStream } from "./cameraStream";
-  import { detectPayloadFrame, verticalFovDegFromIntrinsics } from "./depthMath";
+  import { buildColormapLut, decodeDepthGridB64, detectPayloadFrame, verticalFovDegFromIntrinsics } from "./depthMath";
   import ActivePipelinesBar, { type ResultTab } from "./ActivePipelinesBar.svelte";
   import {
     OPTICAL_TO_ROBOT_Q,
@@ -173,7 +173,55 @@
   let trajPointCount = $state(0);
   let depthRangeM = $state<[number, number]>([0.2, 6.0]);
   let depthPreviewSrc = $state<string | null>(null);
+  let hasDepthGrid = $state(false);
   let depthCanvasEl = $state<HTMLCanvasElement | null>(null);
+  let latestDepthGrid: { bytes: Uint8Array; w: number; h: number } | null = null;
+  let depthOffscreenCanvas: HTMLCanvasElement | null = null;
+
+  function renderFieldDepthPreview() {
+    const canvas = depthCanvasEl;
+    const grid = latestDepthGrid;
+    if (!canvas || !grid || grid.w <= 0 || grid.h <= 0) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    if (!depthOffscreenCanvas) depthOffscreenCanvas = document.createElement("canvas");
+    if (depthOffscreenCanvas.width !== grid.w || depthOffscreenCanvas.height !== grid.h) {
+      depthOffscreenCanvas.width = grid.w;
+      depthOffscreenCanvas.height = grid.h;
+    }
+    const octx = depthOffscreenCanvas.getContext("2d");
+    if (!octx) return;
+    const lut = buildColormapLut("turbo");
+    const imgData = octx.createImageData(grid.w, grid.h);
+    const px = imgData.data;
+    for (let i = 0; i < grid.w * grid.h; i++) {
+      const b = grid.bytes[i] ?? 0;
+      const o = i * 4;
+      if (b === 0) {
+        px[o] = 11;
+        px[o + 1] = 15;
+        px[o + 2] = 23;
+        px[o + 3] = 255;
+      } else {
+        const li = b * 3;
+        px[o] = lut[li]!;
+        px[o + 1] = lut[li + 1]!;
+        px[o + 2] = lut[li + 2]!;
+        px[o + 3] = 255;
+      }
+    }
+    octx.putImageData(imgData, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(depthOffscreenCanvas, 0, 0, canvas.width, canvas.height);
+  }
+
+  $effect(() => {
+    if (hasDepthGrid && !depthPreviewSrc) {
+      renderFieldDepthPreview();
+    }
+  });
   let hasDepthStream = $state(false);
 
   // Non-reactive live localization & mapping snapshot consumed directly by the 3D render loop (zero fake simulation!).
@@ -844,10 +892,12 @@
   }
 
   function clearDepthState() {
-    const had = depthPointCount > 0 || hasDepthStream || depthPreviewSrc !== null;
+    const had = depthPointCount > 0 || hasDepthStream || depthPreviewSrc !== null || hasDepthGrid;
     depthRxAtMs = 0;
     depthPointCount = 0;
     hasDepthStream = false;
+    hasDepthGrid = false;
+    latestDepthGrid = null;
     depthPreviewSrc = null;
     uploadDepthPointsFn?.(stageDepthPos, stageRobotDepthPos, stageDepthCol, 0);
     if (had) markDirtyFn?.(false);
@@ -993,7 +1043,24 @@
     const maxM = typeof d.max_m === "number" && Number.isFinite(d.max_m) && d.max_m > minM ? d.max_m : 6.0;
     depthRangeM = [round2(minM), round2(maxM)];
 
-    // Optional pre-rendered 2D depth/disparity preview image from the board.
+    // 1. Direct inverse-depth u8 grid (`grid_b64`, `grid_w`, `grid_h`, e.g. 160x120) -> smooth full-bleed Turbo preview
+    if (
+      typeof d.grid_b64 === "string" &&
+      d.grid_b64.length > 0 &&
+      typeof d.grid_w === "number" &&
+      typeof d.grid_h === "number" &&
+      d.grid_w > 0 &&
+      d.grid_h > 0
+    ) {
+      const decoded = decodeDepthGridB64(d.grid_b64, d.grid_w * d.grid_h);
+      if (decoded) {
+        latestDepthGrid = { bytes: decoded, w: d.grid_w, h: d.grid_h };
+        hasDepthGrid = true;
+        renderFieldDepthPreview();
+      }
+    }
+
+    // 2. Optional pre-rendered 2D depth/disparity preview image from the board.
     const imgObj = d.image as Record<string, unknown> | undefined;
     if (imgObj && typeof imgObj.data_base64 === "string" && imgObj.data_base64) {
       const mime = typeof imgObj.mime === "string" && imgObj.mime ? imgObj.mime : "image/jpeg";
@@ -1008,14 +1075,19 @@
     const span = Math.max(0.1, maxM - minM);
     let count = 0;
 
-    // Optional 2D projection into the sidebar depth canvas when no image is sent.
-    const canSplat = !depthPreviewSrc && depthCanvasEl !== null && pts.length > 0;
+    // 3. Fallback 2D projection into the sidebar depth canvas ONLY when neither `grid_b64` nor `preview_base64` is sent.
+    const canSplat = !depthPreviewSrc && !latestDepthGrid && depthCanvasEl !== null && pts.length > 0;
     const cw = canSplat ? depthCanvasEl!.width : 0;
     const ch = canSplat ? depthCanvasEl!.height : 0;
     const ctx = canSplat ? depthCanvasEl!.getContext("2d") : null;
     const imgData = ctx ? ctx.createImageData(cw, ch) : null;
     if (imgData) {
-      for (let i = 3; i < imgData.data.length; i += 4) imgData.data[i] = 255;
+      for (let i = 0; i < imgData.data.length; i += 4) {
+        imgData.data[i] = 11;
+        imgData.data[i + 1] = 15;
+        imgData.data[i + 2] = 23;
+        imgData.data[i + 3] = 255;
+      }
     }
 
     const detectedDepthFrame = detectPayloadFrame(d, "optical");
@@ -1091,11 +1163,23 @@
         const u = Math.round((0.5 + az * 0.5) * (cw - 1));
         const v = Math.round((0.5 - el * 0.5) * (ch - 1));
         if (u >= 0 && u < cw && v >= 0 && v < ch) {
-          const off = (v * cw + u) * 4;
-          imgData.data[off] = Math.round(tr * 255);
-          imgData.data[off + 1] = Math.round(tg * 255);
-          imgData.data[off + 2] = Math.round(tb * 255);
-          imgData.data[off + 3] = 255;
+          const r8 = Math.round(tr * 255);
+          const g8 = Math.round(tg * 255);
+          const b8 = Math.round(tb * 255);
+          // Splat a crisp 3x3 block so sparse point-only fallbacks still read cleanly inside the preview box
+          for (let dy = -1; dy <= 1; dy++) {
+            const py = v + dy;
+            if (py < 0 || py >= ch) continue;
+            for (let dx = -1; dx <= 1; dx++) {
+              const px = u + dx;
+              if (px < 0 || px >= cw) continue;
+              const off = (py * cw + px) * 4;
+              imgData.data[off] = r8;
+              imgData.data[off + 1] = g8;
+              imgData.data[off + 2] = b8;
+              imgData.data[off + 3] = 255;
+            }
+          }
         }
       }
       count++;
@@ -4192,9 +4276,9 @@
                 <span>{depthRangeM[1]}m</span>
               </div>
             </div>
-          {:else if hasDepthStream && depthPointCount > 0}
+          {:else if hasDepthStream && (hasDepthGrid || depthPointCount > 0)}
             <div class="depth-preview-box" data-depth-preview>
-              <canvas bind:this={depthCanvasEl} class="depth-img" width="160" height="100"></canvas>
+              <canvas bind:this={depthCanvasEl} class="depth-img" width="320" height="200"></canvas>
               <div class="depth-scale mono">
                 <span>{depthRangeM[0]}m</span>
                 <span class="depth-bar"></span>
@@ -5279,9 +5363,9 @@
   }
   .env-sel {
     height: 26px;
-    padding: 0 8px;
+    padding: 0 24px 0 8px;
     font-size: 11.5px;
-    max-width: 158px;
+    max-width: 176px;
   }
   .pov-3d-wrap {
     position: relative;

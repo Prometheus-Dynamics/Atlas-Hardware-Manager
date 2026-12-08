@@ -64,7 +64,8 @@ test("Dedicated Board Logs tab shows live logs with unit & severity filters, and
   await expect(lines.first()).toContainText("2 frames dropped");
   await expect(lines.first().locator(".lv-warn")).toHaveText("warn");
 
-  // OS & Slots sub-tab inside System holds A/B slots and Last Boots disclosure.
+  // OS & Slots inside System popover holds A/B slots and Last Boots disclosure.
+  await app.locator('[data-ws="system"]').click();
   await app.locator('[data-ws="slots"]').click();
   const boots = app.locator("[data-boots]");
   await expect(boots).toBeVisible();
@@ -106,7 +107,6 @@ test("Workbench bar switches cleanly across Pipelines, Cameras, 3D & Depth, Cali
   await app.locator('[data-ws="cameras"]').click();
   await expect(app.locator('[data-workspace="cameras"]')).toBeVisible();
 
-  await app.locator('[data-ws="spatial"]').click();
   await app.locator('[data-ws="field"]').click();
   await expect(app.locator('[data-workspace="field"]')).toBeVisible();
   // Localization never fabricates poses, detections, map points, or depth points when idle.
@@ -139,13 +139,18 @@ test("Workbench bar switches cleanly across Pipelines, Cameras, 3D & Depth, Cali
   await app.locator('[data-ws="system"]').click();
   await app.locator('[data-ws="hardware"]').click();
   await expect(app.locator("[data-imu-viewer]")).toBeVisible();
+  // Zero two-tier tab bar!
+  await expect(app.locator("[data-workspace-subbar]")).toHaveCount(0);
 
+  await app.locator('[data-ws="system"]').click();
   await app.locator('[data-ws="logs"]').click();
   await expect(app.locator('[data-panel="board-logs"]')).toBeVisible();
 
+  await app.locator('[data-ws="system"]').click();
   await app.locator('[data-ws="slots"]').click();
   await expect(app.locator('[data-panel="slots"]')).toBeVisible();
 
+  await app.locator('[data-ws="system"]').click();
   await app.locator('[data-ws="orion"]').click();
   await expect(app.locator('[data-workspace="orion"]')).toBeVisible();
   await expect(app.locator('[data-panel="orion-runner"]')).toBeVisible();

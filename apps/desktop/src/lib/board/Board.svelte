@@ -455,13 +455,53 @@
     | "slots"
     | "orion";
   type WsIcon = "chip" | "bolt" | "camera" | "locate" | "cube" | "gear" | "activity" | "folder" | "terminal" | "log" | "drive" | "link";
-  type TopTabId = "overview" | "pipelines" | "cameras" | "spatial" | "calibration" | "system" | Workspace;
   let workspace = $state<Workspace>("overview");
-  let lastSpatialTab = $state<"field" | "depth3d">("field");
-  let lastSystemTab = $state<"hardware" | "slots" | "orion" | "files" | "terminal" | "logs">("hardware");
+  let systemMenuOpen = $state(false);
+  let systemBtnEl = $state<HTMLButtonElement | null>(null);
+  let systemMenuPos = $state<{ top: number; left: number; rightAlign: boolean }>({ top: 0, left: 0, rightAlign: false });
 
-  const SPATIAL_TABS: ReadonlySet<Workspace> = new Set(["field", "depth3d"]);
-  const SYSTEM_TABS: ReadonlySet<Workspace> = new Set(["hardware", "slots", "orion", "files", "terminal", "logs"]);
+  const SYSTEM_TABS: ReadonlySet<Workspace> = new Set(["hardware", "files", "terminal", "logs", "slots", "orion"]);
+
+  function toggleSystemMenu() {
+    if (systemMenuOpen) {
+      systemMenuOpen = false;
+      return;
+    }
+    if (systemBtnEl && typeof window !== "undefined") {
+      const r = systemBtnEl.getBoundingClientRect();
+      const menuW = 196;
+      const rightAlign = r.left + menuW > window.innerWidth - 12;
+      systemMenuPos = {
+        top: Math.round(r.bottom + 5),
+        left: rightAlign ? Math.max(8, Math.round(r.right - menuW)) : Math.round(r.left),
+        rightAlign,
+      };
+    }
+    systemMenuOpen = true;
+  }
+
+  $effect(() => {
+    if (!systemMenuOpen || typeof window === "undefined") return;
+    const onDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("[data-system-menu]") || target?.closest('[data-ws="system"]')) return;
+      systemMenuOpen = false;
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") systemMenuOpen = false;
+    };
+    const onResize = () => {
+      systemMenuOpen = false;
+    };
+    window.addEventListener("pointerdown", onDown, true);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("pointerdown", onDown, true);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", onResize);
+    };
+  });
 
   // Keep `workspace` synced when navigating via Sidebar `?tab=` links or Ctrl+K Command Palette.
   $effect(() => {
@@ -475,10 +515,7 @@
 
   function selectWorkspace(next: Workspace, syncRoute = true) {
     workspace = next;
-    if (next === "field" || next === "depth3d") lastSpatialTab = next;
-    if (next === "hardware" || next === "slots" || next === "orion" || next === "files" || next === "terminal" || next === "logs") {
-      lastSystemTab = next;
-    }
+    systemMenuOpen = false;
     if (syncRoute && isStandaloneWeb) {
       go("board", id, next);
     }
@@ -573,61 +610,32 @@
     return out;
   });
 
-  // Focused 6-tab top-level navigation for Linux/HeliOS boards (zero scrollbar even at 1024×680),
-  // grouping spatial views (`3D & Depth`) and system/admin tools (`System`) into clean sub-tabs.
-  // Hosted MCU boards keep their compact flat list (`Overview | Hardware | Logs`).
-  const topTabs = $derived.by((): { id: TopTabId; label: string; icon: WsIcon; active: boolean; target: Workspace }[] => {
-    if (hostedDevice) {
-      return workspaces.map((w) => ({
-        id: w.id,
-        label: w.label,
-        icon: w.icon,
-        active: workspace === w.id,
-        target: w.id,
-      }));
-    }
-    const out: { id: TopTabId; label: string; icon: WsIcon; active: boolean; target: Workspace }[] = [
-      { id: "overview", label: "Overview", icon: "chip", active: workspace === "overview", target: "overview" },
+  // Single-tier navigation for Linux/HeliOS boards (zero two-tier tab bars, zero scrollbars at 1024×680):
+  // Primary vision/board tabs are direct 1-click buttons; secondary system utilities live inside one
+  // clean `System ▾` popover menu. Hosted MCU boards keep their compact flat list (`Overview | Hardware | Logs`).
+  const primaryTabs = $derived.by((): { id: Workspace; label: string; icon: WsIcon }[] => {
+    if (hostedDevice) return workspaces;
+    const out: { id: Workspace; label: string; icon: WsIcon }[] = [
+      { id: "overview", label: "Overview", icon: "chip" },
     ];
     if (hasVisionStudio) {
-      out.push({ id: "pipelines", label: "Pipelines", icon: "bolt", active: workspace === "pipelines", target: "pipelines" });
+      out.push({ id: "pipelines", label: "Pipelines", icon: "bolt" });
     }
-    out.push({ id: "cameras", label: "Cameras", icon: "camera", active: workspace === "cameras", target: "cameras" });
+    out.push({ id: "cameras", label: "Cameras", icon: "camera" });
     if (hasVisionStudio) {
-      out.push({
-        id: "spatial",
-        label: "3D & Depth",
-        icon: "cube",
-        active: SPATIAL_TABS.has(workspace),
-        target: lastSpatialTab,
-      });
-      out.push({ id: "calibration", label: "Calibration", icon: "gear", active: workspace === "calibration", target: "calibration" });
-    }
-    const systemAvailable = workspaces.filter((w) => SYSTEM_TABS.has(w.id));
-    if (systemAvailable.length > 0) {
-      const sysTarget = systemAvailable.some((w) => w.id === lastSystemTab) ? lastSystemTab : systemAvailable[0]!.id;
-      out.push({
-        id: "system",
-        label: "System",
-        icon: "activity",
-        active: SYSTEM_TABS.has(workspace),
-        target: sysTarget,
-      });
+      out.push({ id: "field", label: "Localization", icon: "locate" });
+      out.push({ id: "depth3d", label: "Depth", icon: "cube" });
+      out.push({ id: "calibration", label: "Calibration", icon: "gear" });
     }
     return out;
   });
 
-  const activeSubTabs = $derived.by((): { id: Workspace; label: string; icon: WsIcon }[] => {
+  const systemTabs = $derived.by((): { id: Workspace; label: string; icon: WsIcon }[] => {
     if (hostedDevice) return [];
-    if (SPATIAL_TABS.has(workspace)) {
-      return workspaces.filter((w) => SPATIAL_TABS.has(w.id));
-    }
-    if (SYSTEM_TABS.has(workspace)) {
-      return workspaces.filter((w) => SYSTEM_TABS.has(w.id));
-    }
-    return [];
+    return workspaces.filter((w) => SYSTEM_TABS.has(w.id));
   });
-  const showNavStack = $derived(!isStandaloneWeb || activeSubTabs.length > 0);
+  const activeSystemTab = $derived(systemTabs.find((w) => w.id === workspace) ?? null);
+  const showNavStack = $derived(!isStandaloneWeb);
 
   $effect(() => {
     if (!workspaces.some((w) => w.id === workspace)) {
@@ -1598,43 +1606,65 @@
       {/if}
     {/snippet}
 
-    <!-- Focused 6-Tab Capability-Gated Workbench Bar (zero scrollbar at 1024×680; top bar hidden in single-board Web Cockpit, subbar shown for 3D & Depth / System) -->
+    <!-- Clean Single-Tier Workbench Bar (zero two-tier menus, zero scrollbar at 1024×680) -->
     {#if showNavStack}
-      <div class="ws-nav-stack">
-        {#if !isStandaloneWeb}
-          <nav class="ws-bar" aria-label="Device workspaces" data-workspace-bar>
-            {#each topTabs as tab (tab.id)}
-              <button
-                type="button"
-                class="ws-tab"
-                class:on={tab.active}
-                data-ws={tab.id}
-                onclick={() => selectWorkspace(tab.target)}
-              >
-                <Icon name={tab.icon} />
-                <span>{tab.label}</span>
-              </button>
-            {/each}
-          </nav>
-        {/if}
+      <nav class="ws-bar" aria-label="Device workspaces" data-workspace-bar>
+        {#each primaryTabs as tab (tab.id)}
+          <button
+            type="button"
+            class="ws-tab"
+            class:on={workspace === tab.id}
+            data-ws={tab.id}
+            onclick={() => selectWorkspace(tab.id)}
+          >
+            <Icon name={tab.icon} />
+            <span>{tab.label}</span>
+          </button>
+        {/each}
 
-        {#if activeSubTabs.length > 0}
-          <nav class="ws-subbar" aria-label="Workspace sub-views" data-workspace-subbar>
-            {#each activeSubTabs as sub (sub.id)}
-              <button
-                type="button"
-                class="ws-subtab"
-                class:on={workspace === sub.id}
-                data-ws={sub.id}
-                onclick={() => selectWorkspace(sub.id)}
-              >
-                <Icon name={sub.icon} />
-                <span>{sub.label}</span>
-              </button>
-            {/each}
-          </nav>
+        {#if systemTabs.length > 0}
+          <button
+            type="button"
+            bind:this={systemBtnEl}
+            class="ws-tab ws-sys-btn"
+            class:on={activeSystemTab !== null}
+            class:open={systemMenuOpen}
+            data-ws="system"
+            aria-haspopup="menu"
+            aria-expanded={systemMenuOpen}
+            onclick={toggleSystemMenu}
+          >
+            <Icon name={activeSystemTab?.icon ?? "activity"} />
+            <span>{activeSystemTab ? `System · ${activeSystemTab.label}` : "System"}</span>
+            <span class="ws-caret" aria-hidden="true">▾</span>
+          </button>
         {/if}
-      </div>
+      </nav>
+
+      {#if systemMenuOpen && systemTabs.length > 0}
+        <div
+          class="ws-sys-menu"
+          role="menu"
+          aria-label="System utilities"
+          data-system-menu
+          style="top:{systemMenuPos.top}px;left:{systemMenuPos.left}px"
+        >
+          {#each systemTabs as sub (sub.id)}
+            <button
+              type="button"
+              role="menuitem"
+              class="ws-sys-item"
+              class:on={workspace === sub.id}
+              data-ws={sub.id}
+              onclick={() => selectWorkspace(sub.id)}
+            >
+              <Icon name={sub.icon} />
+              <span>{sub.label}</span>
+              {#if workspace === sub.id}<span class="ws-sys-check" aria-hidden="true">●</span>{/if}
+            </button>
+          {/each}
+        </div>
+      {/if}
     {/if}
 
     {#if workspace === "pipelines"}
@@ -2479,12 +2509,6 @@
 {/if}
 
 <style>
-  .ws-nav-stack {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    flex: none;
-  }
   .ws-bar {
     display: flex;
     align-items: center;
@@ -2496,54 +2520,72 @@
     overflow-x: hidden;
     flex: none;
   }
-  .ws-subbar {
+  .ws-caret {
+    font-size: 9px;
+    opacity: 0.72;
+    margin-left: 1px;
+    transition: transform 120ms ease;
+  }
+  .ws-sys-btn.open .ws-caret {
+    transform: rotate(180deg);
+  }
+  .ws-sys-menu {
+    position: fixed;
+    z-index: 260;
+    min-width: 188px;
+    padding: 5px;
+    border-radius: var(--r);
+    border: 1px solid var(--glass-border-strong, var(--border-strong));
+    background: var(--glass-strong, var(--bg-elev));
+    backdrop-filter: blur(16px);
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.42);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .ws-sys-item {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 4px;
-    padding: 2px 4px;
-    border-radius: var(--r);
-    border: 1px solid var(--hairline);
-    background: var(--inset);
-    flex: none;
-  }
-  .ws-subtab {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    height: 23px;
+    gap: 8px;
+    width: 100%;
+    height: 29px;
     padding: 0 9px;
     border: 1px solid transparent;
     border-radius: 4px;
     background: transparent;
     color: var(--fg-muted);
-    font-size: 11px;
+    font-size: 11.5px;
     font-weight: 500;
-    white-space: nowrap;
+    text-align: left;
     cursor: pointer;
-    transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+    transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
   }
-  .ws-subtab:hover {
+  .ws-sys-item:hover {
     color: var(--fg);
     background: var(--glass-hover);
   }
-  .ws-subtab.on {
+  .ws-sys-item.on {
     color: var(--accent-text);
     background: var(--accent-tint);
     border-color: var(--accent);
     font-weight: 600;
+  }
+  .ws-sys-check {
+    margin-left: auto;
+    font-size: 7px;
+    color: var(--accent);
   }
   @media (max-width: 1180px) {
     .hide-narrow {
       display: none;
     }
     .ws-bar {
-      gap: 3px;
+      gap: 2px;
     }
     .ws-tab {
       height: 24px;
-      padding: 0 8px;
-      gap: 5px;
+      padding: 0 7px;
+      gap: 4px;
       font-size: 11px;
     }
   }

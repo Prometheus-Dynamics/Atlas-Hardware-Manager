@@ -161,7 +161,11 @@
 
   // 2D live camera / stereo preview state
   let depthPreviewSrc = $state<string | null>(null);
+  let pipCanvasEl = $state<HTMLCanvasElement | null>(null);
   let liveCamSrc = $state<string | null>(null);
+  $effect(() => {
+    if (pipCanvasEl && hasGridStream) renderDepthOverlayCanvas();
+  });
   let liveCamFps = $state(0);
   let webglFailed = $state(false);
   let hostEl = $state<HTMLDivElement | null>(null);
@@ -294,8 +298,8 @@
     const crop = hasImg
       ? computeStereoEyeCrop(img!.naturalWidth, img!.naturalHeight, stereoEyeMode)
       : computeStereoEyeCrop(
-          latestGrid ? latestGrid.w * 8 : 640,
-          latestGrid ? latestGrid.h * 8 : 400,
+          latestGrid ? Math.max(640, latestGrid.w * 4) : 640,
+          latestGrid ? Math.max(400, latestGrid.h * 4) : 400,
           "full",
         );
 
@@ -309,9 +313,12 @@
     ctx.globalAlpha = 1;
     ctx.clearRect(0, 0, cw, ch);
 
-    // 1. Draw the exact cropped single eye (or full frame for mono cameras) pixel-for-pixel
+    // 1. Draw the exact cropped single eye (or solid dark stage when rendering pure grid_b64 depth)
     if (hasImg) {
       ctx.drawImage(img!, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, cw, ch);
+    } else {
+      ctx.fillStyle = "#0b0e14";
+      ctx.fillRect(0, 0, cw, ch);
     }
 
     // 2. Strict per-camera guard: NEVER overlay depth on a camera that does not match `depth.camera`!
@@ -359,9 +366,21 @@
 
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
-    ctx.globalAlpha = Math.max(0, Math.min(1, overlayOpacityPct / 100));
+    ctx.globalAlpha = hasImg ? Math.max(0, Math.min(1, overlayOpacityPct / 100)) : 1;
     ctx.drawImage(offscreenGridCanvas, 0, 0, cw, ch);
     ctx.globalAlpha = 1;
+
+    // Also mirror the smooth colorized depth map into the 3D Cloud 2D PiP canvas when mounted.
+    if (pipCanvasEl && !depthPreviewSrc && !liveCamSrc) {
+      const pctx = pipCanvasEl.getContext("2d");
+      if (pctx) {
+        pctx.fillStyle = "#0b0e14";
+        pctx.fillRect(0, 0, pipCanvasEl.width, pipCanvasEl.height);
+        pctx.imageSmoothingEnabled = true;
+        pctx.imageSmoothingQuality = "high";
+        pctx.drawImage(offscreenGridCanvas, 0, 0, pipCanvasEl.width, pipCanvasEl.height);
+      }
+    }
   }
 
   function updateCursorDepth(ev: MouseEvent) {
@@ -1493,17 +1512,21 @@
             </div>
           </div>
 
-          {#if viewMode === "cloud" && showCameraPip && (depthPreviewSrc || liveCamSrc)}
+          {#if viewMode === "cloud" && showCameraPip && (depthPreviewSrc || liveCamSrc || hasGridStream)}
             <div class="depth-pip" data-depth-pip>
               <div class="pip-hdr mono">
                 <span class="dot ok"></span>
-                <span class="ell">{depthPreviewSrc ? "Depth Map 2D" : activeCamera?.name || "Camera Feed"}</span>
-                {#if liveCamFps > 0 && !depthPreviewSrc}
+                <span class="ell">{depthPreviewSrc || (!liveCamSrc && hasGridStream) ? "Depth Map 2D" : activeCamera?.name || "Camera Feed"}</span>
+                {#if liveCamFps > 0 && !depthPreviewSrc && liveCamSrc}
                   <span class="faint">{liveCamFps} fps</span>
                 {/if}
                 <button type="button" class="pip-close" aria-label="Hide 2D preview" onclick={() => (showCameraPip = false)}>×</button>
               </div>
-              <img src={depthPreviewSrc ?? liveCamSrc ?? ""} alt="Live 2D camera / depth preview" />
+              {#if depthPreviewSrc || liveCamSrc}
+                <img src={depthPreviewSrc ?? liveCamSrc ?? ""} alt="Live 2D camera / depth preview" />
+              {:else}
+                <canvas bind:this={pipCanvasEl} class="pip-canvas" width="320" height="200"></canvas>
+              {/if}
             </div>
           {/if}
         {/if}
@@ -1960,12 +1983,13 @@
   .pip-close:hover {
     color: var(--fg);
   }
-  .depth-pip img {
+  .depth-pip img,
+  .depth-pip .pip-canvas {
     display: block;
     width: 100%;
-    height: auto;
-    max-height: 158px;
+    aspect-ratio: 16 / 10;
     object-fit: cover;
+    background: #0b0e14;
   }
   .depth-dock {
     min-width: 0;

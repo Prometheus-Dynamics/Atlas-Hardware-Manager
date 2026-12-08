@@ -313,10 +313,11 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 6px;
-    padding: 5px 12px;
+    padding: 3px 10px;
+    min-height: 26px;
     border-bottom: 1px solid var(--hairline);
-    background: var(--inset);
-    font-size: 11.5px;
+    background: transparent;
+    font-size: 11px;
     position: relative;
     z-index: 12;
   }

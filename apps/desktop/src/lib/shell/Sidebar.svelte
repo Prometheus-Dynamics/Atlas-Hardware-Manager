@@ -57,30 +57,75 @@
       })
     );
   });
-  // Match Desktop Board.svelte's clean 6-tab top-level grouping so On-Board :5800 never scrolls vertically
-  // in windowed mode; Spatial (`field` / `depth3d`) and System (`hardware` / `files` / `terminal` / `logs` / `slots` / `orion`)
-  // show their clean sub-tab bar inside Board.svelte.
-  type SoloSection = { id: string; label: string; short: string; icon: IconName; matches: string[] };
+  // Single-tier navigation for On-Board :5800 matching Desktop Board.svelte (zero two-tier menus,
+  // zero vertical sidebar scroll at 1024×680): primary views are direct 1-click links, and secondary
+  // system utilities live behind ONE clean `System ▾` popover menu.
+  type SoloSection = { id: string; label: string; short: string; icon: IconName };
   const soloSections = $derived.by((): SoloSection[] => {
     const out: SoloSection[] = [
-      { id: "overview", label: "Overview", short: "Overview", icon: "grid", matches: ["overview"] },
+      { id: "overview", label: "Overview", short: "Overview", icon: "grid" },
     ];
     if (soloHasVision) {
-      out.push({ id: "pipelines", label: "Pipelines", short: "Pipes", icon: "bolt", matches: ["pipelines"] });
+      out.push({ id: "pipelines", label: "Pipelines", short: "Pipes", icon: "bolt" });
     }
-    out.push({ id: "cameras", label: "Cameras", short: "Cams", icon: "camera", matches: ["cameras"] });
+    out.push({ id: "cameras", label: "Cameras", short: "Cams", icon: "camera" });
     if (soloHasVision) {
-      out.push({ id: "field", label: "3D & Depth", short: "3D & Depth", icon: "cube", matches: ["field", "depth3d"] });
-      out.push({ id: "calibration", label: "Calibration", short: "Calib", icon: "gear", matches: ["calibration"] });
+      out.push({ id: "field", label: "Localization", short: "3D Loc", icon: "locate" });
+      out.push({ id: "depth3d", label: "Depth", short: "Depth", icon: "cube" });
+      out.push({ id: "calibration", label: "Calibration", short: "Calib", icon: "gear" });
     }
-    out.push({
-      id: "hardware",
-      label: "System",
-      short: "System",
-      icon: "activity",
-      matches: ["hardware", "files", "terminal", "logs", "slots", "orion"],
-    });
     return out;
+  });
+
+  const SOLO_SYSTEM_ITEMS: SoloSection[] = [
+    { id: "hardware", label: "Hardware", short: "HW", icon: "activity" },
+    { id: "files", label: "Files", short: "Files", icon: "folder" },
+    { id: "terminal", label: "Terminal", short: "Term", icon: "terminal" },
+    { id: "logs", label: "Logs", short: "Logs", icon: "log" },
+    { id: "slots", label: "OS & Slots", short: "Slots", icon: "drive" },
+    { id: "orion", label: "Orion & NT4", short: "Orion", icon: "link" },
+  ];
+  let soloSysOpen = $state(false);
+  let soloSysBtnEl = $state<HTMLButtonElement | null>(null);
+  let soloSysPos = $state<{ top: number; left: number }>({ top: 0, left: 0 });
+  const activeSoloSys = $derived(
+    soloBoard !== null && route.page === "board" && route.arg === soloBoard.id
+      ? (SOLO_SYSTEM_ITEMS.find((s) => s.id === route.tab) ?? null)
+      : null,
+  );
+
+  function toggleSoloSys() {
+    if (soloSysOpen) {
+      soloSysOpen = false;
+      return;
+    }
+    if (soloSysBtnEl && typeof window !== "undefined") {
+      const r = soloSysBtnEl.getBoundingClientRect();
+      const menuH = SOLO_SYSTEM_ITEMS.length * 31 + 12;
+      soloSysPos = {
+        top: Math.max(8, Math.min(window.innerHeight - menuH - 8, Math.round(r.top))),
+        left: Math.round(r.right + 8),
+      };
+    }
+    soloSysOpen = true;
+  }
+
+  $effect(() => {
+    if (!soloSysOpen || typeof window === "undefined") return;
+    const onDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("[data-solo-sys-menu]") || target?.closest('[data-solo-nav="system"]')) return;
+      soloSysOpen = false;
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") soloSysOpen = false;
+    };
+    window.addEventListener("pointerdown", onDown, true);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", onDown, true);
+      window.removeEventListener("keydown", onKey);
+    };
   });
 
   const TOOLS: { page: string; label: string; short: string; icon: IconName }[] = [
@@ -97,7 +142,7 @@
     soloBoard !== null &&
     route.page === "board" &&
     route.arg === soloBoard.id &&
-    sec.matches.includes(route.tab || "overview");
+    (route.tab || "overview") === sec.id;
 
   function shortOf(d: Device): string {
     return collapsedLabels.get(d.id) ?? nameOf(d).slice(0, 7);
@@ -245,6 +290,7 @@
           class:on={onSoloTab(sec)}
           href={href("board", soloBoard.id, sec.id)}
           data-solo-nav={sec.id}
+          onclick={() => (soloSysOpen = false)}
           onmouseenter={(e) => showToolFlyout(e, sec.label)}
           onmouseleave={hideFlyout}
           style="--d:0"
@@ -257,6 +303,54 @@
           {/if}
         </a>
       {/each}
+
+      <button
+        type="button"
+        bind:this={soloSysBtnEl}
+        class="nav solo-sys-btn"
+        class:rail-item={sidebarState.collapsed}
+        class:on={activeSoloSys !== null}
+        data-solo-nav="system"
+        aria-haspopup="menu"
+        aria-expanded={soloSysOpen}
+        onclick={toggleSoloSys}
+        onmouseenter={(e) => showToolFlyout(e, activeSoloSys ? `System · ${activeSoloSys.label}` : "System")}
+        onmouseleave={hideFlyout}
+        style="--d:0"
+      >
+        {#if sidebarState.collapsed}
+          <span class="rail-ico"><Icon name={activeSoloSys?.icon ?? "activity"} sm={false} /></span>
+          <span class="rail-lbl">{activeSoloSys?.short ?? "System"}</span>
+        {:else}
+          <Icon name={activeSoloSys?.icon ?? "activity"} />
+          <span class="t ell">{activeSoloSys ? `System · ${activeSoloSys.label}` : "System"}</span>
+          <span class="solo-caret" aria-hidden="true">▸</span>
+        {/if}
+      </button>
+
+      {#if soloSysOpen}
+        <div
+          class="solo-sys-menu"
+          role="menu"
+          aria-label="System utilities"
+          data-solo-sys-menu
+          style="top:{soloSysPos.top}px;left:{soloSysPos.left}px"
+        >
+          {#each SOLO_SYSTEM_ITEMS as item (item.id)}
+            <a
+              class="solo-sys-item"
+              class:on={activeSoloSys?.id === item.id}
+              role="menuitem"
+              href={href("board", soloBoard.id, item.id)}
+              data-solo-nav={item.id}
+              onclick={() => (soloSysOpen = false)}
+            >
+              <Icon name={item.icon} />
+              <span>{item.label}</span>
+            </a>
+          {/each}
+        </div>
+      {/if}
     </div>
   {:else}
     <div class="rows side-scroll" data-tree>
@@ -970,5 +1064,56 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .solo-sys-btn {
+    width: 100%;
+    border: none;
+    background: transparent;
+    text-align: left;
+    cursor: pointer;
+    font: inherit;
+  }
+  .solo-caret {
+    margin-left: auto;
+    font-size: 9px;
+    opacity: 0.7;
+  }
+  .solo-sys-menu {
+    position: fixed;
+    z-index: 9520;
+    min-width: 184px;
+    padding: 5px;
+    border-radius: var(--r);
+    border: 1px solid var(--glass-border-strong, var(--border-strong));
+    background: var(--glass-strong, var(--bg-elev));
+    backdrop-filter: blur(16px);
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.42);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .solo-sys-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 29px;
+    padding: 0 9px;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    color: var(--fg-muted);
+    font-size: 11.5px;
+    font-weight: 500;
+    text-decoration: none;
+    transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+  }
+  .solo-sys-item:hover {
+    color: var(--fg);
+    background: var(--glass-hover);
+  }
+  .solo-sys-item.on {
+    color: var(--accent-text);
+    background: var(--accent-tint);
+    border-color: var(--accent);
+    font-weight: 600;
   }
 </style>

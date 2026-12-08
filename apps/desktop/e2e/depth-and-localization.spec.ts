@@ -119,10 +119,9 @@ test("Dedicated Depth & 3D Map workspace defaults to Depth Overlay, supports Spl
   await demoSettled(app);
   await app.locator("aside.side").getByText(DEMO.running.name).click();
 
-  await app.locator('[data-ws="spatial"]').click();
   const tab = app.locator('[data-ws="depth3d"]');
   await expect(tab).toBeVisible();
-  await expect(tab).toContainText("Depth & 3D Map");
+  await expect(tab).toContainText("Depth");
   await tab.click();
 
   const ws = app.locator('[data-workspace="depth3d"]');
@@ -209,7 +208,6 @@ test("Localization supports optional Environment layers (FRC Field, Open World G
 
   await demoSettled(app);
   await app.locator("aside.side").getByText(DEMO.running.name).click();
-  await app.locator('[data-ws="spatial"]').click();
   await app.locator('[data-ws="field"]').click();
 
   const ws = app.locator('[data-workspace="field"]');
