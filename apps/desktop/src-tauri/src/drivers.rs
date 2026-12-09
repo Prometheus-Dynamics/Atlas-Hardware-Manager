@@ -42,7 +42,7 @@ use atlas_board::BoardDriver;
 use atlas_board::discovery::AddressSource;
 use atlas_driver_disk::DiskDriver;
 use atlas_driver_espressif::EspressifDriver;
-use atlas_espressif::{AllowUsbEntry, UsbFilter};
+use atlas_espressif::UsbFilter;
 use atlas_inventory::Inventory;
 use atlas_robot::{HttpReach, Teams};
 use atlas_session::{RealPause, Seed, Sessions};
@@ -275,24 +275,11 @@ pub fn seeds_from(list: &str, link: &LinkId) -> (Vec<Seed>, Vec<String>) {
 }
 
 /// The Espressif USB-serial filter from a comma-separated list of exact `vid:pid:serial` allowlist
-/// entries, and any entries that were refused (never allows blank or wildcard serials).
+/// entries, and any entries that were refused (never allows blank or wildcard serials). The CLI builds the
+/// same ([`UsbFilter::from_allow_list`]).
 #[must_use]
 pub fn espressif_filter_from(list: &str) -> (UsbFilter, Vec<String>) {
-    let mut filter = UsbFilter::espressif_only();
-    let mut refused = Vec::new();
-    for entry in list
-        .split(',')
-        .map(str::trim)
-        .filter(|entry| !entry.is_empty())
-    {
-        match AllowUsbEntry::parse(entry) {
-            Ok(parsed) => {
-                filter.allow_exact(parsed);
-            }
-            Err(error) => refused.push(format!("ATLAS_ESP_ALLOW_USB {entry}: {error}")),
-        }
-    }
-    (filter, refused)
+    UsbFilter::from_allow_list(list)
 }
 
 /// The app's parts for the real mode, and what could not be used (for the log).
@@ -335,14 +322,7 @@ pub fn real_with_lemnos_flasher(
         label: "USB serial".into(),
     });
     parts.registry.register(Arc::new(DiskDriver::sysfs()));
-    let default_allow = "1a86:55d3:5CF7193675";
-    let env_allow = std::env::var("ATLAS_ESP_ALLOW_USB").unwrap_or_default();
-    let allow_list = if env_allow.trim().is_empty() {
-        default_allow.to_owned()
-    } else {
-        format!("{default_allow},{env_allow}")
-    };
-    let (esp_filter, mut refused) = espressif_filter_from(&allow_list);
+    let (esp_filter, mut refused) = espressif_filter_from(&atlas_espressif::port::allow_list());
     // A port whose board says hello over Orion is that board's device (src/mcu.rs), not a plain port here.
     let seen = Arc::clone(&parts.ports_seen);
     parts.registry.register(Arc::new(

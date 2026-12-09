@@ -682,11 +682,8 @@ pub fn flash_bin(
 
     let plan = partitions::settings_plan(&image_bytes, board_table.as_deref());
     let said = plan.said();
-    let first_before = if in_bootloader {
-        ResetBefore::NoReset
-    } else {
-        opts.before
-    };
+    let follow = follow_on_before(port, opts.before);
+    let first_before = if in_bootloader { follow } else { opts.before };
 
     match plan {
         SettingsPlan::Keep { nvs } => {
@@ -700,11 +697,7 @@ pub fn flash_bin(
                 })?;
                 let part_opts = FlashOptions {
                     baud: active_baud,
-                    before: if idx == 0 {
-                        first_before
-                    } else {
-                        ResetBefore::NoReset
-                    },
+                    before: if idx == 0 { first_before } else { follow },
                     after: if idx + 1 == parts.len() {
                         opts.after
                     } else {
@@ -751,8 +744,22 @@ pub fn flash_bin(
     }
 }
 
+/// How a step after the first connects, the chip having been left in its loader (`--after no-reset`) by the one
+/// before. On the chip's own USB ([`crate::port::ESPRESSIF_VID`]) it is still there when the port is opened
+/// again: `no-reset`. Behind a USB-to-UART bridge, closing and opening the port moves DTR/RTS, which resets the
+/// chip out of its loader into its app; so each step is put back in the loader the way the first was (`asked`,
+/// normally `default-reset`). Seen on a chip behind a CH343 (1a86:55d3) on 2026-12-09: "could not sync
+/// with ROM bootloader … 'NoReset' was selected".
+fn follow_on_before(port: &SerialPortInfo, asked: ResetBefore) -> ResetBefore {
+    if port.vid == crate::port::ESPRESSIF_VID {
+        ResetBefore::NoReset
+    } else {
+        asked
+    }
+}
+
 /// Recovers a board by erasing its flash (`--after no-reset`) and writing a full image at `offset`
-/// (`--before no-reset --after hard-reset`).
+/// (`--before` as [`follow_on_before`] says: `no-reset` on the chip's own USB, `--after hard-reset`).
 pub fn recover_board(
     runner: &dyn EspflashRunner,
     port: &SerialPortInfo,
@@ -797,7 +804,7 @@ pub fn recover_board(
 
     let write_opts = FlashOptions {
         baud: if refused { None } else { opts.baud },
-        before: ResetBefore::NoReset,
+        before: follow_on_before(port, opts.before),
         after: opts.after,
     };
     let flashed = write_bin_whole(runner, port, image_path, &norm_chip, offset, &write_opts)?;
@@ -1302,6 +1309,78 @@ MAC address:       CC:68:C7:15:57:30
         assert_eq!(
             (calls[3][0].as_str(), baud_of(&calls[3])),
             ("write-bin", None)
+        );
+    }
+    /// A chip behind a CH343 (1a86:55d3): closing and opening the bridge's port resets the chip out of its loader,
+    /// so every step after the table read goes back in with the asked reset, never `no-reset` (a bridged chip,
+    /// 2026-12-09: "could not sync with ROM bootloader … 'NoReset' was selected").
+    #[test]
+    fn behind_a_usb_uart_bridge_every_step_resets_into_the_loader() {
+        let ab = partitions::table(&[
+            (1, 2, 0x9000, 0x6000),
+            (1, 0, 0xf000, 0x2000),
+            (0, 0x10, 0x20000, 0x1e0000),
+        ]);
+        let (tmp, _) = merged_with_nvs("esp32p4", &ab);
+        let runner = NvsRunner::new(
+            Some(ab),
+            vec![
+                said(0, "Read flash"),
+                said(0, "Part 0 written"),
+                said(0, "Part 1 written"),
+            ],
+        );
+        let port = bridge_port();
+        let outcome = flash_bin(
+            &runner,
+            &port,
+            tmp.path(),
+            "esp32p4",
+            0,
+            &FlashOptions::default().for_port(&port),
+        )
+        .unwrap();
+        let calls = runner.calls.lock().unwrap();
+        assert_eq!(calls.len(), 3);
+        for call in calls.iter() {
+            assert!(
+                call.windows(2).any(|w| w == ["--before", "default-reset"]),
+                "{call:?}"
+            );
+        }
+        assert!(calls[2].windows(2).any(|w| w == ["--after", "hard-reset"]));
+        assert_eq!(
+            outcome.settings.as_deref(),
+            Some("settings kept: the board's nvs (0x9000+0x6000) was not written")
+        );
+
+        // Recovery's write after its erase, the same.
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(
+            tmp.path(),
+            crate::image_check::synthetic_esp_merged("esp32p4", b"app"),
+        )
+        .unwrap();
+        let runner = FakeRunner::with_responses(vec![
+            said(0, "Flash erased"),
+            said(0, "Flashing has completed!"),
+        ]);
+        recover_board(
+            &runner,
+            &port,
+            tmp.path(),
+            "esp32p4",
+            0,
+            &FlashOptions::default().for_port(&port),
+        )
+        .unwrap();
+        let calls = runner.calls();
+        assert!(
+            calls[1]
+                .windows(2)
+                .any(|w| w == ["--before", "default-reset"]),
+            "{:?}",
+            calls[1]
         );
     }
 }

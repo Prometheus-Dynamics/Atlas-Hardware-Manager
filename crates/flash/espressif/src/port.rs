@@ -108,7 +108,50 @@ impl Default for UsbFilter {
     }
 }
 
+/// The environment variable the app and `atlas mcu flash` both read for USB-UART bridges to allow beside the
+/// chip's own USB: comma-separated exact `vid:pid:serial` entries.
+pub const ALLOW_USB_ENV: &str = "ATLAS_ESP_ALLOW_USB";
+
+/// The bridge allowed by default: the bench's CH343 bridge. Carried from the app's own default so the CLI sees the
+/// same ports the app does (2026-12-09: the CLI refused a bridged chip the app flashes).
+pub const DEFAULT_ALLOW_USB: &str = "1a86:55d3:5CF7193675";
+
+/// What a refusal adds when the port may be a chip behind a bridge nobody allowed.
+const BRIDGE_HINT: &str = "a chip behind a USB-UART bridge needs the bridge allowed: its vid:pid:serial in ATLAS_ESP_ALLOW_USB, or `atlas mcu flash --allow-usb`";
+
+/// The allow list the app and the CLI share: [`DEFAULT_ALLOW_USB`], then [`ALLOW_USB_ENV`]'s entries.
+#[must_use]
+pub fn allow_list() -> String {
+    let env = std::env::var(ALLOW_USB_ENV).unwrap_or_default();
+    if env.trim().is_empty() {
+        DEFAULT_ALLOW_USB.to_owned()
+    } else {
+        format!("{DEFAULT_ALLOW_USB},{env}")
+    }
+}
+
 impl UsbFilter {
+    /// The chip's own USB plus `list`'s exact `vid:pid:serial` entries (comma-separated), and the entries refused
+    /// (blank or wildcard serials are never allowed), each said with its reason.
+    #[must_use]
+    pub fn from_allow_list(list: &str) -> (Self, Vec<String>) {
+        let mut filter = Self::espressif_only();
+        let mut refused = Vec::new();
+        for entry in list
+            .split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+        {
+            match AllowUsbEntry::parse(entry) {
+                Ok(parsed) => {
+                    filter.allow_exact(parsed);
+                }
+                Err(error) => refused.push(format!("{ALLOW_USB_ENV} {entry}: {error}")),
+            }
+        }
+        (filter, refused)
+    }
+
     /// Default strict Espressif filter (`VID 0x303a` only).
     #[must_use]
     pub fn espressif_only() -> Self {
@@ -426,7 +469,7 @@ pub fn select_port(
             }
             Err(EspError::PortNotAllowed {
                 port: wanted.display().to_string(),
-                reason: "not a recognised allowed USB-serial device".into(),
+                reason: format!("not a recognised allowed USB-serial device; {BRIDGE_HINT}"),
             })
         }
         PortSelector::Serial(wanted) => {
@@ -444,7 +487,7 @@ pub fn select_port(
                 .collect();
             match matches.as_slice() {
                 [] => Err(EspError::NoPort(format!(
-                    "no allowed USB-serial device with serial {wanted:?}"
+                    "no allowed USB-serial device with serial {wanted:?}; {BRIDGE_HINT}"
                 ))),
                 [only] => Ok(only.clone()),
                 many => {
@@ -597,5 +640,19 @@ mod tests {
         assert_eq!(list[0].pid, 0x1001);
         assert_eq!(list[0].serial.as_deref(), Some("11:22:33:44:55:66"));
         assert_eq!(list[0].usb_port.as_deref(), Some("1-4.2"));
+    }
+
+    #[test]
+    fn the_shared_allow_list_starts_from_the_default_bridge_and_refuses_wildcards() {
+        assert!(allow_list().starts_with(DEFAULT_ALLOW_USB));
+        let (filter, refused) =
+            UsbFilter::from_allow_list(" 1a86:55d3:BRIDGE1 , 1a86:55d3:* , bogus ");
+        assert_eq!(filter.exact.len(), 1);
+        assert_eq!(filter.exact[0].serial, "BRIDGE1");
+        assert_eq!(refused.len(), 2);
+        assert!(
+            refused.iter().all(|r| r.starts_with(ALLOW_USB_ENV)),
+            "{refused:?}"
+        );
     }
 }

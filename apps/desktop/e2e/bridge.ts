@@ -209,8 +209,10 @@ export async function demoSettled(page: Page) {
     "Disks",
     "Tools",
   ]);
+  // A record shows its model ("board") until its name comes with the board's hello: a state the app reaches by
+  // itself, so it is waited for as long as the records are (a gate at load once saw "board" past the default).
   for (const record of Object.values(DEMO)) {
-    if (record !== DEMO.radio) await expect(side.getByText(record.name, { exact: true })).toBeVisible();
+    if (record !== DEMO.radio) await expect(side.getByText(record.name, { exact: true })).toBeVisible(SETTLE);
   }
 }
 

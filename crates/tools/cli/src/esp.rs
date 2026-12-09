@@ -212,7 +212,9 @@ fn flash(
             ));
         }
     };
-    let mut filter = UsbFilter::espressif_only();
+    // The app's allow list (its default bridge and ATLAS_ESP_ALLOW_USB), so the CLI sees the ports the app does;
+    // an entry it refuses is no port of the CLI's either, so it is left out here as there.
+    let (mut filter, _refused) = UsbFilter::from_allow_list(&atlas_espressif::port::allow_list());
     for spec in &args.allow_usb {
         filter.allow_exact(AllowUsbEntry::parse(spec).map_err(|err| err.to_string())?);
     }
@@ -429,5 +431,67 @@ mod tests {
         assert!(USAGE.starts_with("usage: atlas mcu flash --image <helios-mcu-*.image>"));
         let why = parse(&["flash".to_owned()]).unwrap_err();
         assert!(why.starts_with("atlas mcu flash needs --image"), "{why}");
+    }
+
+    /// The app's allow list is the CLI's: the bench P4 behind its CH343 is found by its bare serial, no
+    /// `--allow-usb` (HeliOS, 2026-12-09), and a bridge nobody allowed is refused with how to allow it.
+    #[test]
+    fn a_bridge_the_app_allows_is_found_by_its_serial_and_an_unknown_one_says_how() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("fw.image");
+        std::fs::write(&image, synthetic_esp_merged("esp32p4", b"app")).unwrap();
+        let bridge = |serial: &str| SerialPortInfo {
+            path: PathBuf::from("/dev/ttyACM5"),
+            vid: 0x1a86,
+            pid: 0x55d3,
+            serial: Some(serial.into()),
+            product: Some("USB Single Serial".into()),
+            usb_port: None,
+        };
+        let flash = |serial: &str| {
+            parse(&strs(&[
+                "flash",
+                "--image",
+                image.to_str().unwrap(),
+                "--chip",
+                "esp32p4",
+                "--port",
+                serial,
+            ]))
+            .unwrap()
+        };
+
+        let runner = Runner::default();
+        let mut out = Vec::new();
+        let ports = Ports(vec![bridge("5CF7193675")]);
+        assert_eq!(
+            run(&flash("5CF7193675"), &ports, &runner, None, &mut out),
+            0,
+            "{}",
+            String::from_utf8_lossy(&out)
+        );
+        let calls = runner.calls.lock().unwrap();
+        assert!(
+            calls
+                .iter()
+                .all(|c| !c.windows(2).any(|w| w == ["--before", "no-reset"])),
+            "{calls:?}"
+        );
+
+        let mut out = Vec::new();
+        let ports = Ports(vec![bridge("0000UNKNOWN")]);
+        assert_ne!(
+            run(
+                &flash("0000UNKNOWN"),
+                &ports,
+                &Runner::default(),
+                None,
+                &mut out
+            ),
+            0
+        );
+        let said = String::from_utf8_lossy(&out);
+        assert!(said.contains("needs the bridge allowed"), "{said}");
+        assert!(said.contains("--allow-usb"), "{said}");
     }
 }
