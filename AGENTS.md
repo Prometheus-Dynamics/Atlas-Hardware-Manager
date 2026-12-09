@@ -1,4 +1,4 @@
-# Working on Atlas `next`
+# Working on Atlas `dev`
 
 Atlas is the one UI for the hardware, desktop and web, and the PC side of finding, flashing,
 updating, watching and recovering boards. Read [`docs/design.md`](docs/design.md) first.
@@ -6,7 +6,7 @@ updating, watching and recovering boards. Read [`docs/design.md`](docs/design.md
 
 ## How work lands
 
-- `next` is the live branch. Work is pushed straight to it: fast-forward, no PRs, no force.
+- `dev` is the live branch. Work is pushed straight to it: fast-forward, no PRs, no force.
 - A local pass is enough. Run `scripts/gate.sh`, or only the lanes your change touches
   (`scripts/check-scoped.sh`); push when it is green. GitHub CI matters for a release only.
 - Docs-only and licence-only commits cost no run.
