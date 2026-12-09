@@ -10,6 +10,7 @@ import type { Locator } from "@playwright/test";
 import { DEMO, demoSettled, expect, expectNoOverflow, test } from "./bridge";
 import { buildCollapsedLabels, deviceIcon } from "../src/lib/shell/sidebarLabels";
 import type { Device } from "../src/lib/api/types";
+import { productBadge } from "../src/lib/devices/kinds";
 
 const BINARY_EXT = /\.(png|webp|jpg|jpeg|gif|mp4|webm|ico|woff2?|ttf|glb)$/i;
 
@@ -94,6 +95,20 @@ test("apps/docs, public/docs, and synced lib/docs/site contain zero forbidden MC
   for (const tag of scriptTags) {
     expect(tag).toMatch(/\bsrc="/i);
   }
+});
+
+// What a customer reads names no chip or vendor: a chip on a USB serial port is a "Microcontroller".
+test("the device list badges a USB serial chip as a Microcontroller, never by chip or vendor", () => {
+  const chip = {
+    id: "usb:1",
+    name: "board",
+    presence: "online",
+    attributes: {},
+    links: [{ link: "usb", kind: { kind: "usb-serial" }, address: "/dev/ttyACM0", last_seen_ms: 0 }],
+    identity: { state: "running", versions: {}, attributes: {} },
+  } as unknown as Device;
+  expect(productBadge(chip)).toEqual({ label: "Microcontroller", tone: "info" });
+  expect(productBadge(chip).label).not.toMatch(/ESP|Espressif/i);
 });
 
 test("sidebarLabels assigns distinct icons and collision-free human-readable micro-labels for full multi-device fleets", () => {
@@ -438,6 +453,10 @@ test("3D Field & 3D Depth workspaces provide an interactive 3D Measure tool with
   await app.locator("aside.side").getByText(DEMO.running.name).click();
   await app.locator('[data-ws="results"]').click();
   await expect(app.locator('[data-workspace="field"]')).toBeVisible();
+  // With no camera linked, the rig says what can be: no chip or vendor names.
+  await expect(app.locator('[data-workspace="field"]')).toContainText(
+    "Link Raze, PhotonVision, or microcontroller cameras to share one robot frame.",
+  );
 
   const toggle = app.locator('[data-workspace="field"] [data-measure-toggle]');
   await expect(toggle).toBeVisible();

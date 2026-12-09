@@ -297,7 +297,7 @@
     {#snippet chips()}
       {#if espTarget}
         <span class="chip {espOp?.status === 'failed' ? 'err' : espBusy ? 'acc' : 'ok'}" data-esp-target={espTarget.device}>
-          <span class="dot {espOp?.status === 'failed' ? 'err' : espBusy ? 'spin' : 'ok'}"></span>{espName} · USB serial (espflash)
+          <span class="dot {espOp?.status === 'failed' ? 'err' : espBusy ? 'spin' : 'ok'}"></span>{espName} · USB serial
         </span>
       {:else if targetDevice}
         {@const st = stateOf(targetDevice)}
@@ -346,7 +346,7 @@
               </option>
             {/each}
             {#if espPorts.length > 0}
-              <optgroup label="USB serial (Espressif)">
+              <optgroup label="USB serial (microcontroller)">
                 {#each espPorts as p (p.device)}
                   <option value={p.device}>{espLabel(p)}</option>
                 {/each}

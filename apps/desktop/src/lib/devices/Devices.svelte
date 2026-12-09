@@ -14,7 +14,7 @@
   import { app, breadcrumb, inventory, scan } from "../stores/app.svelte";
   import { go } from "../stores/route.svelte";
   import { count, eventTime, when } from "../ui/format";
-  import { argOf, canFlash, deviceIconOf, isUsbSerialMcu, kindOf, nameOf, pageOf, reachedBy, stateOf } from "./state";
+  import { argOf, canFlash, deviceIconOf, isUsbSerialMcu, kindOf, nameOf, pageOf, reachedBy, stateOf, productBadge } from "./state";
   import { customColorOf, DEVICE_COLORS, getDevicePref, setDevicePref } from "./prefs.svelte";
   import { tree } from "./tree";
 
@@ -159,18 +159,6 @@
     })),
   );
 
-  function productBadge(device: Device): { label: string; tone: "acc" | "info" | "ok" | "warn" | "neu" } {
-    if (device.role === "controller") return { label: "SystemCore", tone: "warn" };
-    if (device.identity.state === "boot-rom") return { label: "Bootloader", tone: "acc" };
-    if (device.identity.state === "removable-disk") return { label: "Storage Disk", tone: "neu" };
-    if (isUsbSerialMcu(device)) return { label: "ESP32 MCU", tone: "info" };
-    const prod = (device.identity.versions["product"] ?? device.identity.versions["slot"] ?? "").toLowerCase();
-    if (prod.includes("photonvision") || prod.includes("pv20")) return { label: "PhotonVision", tone: "info" };
-    if (prod.includes("helios")) return { label: "HeliOS next", tone: "acc" };
-    if (prod.includes("bench")) return { label: "raze-bench", tone: "ok" };
-    if (prod) return { label: device.identity.versions["product"] ?? prod, tone: "neu" };
-    return { label: device.model_name ?? device.identity.model ?? "Orion Node", tone: "neu" };
-  }
 
   let editingId = $state("");
   let editNameDraft = $state("");
@@ -364,7 +352,7 @@
               {paused
                 ? "Discovery is paused. Click Resume or Scan now to look for USB and network devices."
                 : firstRoundDone
-                  ? "No devices found yet. Plug in a Raze, SystemCore, ESP32, or bootloader device over USB or Ethernet."
+                  ? "No devices found yet. Plug in a Raze, SystemCore, microcontroller, or bootloader device over USB or Ethernet."
                   : "Looking for devices on USB and local network…"}
             </div>
           </div>

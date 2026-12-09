@@ -21,13 +21,21 @@ for (const colorScheme of ["light", "dark"] as const) {
       const plainPath = plugged[1]!.path;
       const entry = app.locator("aside.side").getByText(MCU_NAME, { exact: true });
       await expect(entry).toBeVisible(SETTLE);
+      // A customer reads no chip vendor's name in the device list (a served chip carries its own product's
+      // name; an unserved one is a "Microcontroller", docs-and-fusion's badge test).
+      await app.locator("aside.side").getByText("All devices").click();
+      const badges = app.locator("[data-product-badge]");
+      await expect(badges.filter({ hasText: "esp32-sim" })).toHaveCount(1, SETTLE);
+      await expect(badges.filter({ hasText: /ESP32|Espressif/ })).toHaveCount(0);
       await entry.click();
 
       // The device's Update opens the Flash page with its row chosen, named as the device.
       await app.locator("[data-open-update]").click();
       await expect(app.locator("header.top h1")).toHaveText("Flash & Update");
       const target = app.locator("[data-esp-target]");
-      await expect(target).toContainText(`${MCU_NAME} · USB serial (espflash)`, SETTLE);
+      await expect(target).toContainText(`${MCU_NAME} · USB serial`, SETTLE);
+      await expect(target).not.toContainText(/espflash|Espressif/i);
+      await expect(app.getByLabel("Target device").locator('optgroup[label="USB serial (microcontroller)"]')).toHaveCount(1);
       await expect(app.locator('[data-panel="source"] h2')).toHaveText("Firmware");
       // Served on that port, it is listed once: by its port's row.
       await expect(app.getByLabel("Target device").locator("option", { hasText: MCU_NAME })).toHaveCount(1);

@@ -1,6 +1,6 @@
-//! `atlas esp flash`: write a Gaia MCU `.image` to a chip on this computer's USB, headless, through the same
-//! `flash_bin` the app's `esp.flash_bin` call runs (so the board's nvs settings are kept the same way, or erased with
-//! the reason said).
+//! `atlas mcu flash` (`atlas esp flash`, its earlier name, still answers): write a Gaia MCU `.image` to a chip on
+//! this computer's USB, headless, through the same `flash_bin` the app's `esp.flash_bin` call runs (so the board's
+//! nvs settings are kept the same way, or erased with the reason said).
 //!
 //! The image is checked against the manifest beside it before any port is touched; the port is resolved through
 //! the same allowlist the app uses (Espressif's vendor id, plus exact `--allow-usb vid:pid:serial` entries); a port
@@ -17,10 +17,10 @@ use atlas_espressif::{
 use atlas_usb_gateway::discovery::DiscoveryRecord;
 use serde_json::json;
 
-/// `atlas esp flash`'s usage, also in the CLI's own usage text.
-pub const USAGE: &str = "usage: atlas esp flash --image <helios-esp32-*.image> [--port <path | by-id | usb serial>] [--chip <esp32c5>] [--baud <n>] [--allow-usb <vid:pid:serial>]... [--json]";
+/// `atlas mcu flash`'s usage, also in the CLI's own usage text. No chip or vendor names in what a customer reads.
+pub const USAGE: &str = "usage: atlas mcu flash --image <helios-mcu-*.image> [--port <path | by-id | usb serial>] [--chip <chip>] [--baud <n>] [--allow-usb <vid:pid:serial>]... [--json]";
 
-/// What `atlas esp flash` was asked.
+/// What `atlas mcu flash` was asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FlashArgs {
     pub image: PathBuf,
@@ -34,7 +34,7 @@ pub struct FlashArgs {
     pub json: bool,
 }
 
-/// Parses the arguments after `atlas esp`.
+/// Parses the arguments after `atlas mcu` (or `atlas esp`).
 ///
 /// # Errors
 /// Words for the person: what was missing or not understood, with the usage.
@@ -42,7 +42,7 @@ pub fn parse(args: &[String]) -> Result<FlashArgs, String> {
     let mut it = args.iter();
     match it.next().map(String::as_str) {
         Some("flash") => {}
-        Some(other) => return Err(format!("atlas esp has no {other:?} command\n{USAGE}")),
+        Some(other) => return Err(format!("atlas mcu has no {other:?} command\n{USAGE}")),
         None => return Err(USAGE.to_owned()),
     }
     let (mut image, mut port, mut chip, mut baud, mut allow_usb, mut json) =
@@ -68,12 +68,12 @@ pub fn parse(args: &[String]) -> Result<FlashArgs, String> {
             "--json" => json = true,
             other => {
                 return Err(format!(
-                    "atlas esp flash: unknown option {other:?}\n{USAGE}"
+                    "atlas mcu flash: unknown option {other:?}\n{USAGE}"
                 ));
             }
         }
     }
-    let image = image.ok_or_else(|| format!("atlas esp flash needs --image\n{USAGE}"))?;
+    let image = image.ok_or_else(|| format!("atlas mcu flash needs --image\n{USAGE}"))?;
     Ok(FlashArgs {
         image,
         port,
@@ -120,7 +120,7 @@ fn served_by(port: &SerialPortInfo, gateway: Option<&DiscoveryRecord>) -> Option
         })
 }
 
-/// Runs `atlas esp flash`, reading ports from `ports` and running espflash through `runner`; `gateway` is the live
+/// Runs `atlas mcu flash`, reading ports from `ports` and running espflash through `runner`; `gateway` is the live
 /// gateway record (`None` when there is none or its owner is gone). Prints the outcome (or the refusal) to `out`;
 /// answers the exit code.
 pub fn run(
@@ -172,7 +172,7 @@ pub fn run(
             if args.json {
                 let _ = writeln!(out, "{}", json!({ "ok": false, "error": why }));
             } else {
-                let _ = writeln!(out, "atlas esp flash: {why}");
+                let _ = writeln!(out, "atlas mcu flash: {why}");
             }
             1
         }
@@ -418,5 +418,16 @@ mod tests {
             .expect("a write-bin ran");
         assert!(write.iter().any(|a| a == "/dev/ttyACM2"));
         assert!(write.iter().any(|a| a == "0x0"));
+    }
+
+    #[test]
+    fn what_a_customer_reads_names_no_chip_or_vendor() {
+        let lower = USAGE.to_ascii_lowercase();
+        for name in ["esp", "espressif"] {
+            assert!(!lower.contains(name), "{name:?} in {USAGE:?}");
+        }
+        assert!(USAGE.starts_with("usage: atlas mcu flash --image <helios-mcu-*.image>"));
+        let why = parse(&["flash".to_owned()]).unwrap_err();
+        assert!(why.starts_with("atlas mcu flash needs --image"), "{why}");
     }
 }

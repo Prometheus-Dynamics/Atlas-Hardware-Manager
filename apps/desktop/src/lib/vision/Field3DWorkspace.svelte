@@ -5025,7 +5025,7 @@
 
           <div class="rig-list">
             {#if fleetRig.entries.length === 0 && rigCams.length === 0}
-              <div class="faint" style="font-size:10.5px">Link Raze, PhotonVision, or ESP32 cameras to share one robot frame.</div>
+              <div class="faint" style="font-size:10.5px">Link Raze, PhotonVision, or microcontroller cameras to share one robot frame.</div>
             {:else}
               {#each rigCams as rc (rc.id)}
                 {@const rigEntry = fleetRig.entries.find((e) => `rig:${e.key}` === rc.id || (e.boardId === boardId && (e.cameraId === rc.styxId || e.cameraId === rc.id)))}

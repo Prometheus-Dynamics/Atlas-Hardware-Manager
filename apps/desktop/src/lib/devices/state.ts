@@ -5,6 +5,8 @@ import type { Device, Link, LinkSighting } from "../api/types";
 import type { IconName } from "../ui/Icon.svelte";
 import { size } from "../ui/format";
 import { customNameOf } from "./prefs.svelte";
+import { isHosted, isUsbSerialMcu, productBadge } from "./kinds";
+export { isHosted, isUsbSerialMcu, productBadge };
 
 export type Tone = "ok" | "warn" | "err" | "info" | "acc" | "off";
 export type StateWord = { tone: Tone; word: string; dot: Tone | "ring" };
@@ -35,20 +37,7 @@ export function stateOf(device: Device): StateWord {
 /** Whether this device is reached over a USB-serial MCU link (not a boot ROM, disk, or controller). */
 /** A device a host serves: a microcontroller the app's local server finds on a USB serial port, keyed by its
  *  board and chip id. Its page is the board page, read from its resource. */
-export function isHosted(device: Device): boolean {
-  return device.identity.attributes["hosted.resource"] !== undefined;
-}
 
-export function isUsbSerialMcu(device: Device): boolean {
-  return (
-    !isHosted(device) &&
-    device.role !== "controller" &&
-    device.identity.state !== "boot-rom" &&
-    device.identity.state !== "removable-disk" &&
-    device.identity.state !== "robot-device" &&
-    device.links.some((sighting) => sighting.kind.kind === "usb-serial")
-  );
-}
 
 /** Where a device's row or tree entry leads. */
 export function pageOf(device: Device): "board" | "flash" | "disk" | "systemcore" {
