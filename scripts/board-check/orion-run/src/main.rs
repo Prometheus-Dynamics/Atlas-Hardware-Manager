@@ -21,7 +21,10 @@
 //! refused (its reason on stderr), 2 when it could not be reached.
 //!
 //! `orion-run <orion address> --call-on <resource> <action> <arguments>`: the same as `--call`, addressed to the
-//! resource `resource` (as a Lemnos device's actions are: `lemnos.<device>.call` on `lemnos.<device>`).
+//! resource `resource`. `action` is the action's name as the resource answers it, which is not always the full
+//! name `--resources` lists: a Lemnos device takes `lemnos.<device>.call` on `lemnos.<device>`, while a gateway
+//! resource takes the short name (`settings.set`; `<resource>.settings.set` is refused "not found", seen by HeliOS
+//! 2026-12-09).
 //!
 //! `orion-run <orion address> --resources <prefix>`: lists the resources whose names start with `prefix` (`all`
 //! for every one): one line each with its name, kind, node and state, then its actions and topics by full name, and
