@@ -11,7 +11,7 @@ import { DEMO, demoSettled, expect, expectNoOverflow, test } from "./bridge";
 import { buildCollapsedLabels, deviceIcon } from "../src/lib/shell/sidebarLabels";
 import type { Device } from "../src/lib/api/types";
 
-const BINARY_EXT = /\.(png|webp|jpg|jpeg|gif|ico|woff2?|ttf|glb)$/i;
+const BINARY_EXT = /\.(png|webp|jpg|jpeg|gif|mp4|webm|ico|woff2?|ttf|glb)$/i;
 
 function collectTextFiles(dir: string, skipDirs: Set<string>, skipFiles: Set<string>): string[] {
   const out: string[] = [];
@@ -224,16 +224,18 @@ test("Tools -> Docs mounts directly with 1 hierarchical collapsible tree (6 sect
   }
   await expect(docs.locator(".pd-sidebar .pd-nav-item")).toHaveCount(65);
 
-  // Start -> Overview renders all 4 real visuals (raze-hero, ui-devices, systemcore-hero, demo-fleet-overview.gif)
+  // Start -> Overview renders all 4 real visuals (raze-hero, ui-devices, systemcore-hero, demo-fleet-overview.mp4)
   await expect(docs.locator(".pd-article h1")).toHaveText("Welcome & Ecosystem Overview");
   await expectAllImagesLoaded(docs.locator(".pd-article"));
 
-  // Start -> Visual Walkthroughs renders all 12 studio GIF cards and opens the GIF lightbox cleanly
+  // Start -> Visual Walkthroughs renders all 12 studio 30 FPS MP4 cards and opens the video lightbox cleanly
   await docs.locator('.pd-sidebar [data-nav-page="visual-walkthroughs"]').click();
   await expect(docs.locator(".pd-article h1")).toContainText("Visual Walkthroughs");
-  await expect(docs.locator("figure.pd-media-card.is-gif")).toHaveCount(12);
-  await docs.locator("figure.pd-media-card.is-gif [data-zoom-src]").first().click();
-  await expect(docs.locator(".pd-lightbox.is-gif")).toBeVisible();
+  await expect(docs.locator("figure.pd-media-card.is-video")).toHaveCount(12);
+  await expect(docs.locator('figure.pd-media-card.is-video video[src$=".mp4"]')).toHaveCount(12);
+  await docs.locator("figure.pd-media-card.is-video [data-zoom-src]").first().click();
+  await expect(docs.locator(".pd-lightbox.is-video")).toBeVisible();
+  await expect(docs.locator("[data-lb-video]")).toBeVisible();
   await docs.locator("[data-lb-close]").click();
   await expect(docs.locator("[data-pd-lightbox]")).toBeHidden();
 

@@ -188,31 +188,38 @@ export function mountPrometheusDocs(root: HTMLElement, opts: DocsMountOptions = 
 
   function renderMediaCards(figures: DocMediaFigure[]): string {
     const single = figures.length === 1 ? " single" : "";
-    const isGallery = figures.length > 2 && figures.every((f) => /\.gif$/i.test(f.file));
+    const isGallery = figures.length > 2 && figures.every((f) => /\.(mp4|webm|gif)$/i.test(f.file));
     return `<div class="pd-media-grid${single}${isGallery ? " walkthrough-grid" : ""}">
       ${figures
         .map((fig) => {
+          const isVideo = /\.(mp4|webm)$/i.test(fig.file);
           const isGif = /\.gif$/i.test(fig.file);
+          const isWalkthrough = isVideo || isGif;
           const src = escapeHtml(mediaUrl(fig.file));
-          const badgeText = fig.badge ?? (isGif ? "Walkthrough · GIF" : "");
-          const topBadge = !isGif && badgeText ? `<span class="pd-media-badge">${escapeHtml(badgeText)}</span>` : "";
-          const gifCapBadge =
-            isGif && badgeText
+          const badgeText = fig.badge ?? (isVideo ? "Walkthrough · 30 FPS" : isGif ? "Walkthrough · GIF" : "");
+          const topBadge = !isWalkthrough && badgeText ? `<span class="pd-media-badge">${escapeHtml(badgeText)}</span>` : "";
+          const capBadge =
+            isWalkthrough && badgeText
               ? `<span class="pd-gif-cap-badge"><span class="pd-gif-dot" aria-hidden="true"></span>${escapeHtml(badgeText)}</span>`
               : "";
           const overlay = renderCalloutOverlay(fig);
-          const zoomLabel = isGif ? "Expand walkthrough" : "Click to zoom";
+          const zoomLabel = isWalkthrough ? "Expand walkthrough" : "Click to zoom";
           const guideLink = fig.guidePage
             ? `<a class="pd-media-guide-link" href="#${escapeHtml(fig.guidePage)}" data-nav-page="${escapeHtml(fig.guidePage)}">Open guide →</a>`
             : "";
-          return `<figure class="pd-media-card${isGif ? " is-gif" : ""}">
-            <button type="button" class="pd-media-btn" data-zoom-src="${src}" data-zoom-cap="${escapeHtml(fig.caption)}" data-zoom-gif="${isGif ? "1" : ""}" aria-label="${zoomLabel}: ${escapeHtml(fig.alt)}">
+          const mediaEl = isVideo
+            ? `<video class="pd-media-video" src="${src}" autoplay loop muted playsinline preload="metadata" aria-label="${escapeHtml(fig.alt)}" data-walkthrough-video></video>`
+            : `<img class="pd-media-img" src="${src}" alt="${escapeHtml(fig.alt)}" loading="${isGif ? "lazy" : "eager"}" />`;
+          const kindCls = isVideo ? " is-video" : isGif ? " is-gif" : "";
+          const kindAttr = isVideo ? "video" : isGif ? "gif" : "img";
+          return `<figure class="pd-media-card${kindCls}">
+            <button type="button" class="pd-media-btn" data-zoom-src="${src}" data-zoom-cap="${escapeHtml(fig.caption)}" data-zoom-kind="${kindAttr}" aria-label="${zoomLabel}: ${escapeHtml(fig.alt)}">
               ${topBadge}
-              <img class="pd-media-img" src="${src}" alt="${escapeHtml(fig.alt)}" loading="${isGif ? "lazy" : "eager"}" />
+              ${mediaEl}
               ${overlay}
               <span class="pd-media-zoom">${zoomLabel}</span>
             </button>
-            <figcaption class="pd-media-cap${guideLink || gifCapBadge ? " has-guide" : ""}"><span class="pd-media-cap-main">${gifCapBadge}<span>${escapeHtml(fig.caption)}</span></span>${guideLink}</figcaption>
+            <figcaption class="pd-media-cap${guideLink || capBadge ? " has-guide" : ""}"><span class="pd-media-cap-main">${capBadge}<span>${escapeHtml(fig.caption)}</span></span>${guideLink}</figcaption>
           </figure>`;
         })
         .join("")}
@@ -241,13 +248,14 @@ export function mountPrometheusDocs(root: HTMLElement, opts: DocsMountOptions = 
       <main class="pd-main" data-pd-main tabindex="-1"></main>
       <aside class="pd-toc" data-pd-toc aria-label="On this page"></aside>
     </div>
-    <div class="pd-lightbox" data-pd-lightbox role="dialog" aria-modal="true" aria-label="Zoomed documentation image" hidden>
+    <div class="pd-lightbox" data-pd-lightbox role="dialog" aria-modal="true" aria-label="Zoomed documentation media" hidden>
       <div class="pd-lightbox-box">
         <div class="pd-lightbox-bar">
           <span data-lb-caption></span>
           <button type="button" class="pd-lightbox-close" data-lb-close>Esc · Close</button>
         </div>
         <img class="pd-lightbox-img" data-lb-img alt="" />
+        <video class="pd-lightbox-video" data-lb-video autoplay loop muted playsinline controls hidden></video>
       </div>
     </div>
   `;
@@ -307,20 +315,44 @@ export function mountPrometheusDocs(root: HTMLElement, opts: DocsMountOptions = 
     nav.innerHTML = html;
   }
 
-  function openLightbox(src: string, caption: string, isGif = false) {
+  function openLightbox(src: string, caption: string, kind: "img" | "gif" | "video" = "img") {
     const lb = root.querySelector<HTMLElement>("[data-pd-lightbox]");
     const img = root.querySelector<HTMLImageElement>("[data-lb-img]");
+    const vid = root.querySelector<HTMLVideoElement>("[data-lb-video]");
     const cap = root.querySelector<HTMLElement>("[data-lb-caption]");
-    if (!lb || !img || !cap) return;
+    if (!lb || !img || !vid || !cap) return;
+    const isVideo = kind === "video";
+    const isGif = kind === "gif";
+    lb.classList.toggle("is-video", isVideo);
     lb.classList.toggle("is-gif", isGif);
-    img.src = src;
-    img.alt = caption;
+    if (isVideo) {
+      img.hidden = true;
+      img.removeAttribute("src");
+      vid.hidden = false;
+      vid.src = src;
+      vid.muted = true;
+      vid.currentTime = 0;
+      void vid.play().catch(() => {});
+    } else {
+      vid.pause();
+      vid.hidden = true;
+      vid.removeAttribute("src");
+      img.hidden = false;
+      img.src = src;
+      img.alt = caption;
+    }
     cap.textContent = caption;
     lb.hidden = false;
   }
 
   function closeLightbox() {
     const lb = root.querySelector<HTMLElement>("[data-pd-lightbox]");
+    const vid = root.querySelector<HTMLVideoElement>("[data-lb-video]");
+    if (vid) {
+      vid.pause();
+      vid.removeAttribute("src");
+      vid.load();
+    }
     if (lb) lb.hidden = true;
   }
 
@@ -424,8 +456,8 @@ export function mountPrometheusDocs(root: HTMLElement, opts: DocsMountOptions = 
         ${pagerHtml}
       </article>`;
 
-    main.querySelectorAll<HTMLImageElement>("img[data-media]").forEach((img) => {
-      img.src = mediaUrl(img.dataset.media!);
+    main.querySelectorAll<HTMLImageElement | HTMLVideoElement>("img[data-media], video[data-media]").forEach((el) => {
+      el.src = mediaUrl(el.dataset.media!);
     });
 
     toc.innerHTML = `
@@ -437,7 +469,33 @@ export function mountPrometheusDocs(root: HTMLElement, opts: DocsMountOptions = 
         )
         .join("")}`;
 
-    cleanupWidgets = mountWidgets(main);
+    const stopWidgets = mountWidgets(main);
+    const videos = Array.from(main.querySelectorAll<HTMLVideoElement>("video[data-walkthrough-video]"));
+    let vidObserver: IntersectionObserver | null = null;
+    if (videos.length > 0 && typeof IntersectionObserver !== "undefined") {
+      vidObserver = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            const v = entry.target as HTMLVideoElement;
+            if (entry.isIntersecting) {
+              void v.play().catch(() => {});
+            } else {
+              v.pause();
+            }
+          }
+        },
+        { root: main, rootMargin: "120px 0px", threshold: 0.08 },
+      );
+      for (const v of videos) vidObserver.observe(v);
+    }
+    cleanupWidgets = () => {
+      stopWidgets();
+      if (vidObserver) {
+        vidObserver.disconnect();
+        vidObserver = null;
+      }
+      for (const v of videos) v.pause();
+    };
 
     if (scrollToSectionId) {
       const el = main.querySelector<HTMLElement>(`[data-sec-id="${scrollToSectionId}"]`);
@@ -534,7 +592,8 @@ export function mountPrometheusDocs(root: HTMLElement, opts: DocsMountOptions = 
 
     const zoomBtn = target.closest<HTMLElement>("[data-zoom-src]");
     if (zoomBtn) {
-      openLightbox(zoomBtn.dataset.zoomSrc!, zoomBtn.dataset.zoomCap ?? "", zoomBtn.dataset.zoomGif === "1");
+      const k = (zoomBtn.dataset.zoomKind as "img" | "gif" | "video" | undefined) ?? "img";
+      openLightbox(zoomBtn.dataset.zoomSrc!, zoomBtn.dataset.zoomCap ?? "", k);
       return;
     }
 

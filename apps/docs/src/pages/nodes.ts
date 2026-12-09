@@ -21,7 +21,7 @@ export const NODE_PAGES: DocPage[] = [
 </ul>`,
         media: [
           {
-            file: "demo-pipeline-graph.gif",
+            file: "demo-pipeline-graph.mp4",
             alt: "Animated walkthrough of Daedalus visual DAG Graph Editor, typed wires, per-node Heatmap profiler, and inline preview",
             caption: "Walkthrough — Switch Simple → Graph in Atlas to inspect typed DAG wires, enable per-node microsecond Heatmaps, and preview live output.",
             badge: "Walkthrough · Graph Editor",
@@ -648,7 +648,7 @@ if piece_locked.refresh().as_bool(False):
 </div>`,
         media: [
           {
-            file: "demo-results-depth3d.gif",
+            file: "demo-results-depth3d.mp4",
             alt: "Animated walkthrough of Results 3D Depth dense colorized stereo point cloud and Split view",
             caption: "Walkthrough — Explore dense colorized stereo 3D point clouds, adjust quality tiers, and inspect Split view in Atlas Results → 3D Depth.",
             badge: "Walkthrough · 3D Depth",
@@ -1571,7 +1571,7 @@ bumper_blue`,
 </div>`,
         media: [
           {
-            file: "demo-ai-models.gif",
+            file: "demo-ai-models.mp4",
             alt: "Animated walkthrough of on-device AI Model Manager, 1-click Run on Camera, and H2D/Invoke/D2H timing",
             caption: "Walkthrough — Open /data/models Manager, select quantized INT8 TFLite models, deploy with 1-click Run on Camera, and monitor live stage timing.",
             badge: "Walkthrough · AI Models",

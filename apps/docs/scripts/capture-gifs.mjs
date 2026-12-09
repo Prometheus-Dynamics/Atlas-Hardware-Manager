@@ -1,1188 +1,262 @@
-// Reproducible Prometheus Studio v2 animated walkthrough GIF generator.
-// Records real Atlas UI sessions via Playwright Chromium (WebGL enabled, deterministic
-// --scene demo with realistic 3D-perspective simulated FRC 2026 vision camera feeds),
-// renders a large 38px high-contrast cursor with crimson tracking halo, impossible-to-miss
-// pre-click target spotlight (glowing crimson frame + spotlight dimming scrim + floating
-// action chip + dual concentric click ripples), and delegates to compose-studio-gif.py
-// for Screen-Studio-style critically-damped dynamic zoom/mouse-follow compositing and
-// strict 20 FPS 2-pass ffmpeg GIF encoding into apps/docs/public/media/.
+#!/usr/bin/env node
+// Cinema-grade v3 30.00 FPS Prometheus Atlas Walkthrough Video Generator.
+//
+// Architecture:
+//   - Real hardware GPU Chromium (--use-gl=angle --use-angle=gl; asserts NOT SwiftShader)
+//   - Deterministic 30.00 FPS lossless PNG frame capture via CDP Page.captureScreenshot
+//     (ZERO Playwright recordVideo VP8 blur, ZERO dropped frames, ZERO resampling!)
+//   - Real Three.js PBR 3D simulated FRC 2026 arena vision cameras (AprilTag Reef,
+//     YOLOv8n Coral/Algae/Robot, dense 26k-pt Turbo 3D Depth, 3D-lit ChArUco 9x6 board)
+//   - Screen-Studio dynamic camera zoom & mouse follow (1440x774 -> 1080x580 card inside
+//     1120x672 studio frame with dedicated 38px bottom footer BELOW the Atlas card)
+//   - High-contrast 38px cursor (+6px,+4px lower-right hover offset so button text stays
+//     unobstructed), crimson halo, pre-click spotlight + dimming scrim + floating action chip
+//   - Outputs crisp H.264 MP4s (apps/docs/public/media/demo-*.mp4) + companion 30 FPS
+//     animated WebPs (/mnt/nvme-wd/agy/target/atlas/walkthrough-webp/demo-*.webp)
 //
 // Usage:
 //   node apps/docs/scripts/capture-gifs.mjs
-//   node apps/docs/scripts/capture-gifs.mjs --only demo-cameras-controls,demo-pipeline-graph --sheets /path/to/sheets
-import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+//   node apps/docs/scripts/capture-gifs.mjs --only demo-cameras-controls,demo-ai-models --inspect /path/to/inspect
+
+import { spawn, execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const docsRoot = resolve(__dirname, "..");
-const repoRoot = resolve(docsRoot, "../..");
-const desktopRoot = join(repoRoot, "apps/desktop");
-const outDir = join(docsRoot, "public/media");
-const composerPy = join(__dirname, "compose-studio-gif.py");
-mkdirSync(outDir, { recursive: true });
+const repoRoot = resolve(__dirname, "../../..");
+const desktopDir = join(repoRoot, "apps/desktop");
+const outDir = join(repoRoot, "apps/docs/public/media");
+const composerPy = join(__dirname, "compose-studio-video.py");
+const simEntry = join(__dirname, "sim-frc-camera.mjs");
+
+const args = process.argv.slice(2);
+const argVal = (flag) => {
+  const i = args.indexOf(flag);
+  return i >= 0 ? args[i + 1] : null;
+};
+const onlyArg = argVal("--only");
+const onlySet = onlyArg ? new Set(onlyArg.split(",").map((s) => s.trim()).filter(Boolean)) : null;
+const inspectDir = argVal("--inspect") || null;
+const webpDir = argVal("--webp-dir") || "/mnt/nvme-wd/agy/target/atlas/walkthrough-webp";
 
 const targetRoot = process.env.CARGO_TARGET_DIR || "/mnt/nvme-wd/agy/target/atlas";
-mkdirSync(targetRoot, { recursive: true });
+const bridgeBin = process.env.ATLAS_UI_BRIDGE || join(targetRoot, "ui-bridge/atlas-ui-bridge");
+const distDir = process.env.ATLAS_UI_DIST || join(desktopDir, "dist");
+process.env.PLAYWRIGHT_BROWSERS_PATH ||= join(targetRoot, "ms-playwright");
 
-if (!process.env.PLAYWRIGHT_BROWSERS_PATH) {
-  const candidates = [
-    join(targetRoot, "ms-playwright"),
-    join(targetRoot, "lane-ui/ms-playwright"),
-  ];
-  for (const c of candidates) {
-    if (existsSync(c)) {
-      process.env.PLAYWRIGHT_BROWSERS_PATH = c;
-      break;
-    }
-  }
-}
+if (!existsSync(bridgeBin)) throw new Error(`Missing atlas-ui-bridge binary at ${bridgeBin}`);
+if (!existsSync(join(distDir, "index.html"))) throw new Error(`Missing built Atlas UI at ${distDir}`);
 
-const require = createRequire(join(desktopRoot, "package.json"));
-const { chromium } = require("@playwright/test");
+mkdirSync(outDir, { recursive: true });
+mkdirSync(webpDir, { recursive: true });
+if (inspectDir) mkdirSync(inspectDir, { recursive: true });
 
-// 1.55x supersampled over 824x450 studio viewport so even 1.50x dynamic zoom stays 1:1 native sharp!
-const ATLAS_W = 1276;
-const ATLAS_H = 696;
-const STUDIO_W = 864;
-const STUDIO_H = 518;
+const requireFromDesktop = createRequire(join(desktopDir, "package.json"));
+const { chromium } = requireFromDesktop("@playwright/test");
+
+// Exact v3 HD Studio geometry (1120x672, 16-aligned for libx264 yuv420p)
+const STUDIO_W = 1120;
+const STUDIO_H = 672;
 const CARD_X = 20;
-const CARD_Y = 20;
-const CARD_W = 824;
-const CARD_H = 478;
+const CARD_Y = 16;
+const CARD_W = 1080;
+const CARD_H = 608;
 const HDR_H = 28;
-const DEMO_BOARD_ID = encodeURIComponent("simulated:0123456789abcdef");
+const ATLAS_W = 1440; // 1.333x supersampled over 1080x580 card viewport
+const ATLAS_H = 774;
+const FPS = 30;
+const DT = 1 / FPS;
+const DEMO_BOARD_ID = "simulated:0123456789abcdef";
 
-function parseArg(flag) {
-  const idx = process.argv.indexOf(flag);
-  return idx >= 0 && idx + 1 < process.argv.length ? process.argv[idx + 1] : null;
-}
-
-const onlyArg = parseArg("--only");
-const onlySet = onlyArg
-  ? new Set(
-      onlyArg
-        .split(",")
-        .map((s) => s.trim().replace(/\.gif$/, ""))
-        .filter(Boolean),
-    )
-  : null;
-const sheetsDir = parseArg("--sheets");
-if (sheetsDir) mkdirSync(sheetsDir, { recursive: true });
-
-function findBridgeBin() {
-  const candidates = [
-    join(targetRoot, "ui-bridge/atlas-ui-bridge"),
-    join(targetRoot, "lane-ui/ui-bridge/atlas-ui-bridge"),
-    join(targetRoot, "debug/atlas-ui-bridge"),
-    join(targetRoot, "lane-ui/debug/atlas-ui-bridge"),
-  ];
-  for (const p of candidates) {
-    if (existsSync(p)) return p;
-  }
-  throw new Error(`atlas-ui-bridge binary not found under ${targetRoot}.`);
-}
-
-async function startBridge(dataDir) {
-  const bin = findBridgeBin();
-  const distDir = join(desktopRoot, "dist");
-  const child = spawn(bin, ["--dist", distDir, "--port", "0", "--data", dataDir, "--scene", "demo"], {
-    stdio: ["ignore", "pipe", "pipe"],
+function buildSimFrcBundle() {
+  const bundleOut = join(targetRoot, "tmp-sim-frc-bundle.js");
+  execFileSync("bun", ["build", simEntry, "--target=browser", "--format=iife", "--outfile", bundleOut], {
+    cwd: repoRoot,
+    stdio: "pipe",
   });
-  const url = await new Promise((res, rej) => {
-    let out = "";
-    let err = "";
-    const timer = setTimeout(() => rej(new Error(`atlas-ui-bridge timed out:\n${out}\n${err}`)), 20000);
-    child.stdout.on("data", (d) => {
-      out += d.toString();
-      const m = out.match(/http:\/\/127\.0\.0\.1:\d+/);
-      if (m) {
+  const js = readFileSync(bundleOut, "utf8");
+  rmSync(bundleOut, { force: true });
+  return js;
+}
+
+function startBridge(dataDir) {
+  return new Promise((resolveReady, rejectReady) => {
+    const child = spawn(
+      bridgeBin,
+      ["--dist", distDir, "--scene", "demo", "--port", "0", "--data", dataDir],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    let buf = "";
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        child.kill("SIGKILL");
+        rejectReady(new Error("Timed out waiting for atlas-ui-bridge"));
+      }
+    }, 15000);
+    child.stdout.on("data", (chunk) => {
+      buf += chunk.toString();
+      const m = buf.match(/http:\/\/127\.0\.0\.1:\d+/);
+      if (m && !settled) {
+        settled = true;
         clearTimeout(timer);
-        res(m[0]);
+        resolveReady({
+          url: m[0],
+          stop: () => {
+            try {
+              child.kill("SIGTERM");
+            } catch {}
+          },
+        });
       }
     });
-    child.stderr.on("data", (d) => {
-      err += d.toString();
+    child.stderr.on("data", (chunk) => {
+      buf += chunk.toString();
     });
     child.on("exit", (code) => {
-      clearTimeout(timer);
-      rej(new Error(`atlas-ui-bridge exited ${code}:\n${out}\n${err}`));
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        rejectReady(new Error(`atlas-ui-bridge exited early (${code}): ${buf}`));
+      }
     });
   });
-  return {
-    url,
-    stop: () => {
-      try {
-        child.kill("SIGTERM");
-      } catch {}
-    },
-  };
 }
 
+// ---------------------------------------------------------------------------
+// Studio Chrome Layer Templates (1120x672 with dedicated 38px bottom footer)
+// ---------------------------------------------------------------------------
 const STUDIO_BG_HTML = (workflowBadge) => `<!doctype html>
-<html>
-<head>
-<meta charset="utf-8" />
-<style>
+<html><head><meta charset="utf-8"><style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
-    width: ${STUDIO_W}px;
-    height: ${STUDIO_H}px;
-    overflow: hidden;
-    background: #090c12;
+    width: ${STUDIO_W}px; height: ${STUDIO_H}px; overflow: hidden;
     font-family: "Inter", "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    -webkit-font-smoothing: antialiased;
-  }
-  .stage {
-    position: relative;
-    width: ${STUDIO_W}px;
-    height: ${STUDIO_H}px;
     background:
-      radial-gradient(ellipse 74% 50% at 50% -4%, rgba(225, 29, 72, 0.30) 0%, rgba(225, 29, 72, 0.08) 40%, transparent 72%),
-      radial-gradient(ellipse 95% 88% at 50% 108%, #151c2c 0%, #0d121c 54%, #090c12 100%);
+      radial-gradient(ellipse 68% 58% at 14% 0%, rgba(225, 29, 72, 0.24) 0%, rgba(225, 29, 72, 0.05) 48%, transparent 72%),
+      radial-gradient(ellipse 62% 52% at 88% 100%, rgba(190, 18, 60, 0.20) 0%, rgba(15, 23, 42, 0.08) 54%, transparent 76%),
+      linear-gradient(155deg, #0c1018 0%, #070a10 52%, #110a11 100%);
+    position: relative;
   }
-  .stage::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    background-image: radial-gradient(rgba(255, 255, 255, 0.04) 1px, transparent 1px);
-    background-size: 20px 20px;
-    mask-image: radial-gradient(ellipse 84% 76% at 50% 50%, black 22%, transparent 92%);
+  .grid {
+    position: absolute; inset: 0;
+    background-image:
+      linear-gradient(rgba(148, 163, 184, 0.032) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(148, 163, 184, 0.032) 1px, transparent 1px);
+    background-size: 32px 32px;
   }
-  .card {
-    position: absolute;
-    left: ${CARD_X}px;
-    top: ${CARD_Y}px;
-    width: ${CARD_W}px;
-    height: ${CARD_H}px;
+  .shadow {
+    position: absolute; left: ${CARD_X}px; top: ${CARD_Y}px; width: ${CARD_W}px; height: ${CARD_H}px;
     border-radius: 14px;
-    background: #0d1118;
-    box-shadow:
-      0 24px 58px rgba(0, 0, 0, 0.74),
-      0 6px 18px rgba(0, 0, 0, 0.48),
-      0 0 40px rgba(225, 29, 72, 0.12);
+    box-shadow: 0 24px 58px rgba(0, 0, 0, 0.84), 0 0 0 1px rgba(255, 255, 255, 0.08), 0 0 42px rgba(225, 29, 72, 0.14);
+    background: #0b0e14;
     overflow: hidden;
   }
   .hdr {
-    height: ${HDR_H}px;
-    padding: 0 13px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    background: linear-gradient(180deg, #151c29 0%, #0e131d 100%);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+    height: ${HDR_H}px; width: 100%;
+    background: linear-gradient(180deg, #171c27 0%, #10141d 100%);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.075);
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 14px;
   }
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    font-size: 10.5px;
-    font-weight: 700;
-    letter-spacing: 0.13em;
-    color: #f1f5f9;
-    text-transform: uppercase;
+  .hdr-l { display: flex; align-items: center; gap: 9px; }
+  .dot {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: #e11d48; box-shadow: 0 0 9px rgba(225, 29, 72, 0.95);
   }
-  .brand .dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: #e11d48;
-    box-shadow: 0 0 9px rgba(225, 29, 72, 0.95), 0 0 2px #fda4af inset;
+  .brand { font-size: 10.5px; font-weight: 700; letter-spacing: 0.11em; color: #f1f5f9; }
+  .sep { color: #475569; font-size: 11px; }
+  .app { font-size: 10.5px; font-weight: 600; letter-spacing: 0.08em; color: #94a3b8; }
+  .badge {
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-size: 9.5px; font-weight: 600; letter-spacing: 0.07em;
+    color: #fecdd3; padding: 2px 10px; border-radius: 999px;
+    background: rgba(225, 29, 72, 0.17); border: 1px solid rgba(225, 29, 72, 0.44);
   }
-  .brand .sep { color: rgba(148, 163, 184, 0.55); font-weight: 400; }
-  .brand .sub { color: #94a3b8; font-weight: 600; }
-  .wf-badge {
-    font-family: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, monospace;
-    font-size: 9.5px;
-    font-weight: 600;
-    letter-spacing: 0.08em;
-    color: #fecdd3;
-    background: rgba(225, 29, 72, 0.15);
-    border: 1px solid rgba(225, 29, 72, 0.38);
-    border-radius: 999px;
-    padding: 2.5px 10px;
-    text-transform: uppercase;
-  }
-</style>
-</head>
-<body>
-  <div class="stage">
-    <div class="card">
-      <div class="hdr">
-        <div class="brand">
-          <span class="dot"></span>
-          <span>PROMETHEUS</span>
-          <span class="sep">·</span>
-          <span class="sub">ATLAS</span>
-        </div>
-        <div class="wf-badge">${workflowBadge}</div>
+</style></head><body>
+  <div class="grid"></div>
+  <div class="shadow">
+    <div class="hdr">
+      <div class="hdr-l">
+        <span class="dot"></span>
+        <span class="brand">PROMETHEUS</span>
+        <span class="sep">·</span>
+        <span class="app">ATLAS</span>
       </div>
+      <span class="badge">${workflowBadge}</span>
     </div>
   </div>
-</body>
-</html>`;
+</body></html>`;
 
 const STUDIO_RIM_HTML = `<!doctype html>
-<html>
-<head>
-<meta charset="utf-8" />
-<style>
+<html><head><meta charset="utf-8"><style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body { width: ${STUDIO_W}px; height: ${STUDIO_H}px; overflow: hidden; background: transparent; }
-  svg { display: block; width: ${STUDIO_W}px; height: ${STUDIO_H}px; }
-</style>
-</head>
-<body>
+  html, body { width: ${STUDIO_W}px; height: ${STUDIO_H}px; background: transparent; overflow: hidden; }
+  svg { width: ${STUDIO_W}px; height: ${STUDIO_H}px; display: block; }
+</style></head><body>
   <svg viewBox="0 0 ${STUDIO_W} ${STUDIO_H}" xmlns="http://www.w3.org/2000/svg">
     <defs>
       <mask id="cut">
-        <rect width="${STUDIO_W}" height="${STUDIO_H}" fill="white" />
-        <rect x="${CARD_X}" y="${CARD_Y}" width="${CARD_W}" height="${CARD_H}" rx="14" ry="14" fill="black" />
+        <rect width="${STUDIO_W}" height="${STUDIO_H}" fill="white"/>
+        <rect x="${CARD_X}" y="${CARD_Y}" width="${CARD_W}" height="${CARD_H}" rx="14" ry="14" fill="black"/>
       </mask>
       <linearGradient id="topGlow" x1="0" y1="0" x2="1" y2="0">
-        <stop offset="0%" stop-color="#fb7185" stop-opacity="0" />
-        <stop offset="50%" stop-color="#fb7185" stop-opacity="0.88" />
-        <stop offset="100%" stop-color="#fb7185" stop-opacity="0" />
+        <stop offset="0%" stop-color="#e11d48" stop-opacity="0"/>
+        <stop offset="50%" stop-color="#fb7185" stop-opacity="0.72"/>
+        <stop offset="100%" stop-color="#e11d48" stop-opacity="0"/>
       </linearGradient>
     </defs>
-    <rect x="${CARD_X - 2}" y="${CARD_Y + CARD_H - 18}" width="${CARD_W + 4}" height="22" fill="#0d121c" mask="url(#cut)" />
-    <rect x="${CARD_X + 0.5}" y="${CARD_Y + 0.5}" width="${CARD_W - 1}" height="${CARD_H - 1}" rx="14" ry="14" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="1" />
-    <rect x="${CARD_X + 110}" y="${CARD_Y}" width="${CARD_W - 220}" height="1.5" fill="url(#topGlow)" />
+    <rect x="${CARD_X - 2}" y="${CARD_Y - 2}" width="${CARD_W + 4}" height="${CARD_H + 4}" fill="#090c13" mask="url(#cut)"/>
+    <rect x="${CARD_X + 0.5}" y="${CARD_Y + 0.5}" width="${CARD_W - 1}" height="${CARD_H - 1}" rx="14" ry="14"
+          fill="none" stroke="rgba(255,255,255,0.13)" stroke-width="1"/>
+    <rect x="${CARD_X + 180}" y="${CARD_Y}" width="${CARD_W - 360}" height="1.5" fill="url(#topGlow)"/>
   </svg>
-</body>
-</html>`;
+</body></html>`;
 
+// Dedicated 38px Studio Footer Pill BELOW the Atlas card (y=628..666) — ZERO UI overlap!
 const STUDIO_PILL_HTML = (stepNum, stepText) => `<!doctype html>
-<html>
-<head>
-<meta charset="utf-8" />
-<style>
+<html><head><meta charset="utf-8"><style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
-    width: ${STUDIO_W}px;
-    height: ${STUDIO_H}px;
-    overflow: hidden;
-    background: transparent;
+    width: ${STUDIO_W}px; height: ${STUDIO_H}px; background: transparent; overflow: hidden;
     font-family: "Inter", "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    -webkit-font-smoothing: antialiased;
   }
-  .pill-wrap {
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: ${CARD_Y + 13}px;
-    display: flex;
-    justify-content: center;
+  .footer-bar {
+    position: absolute; left: 0; right: 0; bottom: 8px; height: 36px;
+    display: flex; align-items: center; justify-content: center;
   }
-  .step-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 9px;
-    padding: 5.5px 15px 5.5px 9px;
-    border-radius: 999px;
-    background: rgba(9, 12, 18, 0.90);
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    box-shadow:
-      0 10px 28px rgba(0, 0, 0, 0.72),
-      0 0 0 1px rgba(225, 29, 72, 0.28),
-      0 1px 0 rgba(255, 255, 255, 0.14) inset;
-    white-space: nowrap;
+  .pill {
+    display: inline-flex; align-items: center; gap: 11px;
+    padding: 6px 18px 6px 10px; border-radius: 999px;
+    background: rgba(12, 16, 24, 0.94);
+    border: 1px solid rgba(251, 113, 133, 0.36);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    max-width: ${CARD_W - 40}px;
   }
-  .step-num {
-    font-family: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, monospace;
-    font-size: 10.5px;
-    font-weight: 700;
-    color: #ffffff;
-    background: linear-gradient(135deg, #e11d48 0%, #be123c 100%);
-    border-radius: 999px;
-    padding: 2px 8px;
-    letter-spacing: 0.04em;
-    box-shadow: 0 0 10px rgba(225, 29, 72, 0.58);
+  .num {
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-size: 10.5px; font-weight: 700; letter-spacing: 0.05em;
+    color: #fff; background: linear-gradient(135deg, #e11d48 0%, #be123c 100%);
+    padding: 2px 9px; border-radius: 999px;
+    box-shadow: 0 0 12px rgba(225, 29, 72, 0.55);
+    flex-shrink: 0;
   }
-  .step-text {
-    font-size: 12px;
-    font-weight: 600;
-    color: #f8fafc;
-    letter-spacing: -0.01em;
+  .txt {
+    font-size: 12.5px; font-weight: 500; color: #f1f5f9;
+    letter-spacing: 0.005em; white-space: nowrap;
   }
-</style>
-</head>
-<body>
-  <div class="pill-wrap">
-    <div class="step-pill">
-      <span class="step-num">${stepNum}</span>
-      <span class="step-text">${stepText}</span>
-    </div>
+</style></head><body>
+  <div class="footer-bar">
+    <div class="pill"><span class="num">${stepNum}</span><span class="txt">${stepText}</span></div>
   </div>
-</body>
-</html>`;
+</body></html>`;
 
 // ---------------------------------------------------------------------------
-// Realistic 3D-Perspective Simulated FRC 2026 Vision Feeds
-// ---------------------------------------------------------------------------
-async function installSimulatedVisionFeed(page, mode) {
-  await page.evaluate((simMode) => {
-    window.__pdSimMode = simMode;
-    window.__pdSimState = {
-      depthView: "overlay", // "overlay" | "cloud" | "split"
-      orbitYaw: -0.58,
-      orbitPitch: 0.36,
-      capturedCount: 0,
-      coveredZones: new Set(),
-    };
-    if (window.__pdSimLoopInstalled) return;
-    window.__pdSimLoopInstalled = true;
-
-    // Deterministic 6x6 Tag36h11-style high-contrast bit patterns for IDs 14, 18, 24
-    const TAG_BITS = {
-      14: [
-        [1, 0, 1, 1, 0, 1],
-        [0, 1, 1, 0, 1, 0],
-        [1, 1, 0, 1, 0, 1],
-        [0, 0, 1, 1, 1, 0],
-        [1, 0, 0, 1, 0, 1],
-        [1, 1, 0, 0, 1, 1],
-      ],
-      18: [
-        [1, 1, 0, 1, 0, 0],
-        [0, 1, 0, 1, 1, 1],
-        [1, 0, 1, 0, 1, 0],
-        [1, 1, 1, 0, 0, 1],
-        [0, 1, 0, 1, 1, 0],
-        [1, 0, 1, 1, 0, 1],
-      ],
-      24: [
-        [0, 1, 1, 0, 1, 1],
-        [1, 0, 1, 1, 0, 0],
-        [0, 1, 0, 1, 1, 1],
-        [1, 1, 0, 0, 1, 0],
-        [0, 0, 1, 1, 0, 1],
-        [1, 1, 1, 0, 1, 0],
-      ],
-    };
-
-    function turboColor(t) {
-      const x = Math.max(0, Math.min(1, t));
-      const r = Math.round(255 * Math.max(0, Math.min(1, 0.1357 + x * (4.615 + x * (-42.66 + x * (132.13 + x * (-152.94 + x * 59.28)))))));
-      const g = Math.round(255 * Math.max(0, Math.min(1, 0.0914 + x * (2.194 + x * (4.842 + x * (-14.185 + x * (4.277 + x * 2.829)))))));
-      const b = Math.round(255 * Math.max(0, Math.min(1, 0.1066 + x * (12.641 + x * (-60.582 + x * (110.362 + x * (-89.903 + x * 27.348)))))));
-      return [r, g, b];
-    }
-
-    // 3D perspective projector (camera at (camX, camY, camZ) looking slightly forward/down)
-    function makeProj(w, h, camX, camY, camZ, yaw, pitch, fov = 1.05) {
-      const f = (h * 0.5) / Math.tan(fov * 0.5);
-      const cy = Math.cos(yaw), sy = Math.sin(yaw);
-      const cp = Math.cos(pitch), sp = Math.sin(pitch);
-      return (wx, wy, wz) => {
-        const dx = wx - camX;
-        const dy = wy - camY;
-        const dz = wz - camZ;
-        // Rotate yaw around Y, pitch around X
-        const rx = dx * cy + dz * sy;
-        const rz0 = -dx * sy + dz * cy;
-        const ry = dy * cp - rz0 * sp;
-        const rz = dy * sp + rz0 * cp;
-        if (rz <= 0.15) return null;
-        return {
-          x: w * 0.5 + (rx / rz) * f,
-          y: h * 0.5 - (ry / rz) * f,
-          z: rz,
-          scale: f / rz,
-        };
-      };
-    }
-
-    function drawQuad3D(ctx, proj, pts3, fill, stroke, lineW = 1) {
-      const ps = pts3.map((p) => proj(p[0], p[1], p[2]));
-      if (ps.some((p) => !p)) return null;
-      ctx.beginPath();
-      ctx.moveTo(ps[0].x, ps[0].y);
-      for (let i = 1; i < ps.length; i++) ctx.lineTo(ps[i].x, ps[i].y);
-      ctx.closePath();
-      if (fill) {
-        ctx.fillStyle = fill;
-        ctx.fill();
-      }
-      if (stroke) {
-        ctx.strokeStyle = stroke;
-        ctx.lineWidth = lineW;
-        ctx.stroke();
-      }
-      return ps;
-    }
-
-    function bilerp(quad, u, v) {
-      const x =
-        (1 - u) * (1 - v) * quad[0].x +
-        u * (1 - v) * quad[1].x +
-        u * v * quad[2].x +
-        (1 - u) * v * quad[3].x;
-      const y =
-        (1 - u) * (1 - v) * quad[0].y +
-        u * (1 - v) * quad[1].y +
-        u * v * quad[2].y +
-        (1 - u) * v * quad[3].y;
-      return { x, y };
-    }
-
-    function drawAprilTag3D(ctx, proj, cx, cy, cz, size, faceYaw, id, showOverlay) {
-      const hs = size * 0.5;
-      const c = Math.cos(faceYaw), s = Math.sin(faceYaw);
-      const pt = (lx, ly, lz = 0) => [cx + lx * c + lz * s, cy + ly, cz - lx * s + lz * c];
-
-      // Outer white quiet border
-      const outer = drawQuad3D(ctx, proj, [pt(-hs * 1.18, hs * 1.18), pt(hs * 1.18, hs * 1.18), pt(hs * 1.18, -hs * 1.18), pt(-hs * 1.18, -hs * 1.18)], "#f1f5f9", "#94a3b8", 1);
-      if (!outer) return;
-      // Black tag border
-      const inner = drawQuad3D(ctx, proj, [pt(-hs, hs), pt(hs, hs), pt(hs, -hs), pt(-hs, -hs)], "#090b10", null);
-      if (!inner) return;
-      // 6x6 Tag36h11 payload bits
-      const bits = TAG_BITS[id] || TAG_BITS[14];
-      for (let r = 0; r < 6; r++) {
-        for (let col = 0; col < 6; col++) {
-          if (bits[r][col]) {
-            const u0 = (col + 1) / 8, u1 = (col + 2) / 8;
-            const v0 = (r + 1) / 8, v1 = (r + 2) / 8;
-            const q = [bilerp(inner, u0, v0), bilerp(inner, u1, v0), bilerp(inner, u1, v1), bilerp(inner, u0, v1)];
-            ctx.beginPath();
-            ctx.moveTo(q[0].x, q[0].y);
-            ctx.lineTo(q[1].x, q[1].y);
-            ctx.lineTo(q[2].x, q[2].y);
-            ctx.lineTo(q[3].x, q[3].y);
-            ctx.closePath();
-            ctx.fillStyle = "#f8fafc";
-            ctx.fill();
-          }
-        }
-      }
-
-      if (showOverlay) {
-        // Emerald detection quad + glowing corners
-        ctx.save();
-        ctx.strokeStyle = "#10b981";
-        ctx.lineWidth = 2.4;
-        ctx.shadowColor = "rgba(16, 185, 129, 0.75)";
-        ctx.shadowBlur = 8;
-        ctx.beginPath();
-        ctx.moveTo(inner[0].x, inner[0].y);
-        for (let i = 1; i < 4; i++) ctx.lineTo(inner[i].x, inner[i].y);
-        ctx.closePath();
-        ctx.stroke();
-        ctx.shadowBlur = 0;
-
-        for (const p of inner) {
-          ctx.fillStyle = "#34d399";
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, 3.2, 0, Math.PI * 2);
-          ctx.fill();
-        }
-
-        // 3D RGB pose axes projecting out from tag center
-        const o = proj(...pt(0, 0, 0));
-        const ax = proj(...pt(size * 0.72, 0, 0));
-        const ay = proj(...pt(0, size * 0.72, 0));
-        const az = proj(...pt(0, 0, -size * 0.78));
-        if (o && ax && ay && az) {
-          const drawAxis = (dst, col) => {
-            ctx.strokeStyle = col;
-            ctx.lineWidth = 2.6;
-            ctx.beginPath();
-            ctx.moveTo(o.x, o.y);
-            ctx.lineTo(dst.x, dst.y);
-            ctx.stroke();
-          };
-          drawAxis(ax, "#ef4444");
-          drawAxis(ay, "#22c55e");
-          drawAxis(az, "#3b82f6");
-        }
-
-        // Crisp Tag ID + metric range pill
-        const dist = o ? o.z.toFixed(2) : "2.10";
-        const label = `ID ${id} · ${dist}m`;
-        ctx.font = '700 11px "JetBrains Mono", ui-monospace, monospace';
-        const tw = ctx.measureText(label).width;
-        const bx = inner[0].x - 2;
-        const by = inner[0].y - 22;
-        ctx.fillStyle = "rgba(9, 14, 22, 0.88)";
-        ctx.strokeStyle = "#10b981";
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.roundRect(bx, by, tw + 12, 18, 4);
-        ctx.fill();
-        ctx.stroke();
-        ctx.fillStyle = "#a7f3d0";
-        ctx.fillText(label, bx + 6, by + 12.5);
-        ctx.restore();
-      }
-    }
-
-    function drawArenaBackdrop(ctx, w, h, proj, t) {
-      // Arena upper hall & stadium lights
-      const sky = ctx.createLinearGradient(0, 0, 0, h * 0.56);
-      sky.addColorStop(0, "#0b1019");
-      sky.addColorStop(0.65, "#151d2d");
-      sky.addColorStop(1, "#1e293b");
-      ctx.fillStyle = sky;
-      ctx.fillRect(0, 0, w, h);
-
-      // Overhead stadium light fixtures (subtle warm-white bloom)
-      for (const lx of [-2.4, 0.0, 2.4]) {
-        const lp = proj(lx, 3.1, 7.2);
-        if (lp) {
-          const g = ctx.createRadialGradient(lp.x, lp.y, 2, lp.x, lp.y, 75);
-          g.addColorStop(0, "rgba(226, 232, 240, 0.45)");
-          g.addColorStop(0.35, "rgba(148, 163, 184, 0.12)");
-          g.addColorStop(1, "rgba(15, 23, 42, 0)");
-          ctx.fillStyle = g;
-          ctx.fillRect(lp.x - 80, lp.y - 80, 160, 160);
-        }
-      }
-
-      // Competition charcoal carpet floor (y = 0)
-      drawQuad3D(ctx, proj, [[-5.5, 0, 0.3], [5.5, 0, 0.3], [5.5, 0, 9.5], [-5.5, 0, 9.5]], "#242933", null);
-
-      // Subtle carpet fiber sheen & metric grid lines
-      ctx.strokeStyle = "rgba(148, 163, 184, 0.14)";
-      ctx.lineWidth = 1;
-      for (let z = 1; z <= 8; z += 0.8) {
-        const a = proj(-4.5, 0, z), b = proj(4.5, 0, z);
-        if (a && b) {
-          ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
-        }
-      }
-      for (let x = -4; x <= 4; x += 0.8) {
-        const a = proj(x, 0, 0.4), b = proj(x, 0, 8.5);
-        if (a && b) {
-          ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
-        }
-      }
-
-      // Crisp FRC Blue Alliance starting & reef zone tape lines
-      drawQuad3D(ctx, proj, [[-3.8, 0.002, 1.85], [3.8, 0.002, 1.85], [3.8, 0.002, 1.92], [-3.8, 0.002, 1.92]], "rgba(59, 130, 246, 0.72)", null);
-      drawQuad3D(ctx, proj, [[-3.8, 0.002, 3.65], [3.8, 0.002, 3.65], [3.8, 0.002, 3.71], [-3.8, 0.002, 3.71]], "rgba(241, 245, 249, 0.65)", null);
-
-      // Far Blue Alliance Driver Station Wall + polycarbonate plexiglass + red/blue stanchions
-      drawQuad3D(ctx, proj, [[-5.2, 0, 6.2], [5.2, 0, 6.2], [5.2, 1.15, 6.2], [-5.2, 1.15, 6.2]], "#1d3557", "#3b82f6", 1.5);
-      drawQuad3D(ctx, proj, [[-5.2, 1.15, 6.2], [5.2, 1.15, 6.2], [5.2, 2.25, 6.2], [-5.2, 2.25, 6.2]], "rgba(148, 163, 184, 0.12)", "rgba(203, 213, 225, 0.28)", 1);
-      for (const sx of [-3.4, -1.7, 0, 1.7, 3.4]) {
-        drawQuad3D(ctx, proj, [[sx - 0.04, 0, 6.18], [sx + 0.04, 0, 6.18], [sx + 0.04, 2.25, 6.18], [sx - 0.04, 2.25, 6.18]], "#334155", null);
-      }
-
-      // 2026 FRC Hexagonal Reef / Scoring Tower (center-left & center-right angled faces)
-      // Base plinth
-      drawQuad3D(ctx, proj, [[-0.78, 0, 2.75], [0.78, 0, 2.75], [0.78, 0.72, 2.75], [-0.78, 0.72, 2.75]], "#253042", "#475569", 1.5);
-      drawQuad3D(ctx, proj, [[-1.32, 0, 3.35], [-0.78, 0, 2.75], [-0.78, 0.72, 2.75], [-1.32, 0.72, 3.35]], "#1c2534", "#334155", 1.2);
-      drawQuad3D(ctx, proj, [[0.78, 0, 2.75], [1.32, 0, 3.35], [1.32, 0.72, 3.35], [0.78, 0.72, 2.75]], "#1c2534", "#334155", 1.2);
-      // Reef top deck + magenta/purple & coral scoring branches
-      drawQuad3D(ctx, proj, [[-0.78, 0.72, 2.75], [0.78, 0.72, 2.75], [1.32, 0.72, 3.35], [-1.32, 0.72, 3.35]], "#334155", "#64748b", 1);
-      // Center vertical reef column (authentic brushed dark-slate polycarbonate & aluminum coral branches)
-      drawQuad3D(ctx, proj, [[-0.24, 0.72, 3.15], [0.24, 0.72, 3.15], [0.24, 1.88, 3.15], [-0.24, 1.88, 3.15]], "#2b3648", "#64748b", 1.5);
-      drawQuad3D(ctx, proj, [[-0.08, 0.78, 3.13], [0.08, 0.78, 3.13], [0.08, 1.82, 3.13], [-0.08, 1.82, 3.13]], "#1e293b", "#475569", 1.0);
-      for (const bx of [-0.46, 0.46]) {
-        const p0 = proj(bx * 0.48, 1.12, 3.1);
-        const p1 = proj(bx, 1.56, 2.94);
-        const p2 = proj(bx * 0.52, 1.48, 3.1);
-        const p3 = proj(bx * 0.92, 1.84, 2.96);
-        if (p0 && p1) {
-          ctx.strokeStyle = "#cbd5e1";
-          ctx.lineWidth = 4.5;
-          ctx.lineCap = "round";
-          ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.stroke();
-        }
-        if (p2 && p3) {
-          ctx.strokeStyle = "#94a3b8";
-          ctx.lineWidth = 4;
-          ctx.lineCap = "round";
-          ctx.beginPath(); ctx.moveTo(p2.x, p2.y); ctx.lineTo(p3.x, p3.y); ctx.stroke();
-        }
-      }
-      // Subtle blue alliance LED accent strip along reef base
-      drawQuad3D(ctx, proj, [[-0.76, 0.67, 2.74], [0.76, 0.67, 2.74], [0.76, 0.71, 2.74], [-0.76, 0.71, 2.74]], "#3b82f6", null);
-
-      // Subtle optical camera vignette
-      const vig = ctx.createRadialGradient(w * 0.5, h * 0.5, h * 0.35, w * 0.5, h * 0.5, w * 0.72);
-      vig.addColorStop(0, "rgba(0,0,0,0)");
-      vig.addColorStop(1, "rgba(4, 7, 13, 0.42)");
-      ctx.fillStyle = vig;
-      ctx.fillRect(0, 0, w, h);
-    }
-
-    function renderAprilTagFrame(ctx, w, h, t, showOverlay) {
-      const camX = Math.sin(t * 0.75) * 0.42;
-      const camZ = 0.25 + Math.sin(t * 0.48) * 0.18;
-      const yaw = -camX * 0.14;
-      const proj = makeProj(w, h, camX, 0.62, camZ, yaw, -0.04, 0.98);
-      drawArenaBackdrop(ctx, w, h, proj, t);
-
-      // 3 sharp FRC AprilTags on Reef & Alliance wall
-      drawAprilTag3D(ctx, proj, 0.0, 0.42, 2.72, 0.22, 0.0, 14, showOverlay);
-      drawAprilTag3D(ctx, proj, -1.04, 0.42, 3.04, 0.22, -0.74, 18, showOverlay);
-      drawAprilTag3D(ctx, proj, 1.45, 0.85, 5.95, 0.34, 0.0, 24, showOverlay);
-
-      // Crisp corner camera metadata watermark
-      ctx.font = '600 10.5px "JetBrains Mono", ui-monospace, monospace';
-      ctx.fillStyle = "rgba(15, 23, 42, 0.78)";
-      ctx.beginPath(); ctx.roundRect(10, 10, 224, 22, 5); ctx.fill();
-      ctx.fillStyle = "#34d399";
-      ctx.beginPath(); ctx.arc(21, 21, 3.5, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = "#e2e8f0";
-      ctx.fillText("raze-front · 1280×800 · 120 FPS", 31, 24.5);
-    }
-
-    function drawDetectionBox(ctx, x, y, bw, bh, label, color) {
-      ctx.save();
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 2.2;
-      ctx.fillStyle = color.replace("1)", "0.10)");
-      ctx.beginPath();
-      ctx.roundRect(x, y, bw, bh, 5);
-      ctx.fill();
-      ctx.stroke();
-
-      // Corner accent ticks
-      const k = Math.min(12, bw * 0.25, bh * 0.25);
-      ctx.lineWidth = 3.2;
-      ctx.beginPath();
-      ctx.moveTo(x, y + k); ctx.lineTo(x, y); ctx.lineTo(x + k, y);
-      ctx.moveTo(x + bw - k, y); ctx.lineTo(x + bw, y); ctx.lineTo(x + bw, y + k);
-      ctx.moveTo(x, y + bh - k); ctx.lineTo(x, y + bh); ctx.lineTo(x + k, y + bh);
-      ctx.moveTo(x + bw - k, y + bh); ctx.lineTo(x + bw, y + bh); ctx.lineTo(x + bw, y + bh - k);
-      ctx.stroke();
-
-      // Confidence badge pill
-      ctx.font = '700 11px "JetBrains Mono", ui-monospace, monospace';
-      const tw = ctx.measureText(label).width;
-      const py = Math.max(4, y - 21);
-      ctx.fillStyle = "rgba(9, 12, 18, 0.90)";
-      ctx.beginPath();
-      ctx.roundRect(x, py, tw + 12, 19, 4);
-      ctx.fill();
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
-      ctx.fillStyle = "#ffffff";
-      ctx.fillText(label, x + 6, py + 13);
-      ctx.restore();
-    }
-
-    function renderAiModelsFrame(ctx, w, h, t, showOverlay) {
-      const camX = Math.sin(t * 0.6) * 0.24;
-      const proj = makeProj(w, h, camX, 0.74, 0.1, -camX * 0.1, -0.14, 1.0);
-      drawArenaBackdrop(ctx, w, h, proj, t);
-
-      // 1. Opposing Blue-Bumper Swerve Robot gliding smoothly across mid-field
-      const rx = 0.72 + Math.sin(t * 0.9) * 0.36;
-      const rz = 3.65 + Math.cos(t * 0.7) * 0.22;
-      drawQuad3D(ctx, proj, [[rx - 0.36, 0.04, rz - 0.36], [rx + 0.36, 0.04, rz - 0.36], [rx + 0.36, 0.22, rz - 0.36], [rx - 0.36, 0.22, rz - 0.36]], "#2563eb", "#60a5fa", 1.5);
-      drawQuad3D(ctx, proj, [[rx - 0.36, 0.22, rz - 0.36], [rx + 0.36, 0.22, rz - 0.36], [rx + 0.36, 0.22, rz + 0.36], [rx - 0.36, 0.22, rz + 0.36]], "#1e40af", "#3b82f6", 1);
-      drawQuad3D(ctx, proj, [[rx - 0.24, 0.22, rz - 0.2], [rx + 0.24, 0.22, rz - 0.2], [rx + 0.24, 0.62, rz - 0.2], [rx - 0.24, 0.62, rz - 0.2]], "#334155", "#94a3b8", 1.2);
-      const rTL = proj(rx - 0.4, 0.66, rz - 0.36);
-      const rBR = proj(rx + 0.4, 0.02, rz - 0.36);
-
-      // 2. Teal Algae Sphere rolling gently on left carpet
-      const ax = -0.68 + Math.sin(t * 1.1) * 0.18;
-      const az = 2.15 + Math.cos(t * 0.8) * 0.12;
-      const ap = proj(ax, 0.20, az);
-      if (ap) {
-        const rad = Math.max(12, 0.20 * ap.scale);
-        // Shadow
-        ctx.fillStyle = "rgba(0,0,0,0.45)";
-        ctx.beginPath(); ctx.ellipse(ap.x, ap.y + rad * 0.85, rad * 0.95, rad * 0.28, 0, 0, Math.PI * 2); ctx.fill();
-        // 3D shaded sphere
-        const sg = ctx.createRadialGradient(ap.x - rad * 0.32, ap.y - rad * 0.32, rad * 0.12, ap.x, ap.y, rad);
-        sg.addColorStop(0, "#99f6e4");
-        sg.addColorStop(0.45, "#14b8a6");
-        sg.addColorStop(1, "#0f766e");
-        ctx.fillStyle = sg;
-        ctx.beginPath(); ctx.arc(ap.x, ap.y, rad, 0, Math.PI * 2); ctx.fill();
-        if (showOverlay) {
-          drawDetectionBox(ctx, ap.x - rad - 5, ap.y - rad - 5, rad * 2 + 10, rad * 2 + 10, "algae 94%", "rgba(20, 184, 166, 1)");
-        }
-      }
-
-      // 3. Bright Orange Coral / Note game piece in foreground center-right
-      const cx = 0.18 + Math.cos(t * 1.0) * 0.16;
-      const cz = 1.65 + Math.sin(t * 0.9) * 0.10;
-      const cp = proj(cx, 0.09, cz);
-      if (cp) {
-        const rw = Math.max(22, 0.22 * cp.scale);
-        const rh = Math.max(11, 0.095 * cp.scale);
-        ctx.fillStyle = "rgba(0,0,0,0.45)";
-        ctx.beginPath(); ctx.ellipse(cp.x, cp.y + rh * 0.8, rw * 1.05, rh * 0.45, 0, 0, Math.PI * 2); ctx.fill();
-        const cg = ctx.createLinearGradient(cp.x, cp.y - rh, cp.x, cp.y + rh);
-        cg.addColorStop(0, "#fdba74");
-        cg.addColorStop(0.42, "#f97316");
-        cg.addColorStop(1, "#c2410c");
-        ctx.fillStyle = cg;
-        ctx.beginPath(); ctx.roundRect(cp.x - rw, cp.y - rh, rw * 2, rh * 2, rh); ctx.fill();
-        ctx.strokeStyle = "#fed7aa";
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
-        if (showOverlay) {
-          drawDetectionBox(ctx, cp.x - rw - 6, cp.y - rh - 6, rw * 2 + 12, rh * 2 + 12, "coral 96%", "rgba(249, 115, 22, 1)");
-        }
-      }
-
-      if (showOverlay && rTL && rBR) {
-        drawDetectionBox(ctx, rTL.x, rTL.y, Math.max(40, rBR.x - rTL.x), Math.max(40, rBR.y - rTL.y), "robot 92%", "rgba(59, 130, 246, 1)");
-      }
-
-      // Crisp live AI stage metrics strip in top-left
-      ctx.font = '600 10.5px "JetBrains Mono", ui-monospace, monospace';
-      ctx.fillStyle = "rgba(9, 12, 18, 0.84)";
-      ctx.beginPath(); ctx.roundRect(10, 10, 342, 22, 5); ctx.fill();
-      ctx.fillStyle = "#10b981";
-      ctx.beginPath(); ctx.arc(21, 21, 3.5, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = "#e2e8f0";
-      ctx.fillText("YOLOv8n INT8 · NEON · H2D 0.2ms · Invoke 4.1ms · 120 FPS", 31, 24.5);
-    }
-
-    // Precompute clean FRC 2026 stereo 3D point cloud (Reef + Swerve Robot + Game Pieces)
-    const FRC_CLOUD = (() => {
-      const pts = [];
-      // Floor grid points (light sparse carpet)
-      for (let x = -2.2; x <= 2.2; x += 0.14) {
-        for (let z = 0.8; z <= 4.4; z += 0.14) {
-          pts.push([x, 0.0, z]);
-        }
-      }
-      // FRC 2026 Hexagonal Reef base + center scoring tower (dense points)
-      for (let x = -0.75; x <= 0.75; x += 0.045) {
-        for (let y = 0.04; y <= 0.74; y += 0.045) {
-          pts.push([x, y, 2.55]);
-        }
-      }
-      for (let k = 0; k <= 14; k++) {
-        const u = k / 14;
-        for (let y = 0.04; y <= 0.74; y += 0.05) {
-          pts.push([-0.75 - u * 0.52, y, 2.55 + u * 0.62]);
-          pts.push([0.75 + u * 0.52, y, 2.55 + u * 0.62]);
-        }
-      }
-      // Reef central tower & coral branches
-      for (let x = -0.22; x <= 0.22; x += 0.04) {
-        for (let y = 0.74; y <= 1.78; y += 0.045) {
-          pts.push([x, y, 2.95]);
-          pts.push([x, y, 3.22]);
-        }
-      }
-      // Opposing Swerve Robot at right-foreground
-      for (let x = 0.68; x <= 1.38; x += 0.045) {
-        for (let y = 0.05; y <= 0.25; y += 0.045) {
-          pts.push([x, y, 1.55]);
-        }
-        for (let z = 1.55; z <= 2.22; z += 0.05) {
-          pts.push([x, 0.25, z]);
-        }
-      }
-      for (let x = 0.80; x <= 1.26; x += 0.05) {
-        for (let y = 0.26; y <= 0.66; y += 0.05) {
-          pts.push([x, y, 1.72]);
-        }
-      }
-      // Foreground Coral & Algae game pieces
-      for (let a = 0; a < Math.PI * 2; a += 0.28) {
-        for (let b = -1.2; b <= 1.2; b += 0.3) {
-          const r = 0.18;
-          pts.push([-0.68 + r * Math.cos(b) * Math.cos(a), 0.18 + r * Math.sin(b), 1.42 + r * Math.cos(b) * Math.sin(a)]);
-        }
-      }
-      for (let lx = -0.22; lx <= 0.22; lx += 0.04) {
-        for (let a = 0; a < Math.PI * 2; a += 0.45) {
-          pts.push([0.06 + lx, 0.09 + 0.085 * Math.sin(a), 1.18 + 0.085 * Math.cos(a)]);
-        }
-      }
-      return pts;
-    })();
-
-    function renderDepth3DCanvas(ctx, w, h, t) {
-      const st = window.__pdSimState;
-      if (st.depthView === "overlay") {
-        // Real-looking FRC arena camera view + smooth Turbo metric depth heatmap overlay!
-        const proj = makeProj(w, h, Math.sin(t * 0.5) * 0.18, 0.66, 0.1, 0, -0.08, 1.0);
-        drawArenaBackdrop(ctx, w, h, proj, t);
-        // Project depth points with soft Turbo translucent depth blobs over scene
-        ctx.save();
-        ctx.globalAlpha = 0.56;
-        for (const [px, py, pz] of FRC_CLOUD) {
-          const p = proj(px, py, pz);
-          if (!p) continue;
-          const norm = 1.0 - Math.max(0, Math.min(1, (pz - 0.7) / 3.8));
-          const [r, g, b] = turboColor(norm);
-          const sz = Math.max(3, Math.min(14, 18 / p.z));
-          ctx.fillStyle = `rgb(${r},${g},${b})`;
-          ctx.fillRect(p.x - sz * 0.5, p.y - sz * 0.5, sz, sz);
-        }
-        ctx.restore();
-      } else {
-        // Crisp dark 3D studio point cloud with orbitable camera & metric range rings!
-        const bg = ctx.createRadialGradient(w * 0.5, h * 0.45, 20, w * 0.5, h * 0.5, w * 0.72);
-        bg.addColorStop(0, "#121824");
-        bg.addColorStop(1, "#080b11");
-        ctx.fillStyle = bg;
-        ctx.fillRect(0, 0, w, h);
-
-        const yaw = st.orbitYaw + Math.sin(t * 0.35) * 0.05;
-        const pitch = st.orbitPitch;
-        const dist = 3.9;
-        const cx = 0.05, cy = 0.48, cz = 2.15;
-        const camX = cx + dist * Math.sin(yaw) * Math.cos(pitch);
-        const camY = cy + dist * Math.sin(pitch) + 0.55;
-        const camZ = cz - dist * Math.cos(yaw) * Math.cos(pitch);
-
-        // Look-at orthonormal basis
-        const fx = cx - camX, fy = cy - camY, fz = cz - camZ;
-        const fl = Math.hypot(fx, fy, fz);
-        const zx = fx / fl, zy = fy / fl, zz = fz / fl;
-        const rx0 = -zz, rz0 = zx;
-        const rl = Math.hypot(rx0, rz0) || 1;
-        const xx = rx0 / rl, xy = 0, xz = rz0 / rl;
-        const yx = zy * xz - zz * xy;
-        const yy = zz * xx - zx * xz;
-        const yz = zx * xy - zy * xx;
-        const flen = h * 0.92;
-
-        const proj3 = (wx, wy, wz) => {
-          const dx = wx - camX, dy = wy - camY, dz = wz - camZ;
-          const pz = dx * zx + dy * zy + dz * zz;
-          if (pz <= 0.15) return null;
-          const px = dx * xx + dy * xy + dz * xz;
-          const py = dx * yx + dy * yy + dz * yz;
-          return { x: w * 0.5 + (px / pz) * flen, y: h * 0.5 - (py / pz) * flen, z: pz };
-        };
-
-        // Concentric metric range rings (1m, 2m, 3m, 4m)
-        ctx.strokeStyle = "rgba(148, 163, 184, 0.16)";
-        ctx.lineWidth = 1;
-        for (const rad of [1, 2, 3, 4]) {
-          ctx.beginPath();
-          let started = false;
-          for (let a = -1.25; a <= 1.25; a += 0.08) {
-            const p = proj3(rad * Math.sin(a), 0, rad * Math.cos(a));
-            if (p) {
-              if (!started) { ctx.moveTo(p.x, p.y); started = true; }
-              else ctx.lineTo(p.x, p.y);
-            }
-          }
-          ctx.stroke();
-        }
-        // Camera frustum wireframe at origin
-        const camO = proj3(0, 0.35, 0.15);
-        const fCorners = [[-0.55, 0.72, 1.0], [0.55, 0.72, 1.0], [0.55, 0.02, 1.0], [-0.55, 0.02, 1.0]].map((c) => proj3(...c));
-        if (camO && fCorners.every(Boolean)) {
-          ctx.strokeStyle = "rgba(251, 113, 133, 0.72)";
-          ctx.lineWidth = 1.5;
-          for (const fc of fCorners) {
-            ctx.beginPath(); ctx.moveTo(camO.x, camO.y); ctx.lineTo(fc.x, fc.y); ctx.stroke();
-          }
-          ctx.beginPath();
-          ctx.moveTo(fCorners[0].x, fCorners[0].y);
-          for (let i = 1; i < 4; i++) ctx.lineTo(fCorners[i].x, fCorners[i].y);
-          ctx.closePath(); ctx.stroke();
-        }
-
-        // Depth-sorted Turbo point cloud
-        for (const [wx, wy, wz] of FRC_CLOUD) {
-          const p = proj3(wx, wy, wz);
-          if (!p) continue;
-          const norm = 1.0 - Math.max(0, Math.min(1, (wz - 0.7) / 3.8));
-          const [r, g, b] = turboColor(norm);
-          const ptSz = Math.max(2.0, Math.min(4.2, 8.2 / p.z));
-          ctx.fillStyle = `rgb(${r},${g},${b})`;
-          ctx.fillRect(p.x - ptSz * 0.5, p.y - ptSz * 0.5, ptSz, ptSz);
-        }
-      }
-
-      // Crisp HUD & Turbo color legend
-      ctx.font = '600 10.5px "JetBrains Mono", ui-monospace, monospace';
-      ctx.fillStyle = "rgba(9, 12, 18, 0.84)";
-      ctx.beginPath(); ctx.roundRect(10, 10, 298, 22, 5); ctx.fill();
-      ctx.fillStyle = "#10b981";
-      ctx.beginPath(); ctx.arc(21, 21, 3.5, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = "#e2e8f0";
-      ctx.fillText(
-        st.depthView === "overlay"
-          ? "STEREO DEPTH OVERLAY · 30,000 pts · TURBO"
-          : "3D STEREO POINT CLOUD · 30,000 pts · 0.2–6.0 m",
-        31,
-        24.5,
-      );
-      // Legend bar bottom-right
-      const lx = w - 186, ly = h - 26;
-      ctx.fillStyle = "rgba(9, 12, 18, 0.84)";
-      ctx.beginPath(); ctx.roundRect(lx - 6, ly - 5, 182, 20, 4); ctx.fill();
-      const lg = ctx.createLinearGradient(lx + 34, 0, lx + 128, 0);
-      lg.addColorStop(0, "#e11d48");
-      lg.addColorStop(0.35, "#f59e0b");
-      lg.addColorStop(0.65, "#10b981");
-      lg.addColorStop(1, "#2563eb");
-      ctx.fillStyle = lg;
-      ctx.fillRect(lx + 34, ly + 1, 94, 7);
-      ctx.fillStyle = "#cbd5e1";
-      ctx.font = '600 9.5px "JetBrains Mono", ui-monospace, monospace';
-      ctx.fillText("0.2m", lx + 2, ly + 8.5);
-      ctx.fillText("6.0m", lx + 134, ly + 8.5);
-    }
-
-    function renderCharucoFrame(ctx, w, h, t) {
-      // Clean well-lit pit bench backdrop
-      const bg = ctx.createRadialGradient(w * 0.5, h * 0.42, 40, w * 0.5, h * 0.5, w * 0.72);
-      bg.addColorStop(0, "#242c3b");
-      bg.addColorStop(0.65, "#161b26");
-      bg.addColorStop(1, "#0d1118");
-      ctx.fillStyle = bg;
-      ctx.fillRect(0, 0, w, h);
-
-      // Subtle calibration 3x3 coverage zone guide overlay
-      const st = window.__pdSimState;
-      const cw = w / 3, ch = h / 3;
-      for (let zr = 0; zr < 3; zr++) {
-        for (let zc = 0; zc < 3; zc++) {
-          const idx = zr * 3 + zc;
-          const lit = st.coveredZones.has(idx);
-          ctx.fillStyle = lit ? "rgba(16, 185, 129, 0.10)" : "rgba(148, 163, 184, 0.02)";
-          ctx.fillRect(zc * cw + 2, zr * ch + 2, cw - 4, ch - 4);
-          ctx.strokeStyle = lit ? "rgba(52, 211, 153, 0.40)" : "rgba(148, 163, 184, 0.14)";
-          ctx.lineWidth = 1;
-          ctx.strokeRect(zc * cw + 2, zr * ch + 2, cw - 4, ch - 4);
-        }
-      }
-
-      // Smoothly animate 3D-tilted ChArUco 9x6 calibration plate across distinct FOV poses
-      const phase = t * 0.65;
-      const bx = Math.sin(phase) * 0.48;
-      const by = 0.08 + Math.cos(phase * 1.15) * 0.24;
-      const bz = 1.55 + Math.sin(phase * 0.7) * 0.14;
-      const yaw = Math.sin(phase) * 0.44;
-      const pitch = Math.cos(phase * 1.1) * 0.36;
-
-      // Mark active coverage zone automatically as board glides
-      const zoneC = bx < -0.18 ? 0 : bx > 0.18 ? 2 : 1;
-      const zoneR = by > 0.16 ? 0 : by < -0.02 ? 2 : 1;
-      st.coveredZones.add(zoneR * 3 + zoneC);
-      st.coveredZones.add(4); // center
-
-      const proj = makeProj(w, h, 0, 0.08, 0, 0, 0, 0.95);
-      const cy = Math.cos(yaw), sy = Math.sin(yaw);
-      const cp = Math.cos(pitch), sp = Math.sin(pitch);
-      const bPt = (lx, ly) => {
-        const y1 = ly * cp;
-        const z1 = ly * sp;
-        const x2 = lx * cy + z1 * sy;
-        const z2 = -lx * sy + z1 * cy;
-        return [bx + x2, by + y1, bz + z2];
-      };
-
-      const bw = 0.54, bh = 0.36;
-      // Rigid aluminum backing plate + matte white board
-      drawQuad3D(ctx, proj, [bPt(-bw - 0.04, bh + 0.04), bPt(bw + 0.04, bh + 0.04), bPt(bw + 0.04, -bh - 0.04), bPt(-bw - 0.04, -bh - 0.04)], "#cbd5e1", "#64748b", 2);
-      const boardQ = drawQuad3D(ctx, proj, [bPt(-bw, bh), bPt(bw, bh), bPt(bw, -bh), bPt(-bw, -bh)], "#f8fafc", "#334155", 1);
-      if (boardQ) {
-        const cols = 9, rows = 6;
-        for (let r = 0; r < rows; r++) {
-          for (let c = 0; c < cols; c++) {
-            const u0 = c / cols, u1 = (c + 1) / cols;
-            const v0 = r / rows, v1 = (r + 1) / rows;
-            const sq = [bilerp(boardQ, u0, v0), bilerp(boardQ, u1, v0), bilerp(boardQ, u1, v1), bilerp(boardQ, u0, v1)];
-            if ((r + c) % 2 === 0) {
-              ctx.beginPath();
-              ctx.moveTo(sq[0].x, sq[0].y); ctx.lineTo(sq[1].x, sq[1].y);
-              ctx.lineTo(sq[2].x, sq[2].y); ctx.lineTo(sq[3].x, sq[3].y);
-              ctx.closePath();
-              ctx.fillStyle = "#0f172a";
-              ctx.fill();
-            } else {
-              // Inner ArUco marker inside white square
-              const m0 = 0.16, m1 = 0.84;
-              const mq = [bilerp(sq, m0, m0), bilerp(sq, m1, m0), bilerp(sq, m1, m1), bilerp(sq, m0, m1)];
-              ctx.beginPath();
-              ctx.moveTo(mq[0].x, mq[0].y); ctx.lineTo(mq[1].x, mq[1].y);
-              ctx.lineTo(mq[2].x, mq[2].y); ctx.lineTo(mq[3].x, mq[3].y);
-              ctx.closePath();
-              ctx.fillStyle = "#0f172a";
-              ctx.fill();
-              // Marker white dots
-              const dot = bilerp(mq, 0.35 + ((r * 3 + c) % 3) * 0.15, 0.35 + ((r + c * 2) % 3) * 0.15);
-              ctx.fillStyle = "#f8fafc";
-              ctx.fillRect(dot.x - 2, dot.y - 2, 4, 4);
-            }
-          }
-        }
-        // Crisp emerald detected ChArUco saddle corners (8 x 5 = 40 corners)
-        ctx.strokeStyle = "#10b981";
-        ctx.lineWidth = 1.6;
-        for (let r = 1; r < rows; r++) {
-          for (let c = 1; c < cols; c++) {
-            const cp = bilerp(boardQ, c / cols, r / rows);
-            ctx.beginPath();
-            ctx.moveTo(cp.x - 4, cp.y); ctx.lineTo(cp.x + 4, cp.y);
-            ctx.moveTo(cp.x, cp.y - 4); ctx.lineTo(cp.x, cp.y + 4);
-            ctx.stroke();
-            ctx.fillStyle = "#34d399";
-            ctx.beginPath(); ctx.arc(cp.x, cp.y, 1.8, 0, Math.PI * 2); ctx.fill();
-          }
-        }
-      }
-
-      // Live ChArUco HUD pill
-      ctx.font = '600 10.5px "JetBrains Mono", ui-monospace, monospace';
-      ctx.fillStyle = "rgba(9, 12, 18, 0.86)";
-      ctx.beginPath(); ctx.roundRect(10, 10, 316, 22, 5); ctx.fill();
-      ctx.fillStyle = "#10b981";
-      ctx.beginPath(); ctx.arc(21, 21, 3.5, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = "#a7f3d0";
-      ctx.fillText(`ChArUco 9×6 · 40/40 corners · ${st.coveredZones.size}/9 zones · 0.21 px RMS`, 31, 24.5);
-    }
-
-    function ensureCanvasIn(container, id, zIndex = 1) {
-      let c = container.querySelector(`canvas[data-pd-sim="${id}"]`);
-      if (!c) {
-        if (getComputedStyle(container).position === "static") {
-          container.style.position = "relative";
-        }
-        c = document.createElement("canvas");
-        c.dataset.pdSim = id;
-        c.style.cssText = `position:absolute;inset:0;width:100%;height:100%;z-index:${zIndex};pointer-events:none;border-radius:inherit;`;
-        container.appendChild(c);
-      }
-      const rect = container.getBoundingClientRect();
-      const cw = Math.max(240, Math.round(rect.width));
-      const ch = Math.max(140, Math.round(rect.height));
-      if (c.width !== cw || c.height !== ch) {
-        c.width = cw;
-        c.height = ch;
-      }
-      return c;
-    }
-
-    const t0 = performance.now();
-    let lastDraw = 0;
-    function tick() {
-      const now = performance.now();
-      if (now - lastDraw < 46) {
-        requestAnimationFrame(tick);
-        return;
-      }
-      lastDraw = now;
-      const t = (now - t0) / 1000;
-      const mode = window.__pdSimMode;
-
-      if (mode === "apriltag" || mode === "ai-models") {
-        // Pause background canvas redraws while the AI Models modal is open so Chromium's
-        // software screencast encoder never backs up behind backdrop-filter blur.
-        if (document.querySelector("[data-models-modal]")) {
-          requestAnimationFrame(tick);
-          return;
-        }
-        // Check Atlas's live Overlay button state!
-        const ovBtn = Array.from(document.querySelectorAll('[data-workspace="pipelines"] button')).find((b) =>
-          /^(Overlay|Raw)$/i.test((b.textContent || "").trim()),
-        );
-        const showOverlay = !ovBtn || !/^Raw$/i.test((ovBtn.textContent || "").trim());
-
-        // Sync Live Output summary text cleanly so it matches our simulated FRC vision detections
-        const ioPane = document.querySelector("[data-pipeline-simple-io]");
-        if (ioPane) {
-          ioPane.querySelectorAll("div, p, span, button").forEach((el) => {
-            if (el.children.length > 0) return;
-            const txt = (el.textContent || "").trim();
-            if (txt === "0 tags") {
-              el.textContent = mode === "apriltag" ? "3 tags" : "3 dets";
-            } else if (/^No targets currently in view\.?$/i.test(txt)) {
-              el.textContent =
-                mode === "apriltag"
-                  ? "ID 14 (2.14m) · ID 18 (2.68m) · ID 24 (5.42m)"
-                  : "coral 96% · algae 94% · robot 92% · NEON 4.1ms";
-              el.style.color = "#a7f3d0";
-            } else if (/^No cameras detected on this board\.?$/i.test(txt)) {
-              el.textContent = "raze-front (Global Shutter · 1280×800 @ 120 FPS)";
-            }
-          });
-        }
-
-        document.querySelectorAll("[data-pipeline-preview-pane]").forEach((pane, idx) => {
-          const rect = pane.getBoundingClientRect();
-          if (rect.width < 80 || rect.height < 60) return;
-          // Hide "No camera detected" / "Awaiting live preview" placeholders cleanly
-          pane.querySelectorAll("div, p, span").forEach((el) => {
-            const txt = (el.textContent || "").trim();
-            if (/No camera detected|Awaiting live preview/i.test(txt) && el.children.length <= 2) {
-              el.style.opacity = "0";
-            }
-          });
-          // Put canvas right inside the inner video box (below any top toolbar inside pane)
-          const canvasTarget = pane.querySelector(".video-stage, .preview-body, .live-stage") || pane;
-          const c = ensureCanvasIn(canvasTarget, `pipe-${idx}`, 1);
-          const ctx = c.getContext("2d");
-          if (ctx) {
-            if (mode === "apriltag") renderAprilTagFrame(ctx, c.width, c.height, t, showOverlay);
-            else renderAiModelsFrame(ctx, c.width, c.height, t, showOverlay);
-          }
-        });
-      } else if (mode === "depth3d") {
-        document.querySelectorAll('[data-workspace="depth3d"]').forEach((ws, idx) => {
-          // Hide empty-state standby card cleanly while simulated FRC 3D point cloud is active
-          ws.querySelectorAll("[data-depth-standby]").forEach((el) => {
-            el.style.display = "none";
-          });
-          ws.querySelectorAll("[data-depth-hud] .faint").forEach((el) => {
-            if ((el.textContent || "").includes("Depth: 0 pts")) {
-              el.textContent = "Depth: 30,000 pts (60f) · Landmarks: 184 · Rings: 0.5 / 1 / 2 / 3 m";
-            }
-          });
-          // Detect active sub-tab inside Depth3DWorkspace
-          const activeBtn = Array.from(ws.querySelectorAll("button.on, button[aria-pressed='true'], button.active")).find((b) =>
-            /Depth Overlay|3D Point Cloud|Split View/i.test(b.textContent || ""),
-          );
-          if (activeBtn) {
-            const label = activeBtn.textContent || "";
-            if (/3D Point Cloud/i.test(label)) window.__pdSimState.depthView = "cloud";
-            else if (/Depth Overlay/i.test(label)) window.__pdSimState.depthView = "overlay";
-          }
-          const stage = ws.querySelector(".depth-stage, .depth-canvas-wrap, .stage, canvas")?.parentElement;
-          if (stage && stage.getBoundingClientRect().width > 180) {
-            const c = ensureCanvasIn(stage, `depth3d-${idx}`, 3);
-            const ctx = c.getContext("2d");
-            if (ctx) renderDepth3DCanvas(ctx, c.width, c.height, t);
-          }
-        });
-      } else if (mode === "charuco") {
-        const ws = document.querySelector('[data-workspace="calibration"]');
-        if (ws) {
-          // Find the capture video stage (not the 3D robot rig mount canvas or modal)
-          const modalOpen = Boolean(ws.querySelector(".modal-box"));
-          if (!modalOpen) {
-            const stage = ws.querySelector(".cap-stage, .feed-stage, .video-wrap, .stage, .cal-video");
-            if (stage && stage.getBoundingClientRect().width > 200) {
-              const c = ensureCanvasIn(stage, "charuco", 2);
-              const ctx = c.getContext("2d");
-              if (ctx) renderCharucoFrame(ctx, c.width, c.height, t);
-            } else {
-              // Fallback: find the large dark box containing "No camera" or capture placeholder inside calibration
-              const cand = Array.from(ws.querySelectorAll("div")).find((d) => {
-                const r = d.getBoundingClientRect();
-                return r.width > 340 && r.height > 220 && /No camera|Start a session|ChArUco/i.test(d.textContent || "") && !d.querySelector("canvas:not([data-pd-sim])");
-              });
-              if (cand) {
-                const c = ensureCanvasIn(cand, "charuco", 2);
-                const ctx = c.getContext("2d");
-                if (ctx) renderCharucoFrame(ctx, c.width, c.height, t);
-              }
-            }
-          }
-        }
-      }
-      requestAnimationFrame(tick);
-    }
-    requestAnimationFrame(tick);
-  }, mode);
-}
-
-// ---------------------------------------------------------------------------
-// v2 High-Contrast Cursor (38px + Crimson Tracking Halo) + Pre-Click Target
-// Spotlight (Glowing Border + Dimming Scrim + Floating Action Chip + Dual Ripples)
+// Deterministic Studio Overlay (38px cursor, crimson halo, pre-click spotlight
+// + dimming scrim + floating action chip + deterministic 30 FPS dual ripples)
 // ---------------------------------------------------------------------------
 async function installStudioOverlay(page) {
   await page.evaluate(() => {
@@ -1196,121 +270,59 @@ async function installStudioOverlay(page) {
         background: rgba(5, 8, 14, 0.72) !important;
       }
       #pd-studio-overlay {
-        position: fixed;
-        inset: 0;
-        pointer-events: none;
-        z-index: 2147483647;
-        overflow: hidden;
+        position: fixed; inset: 0; pointer-events: none; z-index: 2147483647; overflow: hidden;
         font-family: "Inter", "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       }
       #pd-target-spotlight {
-        position: fixed;
-        left: 0;
-        top: 0;
-        width: 0;
-        height: 0;
-        border-radius: 9px;
+        position: fixed; left: 0; top: 0; width: 0; height: 0; border-radius: 9px;
         border: 2.5px solid #fb7185;
         box-shadow:
           0 0 0 5px rgba(225, 29, 72, 0.34),
           0 0 26px rgba(225, 29, 72, 0.78),
-          0 0 0 2600px rgba(5, 8, 14, 0.32);
+          0 0 0 3000px rgba(5, 8, 14, 0.32);
         opacity: 0;
-        transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 110ms ease, box-shadow 140ms ease;
       }
-      #pd-target-spotlight.on { opacity: 1; }
       #pd-target-spotlight.flash {
         border-color: #ffffff;
         box-shadow:
-          0 0 0 8px rgba(251, 113, 133, 0.62),
+          0 0 0 8px rgba(251, 113, 133, 0.65),
           0 0 36px rgba(225, 29, 72, 0.95),
-          0 0 0 2600px rgba(5, 8, 14, 0.36);
+          0 0 0 3000px rgba(5, 8, 14, 0.36);
       }
       #pd-action-chip {
-        position: fixed;
-        left: 0;
-        top: 0;
-        padding: 4px 11px;
-        border-radius: 999px;
-        background: rgba(9, 12, 18, 0.92);
-        border: 1px solid rgba(251, 113, 133, 0.68);
+        position: fixed; left: 0; top: 0; padding: 4px 12px; border-radius: 999px;
+        background: rgba(9, 12, 18, 0.94); border: 1px solid rgba(251, 113, 133, 0.72);
         color: #fff1f2;
         font-family: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
-        font-size: 11px;
-        font-weight: 700;
-        letter-spacing: 0.03em;
-        white-space: nowrap;
+        font-size: 11px; font-weight: 700; letter-spacing: 0.03em; white-space: nowrap;
         box-shadow: 0 8px 22px rgba(0, 0, 0, 0.70), 0 0 14px rgba(225, 29, 72, 0.42);
         opacity: 0;
-        transform: translateY(4px);
-        transition: opacity 170ms ease, transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
-      }
-      #pd-action-chip.on {
-        opacity: 1;
-        transform: translateY(0);
       }
       #pd-cursor-halo {
-        position: fixed;
-        left: 0;
-        top: 0;
-        width: 34px;
-        height: 34px;
-        margin-left: -17px;
-        margin-top: -17px;
-        border-radius: 50%;
-        border: 2px solid rgba(251, 113, 133, 0.65);
+        position: fixed; left: 0; top: 0; width: 34px; height: 34px;
+        margin-left: -17px; margin-top: -17px; border-radius: 50%;
+        border: 2px solid rgba(251, 113, 133, 0.68);
         background: radial-gradient(circle, rgba(225, 29, 72, 0.24) 0%, rgba(225, 29, 72, 0.04) 68%, transparent 100%);
         box-shadow: 0 0 14px rgba(225, 29, 72, 0.55);
         transform: translate3d(-120px, -120px, 0);
-        will-change: transform;
       }
       #pd-cursor-halo.drag {
-        width: 44px;
-        height: 44px;
-        margin-left: -22px;
-        margin-top: -22px;
-        border-color: #fda4af;
-        border-style: dashed;
+        width: 46px; height: 46px; margin-left: -23px; margin-top: -23px;
+        border: 2.5px dashed #fb7185;
         background: radial-gradient(circle, rgba(225, 29, 72, 0.32) 0%, transparent 72%);
       }
-      #pd-cursor-svg {
-        position: fixed;
-        left: 0;
-        top: 0;
-        width: 38px;
-        height: 38px;
+      #pd-cursor {
+        position: fixed; left: 0; top: 0; width: 38px; height: 38px;
+        margin-left: -3px; margin-top: -2px;
         transform: translate3d(-120px, -120px, 0);
-        filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.85));
-        will-change: transform;
+        filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.85)) drop-shadow(0 0 8px rgba(225, 29, 72, 0.40));
       }
-      @keyframes pdRippleInner {
-        0%   { transform: scale(0.35); opacity: 1; }
-        100% { transform: scale(2.8); opacity: 0; }
-      }
-      @keyframes pdRippleOuter {
-        0%   { transform: scale(0.5); opacity: 0.92; }
-        100% { transform: scale(4.2); opacity: 0; }
-      }
-      .pd-ripple-1, .pd-ripple-2 {
-        position: fixed;
-        width: 24px;
-        height: 24px;
-        margin-left: -12px;
-        margin-top: -12px;
-        border-radius: 50%;
-        pointer-events: none;
-      }
-      .pd-ripple-1 {
-        border: 3px solid #ffffff;
-        background: rgba(225, 29, 72, 0.36);
-        box-shadow: 0 0 18px rgba(225, 29, 72, 0.95);
-        animation: pdRippleInner 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
-      }
-      .pd-ripple-2 {
-        border: 2.5px solid #fb7185;
-        background: rgba(225, 29, 72, 0.14);
-        box-shadow: 0 0 22px rgba(225, 29, 72, 0.72);
-        animation: pdRippleOuter 560ms cubic-bezier(0.16, 1, 0.3, 1) 70ms forwards;
+      #pd-cursor svg { width: 38px; height: 38px; display: block; transform-origin: 4px 3px; }
+      #pd-cursor.down svg { transform: scale(0.78); }
+      .pd-ripple-det {
+        position: fixed; left: 0; top: 0; border-radius: 50%; pointer-events: none;
+        border: 3px solid #fb7185;
+        box-shadow: 0 0 22px rgba(225, 29, 72, 0.85), inset 0 0 12px rgba(251, 113, 133, 0.35);
       }
     `;
     document.head.appendChild(style);
@@ -1318,106 +330,92 @@ async function installStudioOverlay(page) {
     const root = document.createElement("div");
     root.id = "pd-studio-overlay";
     root.innerHTML = `
-      <div id="pd-beacon-0" style="position:fixed;left:0;top:0;width:8px;height:8px;background:#00ff00;z-index:2147483647;pointer-events:none;"></div>
-      <div id="pd-beacon-1" style="position:fixed;left:8px;top:0;width:8px;height:8px;background:rgb(0,128,128);z-index:2147483647;pointer-events:none;"></div>
-      <div id="pd-beacon-2" style="position:fixed;left:16px;top:0;width:8px;height:8px;background:rgb(70,128,128);z-index:2147483647;pointer-events:none;"></div>
       <div id="pd-target-spotlight"></div>
       <div id="pd-action-chip"></div>
       <div id="pd-cursor-halo"></div>
-      <svg id="pd-cursor-svg" viewBox="0 0 38 38" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <path d="M6.5 4.0L30.5 19.2L19.2 21.4L14.5 32.8L6.5 4.0Z" fill="#ffffff" stroke="#090c12" stroke-width="2.8" stroke-linejoin="round"/>
-        <path d="M9.0 8.0L26.0 18.8L17.9 20.3L14.6 28.4L9.0 8.0Z" fill="#ffffff"/>
-        <circle cx="6.5" cy="4.0" r="3.1" fill="#e11d48" stroke="#ffffff" stroke-width="1.2"/>
-      </svg>
+      <div id="pd-cursor">
+        <svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <path d="M5 3.5L5 25.5L11.2 19.8L15.6 28.6L19.4 26.8L15.0 18.2L23.2 18.2L5 3.5Z"
+                fill="#FFFFFF" stroke="#090C12" stroke-width="2.4" stroke-linejoin="round"/>
+        </svg>
+      </div>
     `;
     document.body.appendChild(root);
 
-    window.__pdDirector = {
-      setBeacon(color) {
-        const b = document.getElementById("pd-beacon-0");
-        if (b) b.style.background = color;
-      },
-      setCameraBeacon(zoom, fx, fy, w, h) {
-        const b = document.getElementById("pd-beacon-1");
-        if (!b) return;
-        const r = Math.max(0, Math.min(255, Math.round((zoom - 1.0) * 320)));
-        const g = Math.max(0, Math.min(255, Math.round((fx / w) * 255)));
-        const bl = Math.max(0, Math.min(255, Math.round((fy / h) * 255)));
-        b.style.background = `rgb(${r},${g},${bl})`;
-      },
-      setBeatBeacon(beatIdx) {
-        const b = document.getElementById("pd-beacon-2");
-        if (!b) return;
-        const r = Math.max(0, Math.min(255, beatIdx * 70));
-        b.style.background = `rgb(${r},128,128)`;
-      },
-      setPos(x, y, pressed = false, dragging = false) {
-        const cur = document.getElementById("pd-cursor-svg");
-        const halo = document.getElementById("pd-cursor-halo");
-        if (cur) {
-          const sc = pressed ? 0.78 : 1.0;
-          cur.style.transform = `translate3d(${(x - 6.5).toFixed(1)}px, ${(y - 4.0).toFixed(1)}px, 0) scale(${sc})`;
-        }
-        if (halo) {
-          halo.classList.toggle("drag", Boolean(dragging));
-          const hsc = pressed ? 0.85 : 1.0;
-          halo.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) scale(${hsc})`;
-        }
-      },
-      showSpotlight(rect, chipLabel) {
-        const sp = document.getElementById("pd-target-spotlight");
-        const chip = document.getElementById("pd-action-chip");
-        if (!sp || !chip) return;
-        const pad = 5;
-        const left = Math.max(4, rect.x - pad);
-        const top = Math.max(4, rect.y - pad);
-        const width = Math.max(20, rect.width + pad * 2);
-        const height = Math.max(18, rect.height + pad * 2);
-        sp.style.left = `${left.toFixed(1)}px`;
-        sp.style.top = `${top.toFixed(1)}px`;
-        sp.style.width = `${width.toFixed(1)}px`;
-        sp.style.height = `${height.toFixed(1)}px`;
-        sp.classList.remove("flash");
-        sp.classList.add("on");
+    const spotlight = document.getElementById("pd-target-spotlight");
+    const chip = document.getElementById("pd-action-chip");
+    const halo = document.getElementById("pd-cursor-halo");
+    const cur = document.getElementById("pd-cursor");
 
-        if (chipLabel) {
-          chip.textContent = `▸ ${chipLabel}`;
-          const estW = Math.min(260, chipLabel.length * 7.6 + 34);
-          let cx = left + width * 0.5 - estW * 0.5;
-          cx = Math.max(12, Math.min(window.innerWidth - estW - 12, cx));
-          let cy = top + height + 10;
-          if (cy + 30 > window.innerHeight - 62) {
-            cy = Math.max(10, top - 34);
-          }
-          chip.style.left = `${cx.toFixed(1)}px`;
-          chip.style.top = `${cy.toFixed(1)}px`;
-          chip.classList.add("on");
+    const ripples = [];
+
+    window.__pdDirector = {
+      setPos(x, y, pressed = false, dragging = false) {
+        halo.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+        cur.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+        cur.classList.toggle("down", pressed);
+        halo.classList.toggle("drag", dragging);
+      },
+      setSpotlight(rect, label, opacity, flash = false) {
+        if (!rect || opacity <= 0.005) {
+          spotlight.style.opacity = "0";
+          spotlight.classList.remove("flash");
+          chip.style.opacity = "0";
+          return;
+        }
+        const pad = 7;
+        spotlight.style.left = `${rect.x - pad}px`;
+        spotlight.style.top = `${rect.y - pad}px`;
+        spotlight.style.width = `${rect.width + pad * 2}px`;
+        spotlight.style.height = `${rect.height + pad * 2}px`;
+        spotlight.style.opacity = String(opacity);
+        spotlight.classList.toggle("flash", flash);
+
+        if (label) {
+          chip.textContent = `▸ ${label}`;
+          const placeAbove = rect.y > 76 && rect.y + rect.height > window.innerHeight - 135;
+          const cx = Math.max(18, Math.min(window.innerWidth - 270, rect.x + rect.width * 0.5 - 78));
+          const cy = placeAbove ? Math.max(12, rect.y - 40) : Math.min(window.innerHeight - 40, rect.y + rect.height + 16);
+          chip.style.left = `${cx}px`;
+          chip.style.top = `${cy}px`;
+          chip.style.opacity = String(opacity);
         } else {
-          chip.classList.remove("on");
+          chip.style.opacity = "0";
         }
       },
-      flashSpotlight() {
-        const sp = document.getElementById("pd-target-spotlight");
-        if (sp) sp.classList.add("flash");
-      },
-      hideSpotlight() {
-        const sp = document.getElementById("pd-target-spotlight");
-        const chip = document.getElementById("pd-action-chip");
-        if (sp) {
-          sp.classList.remove("on", "flash");
+      spawnDualRipples(x, y, tNow) {
+        for (const [delay, dur, maxD, color] of [
+          [0.0, 0.52, 74, "#fb7185"],
+          [0.11, 0.56, 94, "#fda4af"],
+        ]) {
+          const el = document.createElement("div");
+          el.className = "pd-ripple-det";
+          el.style.borderColor = color;
+          root.appendChild(el);
+          ripples.push({ el, x, y, t0: tNow + delay, dur, maxD });
         }
-        if (chip) chip.classList.remove("on");
       },
-      spawnDualRipples(x, y) {
-        const overlay = document.getElementById("pd-studio-overlay");
-        if (!overlay) return;
-        for (const cls of ["pd-ripple-1", "pd-ripple-2"]) {
-          const r = document.createElement("div");
-          r.className = cls;
-          r.style.left = `${x.toFixed(1)}px`;
-          r.style.top = `${y.toFixed(1)}px`;
-          overlay.appendChild(r);
-          setTimeout(() => r.remove(), 660);
+      renderRipplesAt(tNow) {
+        for (let i = ripples.length - 1; i >= 0; i--) {
+          const r = ripples[i];
+          const age = tNow - r.t0;
+          if (age < 0) {
+            r.el.style.opacity = "0";
+            continue;
+          }
+          if (age >= r.dur) {
+            r.el.remove();
+            ripples.splice(i, 1);
+            continue;
+          }
+          const u = age / r.dur;
+          const ease = 1 - Math.pow(1 - u, 3);
+          const d = 14 + (r.maxD - 14) * ease;
+          r.el.style.width = `${d}px`;
+          r.el.style.height = `${d}px`;
+          r.el.style.left = `${r.x - d * 0.5}px`;
+          r.el.style.top = `${r.y - d * 0.5}px`;
+          r.el.style.opacity = String((1 - u) * 0.95);
         }
       },
     };
@@ -1428,112 +426,140 @@ function easeInOutCubic(t) {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 }
 
-class StudioDirector {
-  constructor(page, tPageOpen) {
+class DeterministicDirector {
+  constructor(page, cdp, framesDir, { hasSimCamera = false, hasRealTimeAnim = false } = {}) {
     this.page = page;
-    this.tPageOpen = tPageOpen;
+    this.cdp = cdp;
+    this.framesDir = framesDir;
+    this.hasSimCamera = hasSimCamera;
+    this.hasRealTimeAnim = hasRealTimeAnim;
+
     this.curX = ATLAS_W * 0.5;
     this.curY = ATLAS_H * 0.5;
     this.curZoom = 1.0;
     this.curFx = ATLAS_W * 0.5;
     this.curFy = ATLAS_H * 0.5;
-    this.tStart = null;
+    this.curBeatIdx = 0;
+
     this.steps = [];
-    this.cameraEvents = [];
+    this.frameMeta = [];
+    this.simTime = 0;
+    this.frameIdx = 0;
   }
 
-  nowRel() {
-    if (this.tStart === null) return 0;
-    return Math.max(0, (Date.now() - this.tStart) / 1000);
-  }
-
-  async pushCamera(zoom, fx, fy) {
-    this.curZoom = zoom;
-    this.curFx = fx;
-    this.curFy = fy;
-    this.cameraEvents.push({ t: this.nowRel(), zoom, fx, fy });
-    await this.page
-      .evaluate(([z, x, y, w, h]) => window.__pdDirector?.setCameraBeacon(z, x, y, w, h), [zoom, fx, fy, ATLAS_W, ATLAS_H])
-      .catch(() => {});
-  }
-
-  async begin(x = ATLAS_W * 0.5, y = ATLAS_H * 0.5) {
+  async begin(x = 680, y = 370) {
     await installStudioOverlay(this.page);
     this.curX = x;
     this.curY = y;
+    this.curZoom = 1.0;
+    this.curFx = ATLAS_W * 0.5;
+    this.curFy = ATLAS_H * 0.5;
     await this.page.mouse.move(x, y);
-    await this.page.evaluate(([px, py, w, h]) => {
-      window.__pdDirector?.setPos(px, py, false, false);
-      window.__pdDirector?.setCameraBeacon(1.0, w * 0.5, h * 0.5, w, h);
-      window.__pdDirector?.setBeatBeacon(1);
-      window.__pdDirector?.setBeacon("#ff00ff");
-    }, [x, y, ATLAS_W, ATLAS_H]);
-    await this.page.waitForTimeout(80);
-    this.tStart = Date.now();
-    await this.pushCamera(1.0, ATLAS_W * 0.5, ATLAS_H * 0.5);
+    await this.page.evaluate(([px, py]) => window.__pdDirector?.setPos(px, py, false, false), [x, y]);
   }
 
-  async beat(idx, total, text) {
-    const rel = this.nowRel();
-    if (this.steps.length > 0) {
-      this.steps[this.steps.length - 1].end = rel;
-    }
-    this.steps.push({
-      num: `${String(idx).padStart(2, "0")} / ${String(total).padStart(2, "0")}`,
-      text,
-      start: rel,
-      end: rel + 15,
-    });
-    await this.page.evaluate((b) => window.__pdDirector?.setBeatBeacon(b), idx).catch(() => {});
+  beat(idx, total, text) {
+    const num = `${String(idx).padStart(2, "0")} / ${String(total).padStart(2, "0")}`;
+    this.steps.push({ num, text });
+    this.curBeatIdx = this.steps.length - 1;
     console.log(`    [${idx}/${total}] ${text}`);
   }
 
-  async pause(ms) {
-    await installStudioOverlay(this.page);
-    await this.page.waitForTimeout(ms);
+  async stepFrame({ motion = false, settleRafs = 1 } = {}) {
+    this.simTime += DT;
+    const t = this.simTime;
+
+    const simVisible = await this.page.evaluate(
+      ([simT, hasSim, rafs]) =>
+        new Promise((resolve) => {
+          if (hasSim && window.__pdFrcSim) {
+            window.__pdFrcSim.renderAt(simT);
+          }
+          if (window.__pdDirector) {
+            window.__pdDirector.renderRipplesAt(simT);
+          }
+          const step = (rem) => {
+            if (rem <= 0) {
+              const c = hasSim ? document.querySelector("canvas[data-pd-sim]") : null;
+              const vis = Boolean(c && c.offsetWidth > 80 && c.offsetHeight > 60);
+              resolve(vis);
+            } else {
+              requestAnimationFrame(() => step(rem - 1));
+            }
+          };
+          step(rafs);
+        }),
+      [t, this.hasSimCamera, settleRafs],
+    );
+
+    if (this.hasRealTimeAnim && !this.hasSimCamera) {
+      // Allow live Atlas WebGL/IMU/chart/LED-ring timers to tick smoothly between frames
+      await this.page.waitForTimeout(16);
+    }
+
+    const { data } = await this.cdp.send("Page.captureScreenshot", { format: "png" });
+    const fpath = join(this.framesDir, `frame_${String(this.frameIdx).padStart(4, "0")}.png`);
+    writeFileSync(fpath, Buffer.from(data, "base64"));
+
+    this.frameMeta.push({
+      zoom: Number(this.curZoom.toFixed(4)),
+      fx: Number(this.curFx.toFixed(1)),
+      fy: Number(this.curFy.toFixed(1)),
+      beatIdx: this.curBeatIdx,
+      motion: Boolean(motion || simVisible),
+    });
+    this.frameIdx += 1;
   }
 
-  async zoomOut(holdMs = 520) {
-    await this.pushCamera(this.curZoom, this.curFx, this.curFy);
-    await this.pause(40);
-    await this.pushCamera(1.0, ATLAS_W * 0.5, ATLAS_H * 0.5);
-    await this.pause(holdMs);
+  async holdFrames(nFrames, { motion = false } = {}) {
+    for (let i = 0; i < nFrames; i++) {
+      await this.stepFrame({ motion });
+    }
   }
 
-  async moveTo(tx, ty, durationMs = 560, { followZoom = null } = {}) {
-    await installStudioOverlay(this.page);
+  async zoomOut(nFrames = 26) {
+    this.curZoom = 1.0;
+    this.curFx = ATLAS_W * 0.5;
+    this.curFy = ATLAS_H * 0.5;
+    for (let i = 0; i < nFrames; i++) {
+      await this.stepFrame({ motion: i < 16 });
+    }
+  }
+
+  async moveTo(tx, ty, nFrames = 18, { followZoom = null } = {}) {
     const sx = this.curX;
     const sy = this.curY;
     const dx = tx - sx;
     const dy = ty - sy;
     const dist = Math.hypot(dx, dy);
-    const arc = Math.min(38, dist * 0.14) * (dx >= 0 ? -1 : 1);
+    const arc = Math.min(42, dist * 0.14) * (dx >= 0 ? -1 : 1);
     const nx = dist > 1 ? -dy / dist : 0;
     const ny = dist > 1 ? dx / dist : 0;
     const cx = (sx + tx) / 2 + nx * arc;
     const cy = (sy + ty) / 2 + ny * arc;
-    const steps = Math.max(12, Math.round(durationMs / 28));
-    const stepMs = Math.max(16, Math.round(durationMs / steps));
     const zStart = this.curZoom;
     const zEnd = followZoom ?? this.curZoom;
 
-    for (let i = 1; i <= steps; i++) {
-      const t = easeInOutCubic(i / steps);
-      const u = 1 - t;
-      const px = u * u * sx + 2 * u * t * cx + t * t * tx;
-      const py = u * u * sy + 2 * u * t * cy + t * t * ty;
+    for (let i = 1; i <= nFrames; i++) {
+      const u = easeInOutCubic(i / nFrames);
+      const v = 1 - u;
+      const px = v * v * sx + 2 * v * u * cx + u * u * tx;
+      const py = v * v * sy + 2 * v * u * cy + u * u * ty;
       await this.page.mouse.move(px, py);
       await this.page.evaluate(([x, y]) => window.__pdDirector?.setPos(x, y, false, false), [px, py]);
-      if (followZoom !== null && (i % 3 === 0 || i === steps)) {
-        const z = zStart + (zEnd - zStart) * t;
-        await this.pushCamera(z, px, py);
+      if (followZoom !== null) {
+        this.curZoom = zStart + (zEnd - zStart) * u;
+        this.curFx = px;
+        this.curFy = py;
       }
-      await this.page.waitForTimeout(stepMs);
+      await this.stepFrame({ motion: i > 1 && i < nFrames - 1 });
     }
     this.curX = tx;
     this.curY = ty;
     if (followZoom !== null) {
-      await this.pushCamera(zEnd, tx, ty);
+      this.curZoom = zEnd;
+      this.curFx = tx;
+      this.curFy = ty;
     }
   }
 
@@ -1546,137 +572,156 @@ class StudioDirector {
     return null;
   }
 
-  // Screen-Studio signature move:
-  // 1. Glide cursor calmly along bezier arc while dynamically zooming in & following mouse
-  // 2. Spotlight target element (vivid crimson frame + dimming scrim + floating action chip) for ~600ms
-  // 3. Visible press + white-crimson flash + dual concentric crimson click ripples
-  // 4. Hold reaction calmly, hide spotlight, and optionally ease camera smoothly back out to 1.0x!
+  // Screen-Studio signature move at locked 30.00 FPS:
+  // 1. Glide cursor smoothly to lower-right hover point (+6px, +4px so text stays unobstructed!) while zooming in
+  // 2. Fade in vivid crimson spotlight + dimming scrim + floating action chip and hold ~0.55s
+  // 3. Visible press + flash + deterministic dual concentric crimson ripples + real Playwright click
+  // 4. Fade spotlight out cleanly and optionally ease camera smoothly back out to 1.0x!
   async focusAndClick(
     locator,
     chipLabel,
-    { zoom = 1.46, moveMs = 580, preHoldMs = 600, afterMs = 380, zoomOutAfter = true, revealHoldMs = 950 } = {},
+    { zoom = 1.44, moveFrames = 21, preHoldFrames = 19, afterFrames = 12, zoomOutAfter = true, revealFrames = 32 } = {},
   ) {
     const box = await this.boxOf(locator);
     if (!box) return false;
-    const tx = box.x + box.width * 0.5;
-    const ty = box.y + box.height * 0.5;
 
-    // 1. Glide cursor + smooth zoom-in following mouse
-    await this.moveTo(tx, ty, moveMs, { followZoom: zoom });
+    // Click exact button center, but hover cursor slightly lower-right (+6,+4) so label stays 100% legible!
+    const cx = box.x + box.width * 0.5;
+    const cy = box.y + box.height * 0.5;
+    const hx = Math.min(box.x + box.width - 4, cx + 6);
+    const hy = Math.min(box.y + box.height - 3, cy + 4);
 
-    // 2. Impossible-to-miss Pre-Click Spotlight + Dimming Scrim + Action Chip
-    await this.page.evaluate(([rect, label]) => window.__pdDirector?.showSpotlight(rect, label), [box, chipLabel]);
-    await this.pushCamera(zoom, tx, ty);
-    await this.pause(preHoldMs);
+    // 1. Smooth cursor glide + dynamic camera zoom
+    await this.moveTo(hx, hy, moveFrames, { followZoom: zoom });
 
-    // 3. Visible Press + Flash + Dual Concentric Click Ripples + Real Playwright Click
-    await this.page.evaluate(([px, py]) => {
-      window.__pdDirector?.setPos(px, py, true, false);
-      window.__pdDirector?.flashSpotlight();
-      window.__pdDirector?.spawnDualRipples(px, py);
-    }, [tx, ty]);
-    await this.page.mouse.click(tx, ty);
-    await this.pause(150);
-    await this.page.evaluate(([px, py]) => window.__pdDirector?.setPos(px, py, false, false), [tx, ty]);
-    await this.pause(Math.max(120, afterMs - 150));
+    // 2. Smooth 5-frame spotlight fade-in + calm pre-click hold
+    const fadeIn = 5;
+    for (let i = 1; i <= preHoldFrames; i++) {
+      const op = Math.min(1, i / fadeIn);
+      await this.page.evaluate(
+        ([rect, label, o]) => window.__pdDirector?.setSpotlight(rect, label, o, false),
+        [box, chipLabel, op],
+      );
+      await this.stepFrame({ motion: i <= fadeIn });
+    }
 
-    // 4. Clear spotlight & optionally zoom smoothly back out to reveal full-screen result!
-    await this.page.evaluate(() => window.__pdDirector?.hideSpotlight());
-    await this.pushCamera(zoom, tx, ty);
+    // 3. Click press + flash + dual concentric crimson ripples + real Playwright click!
+    await this.page.evaluate(
+      ([px, py, rect, label, tNow]) => {
+        window.__pdDirector?.setPos(px, py, true, false);
+        window.__pdDirector?.setSpotlight(rect, label, 1.0, true);
+        window.__pdDirector?.spawnDualRipples(px, py, tNow);
+      },
+      [hx, hy, box, chipLabel, this.simTime],
+    );
+    await this.page.mouse.click(cx, cy);
+    await this.stepFrame({ motion: true, settleRafs: 2 });
+    await this.stepFrame({ motion: true });
+    await this.stepFrame({ motion: true });
+
+    // Release press & settle reaction while ripples expand smoothly
+    await this.page.evaluate(
+      ([px, py, rect, label]) => {
+        window.__pdDirector?.setPos(px, py, false, false);
+        window.__pdDirector?.setSpotlight(rect, label, 0.85, false);
+      },
+      [hx, hy, box, chipLabel],
+    );
+    for (let i = 0; i < Math.max(3, afterFrames - 3); i++) {
+      const fadeOut = Math.max(0, 0.85 * (1 - (i + 1) / Math.max(3, afterFrames - 3)));
+      await this.page.evaluate(
+        ([rect, label, o]) => window.__pdDirector?.setSpotlight(rect, label, o, false),
+        [box, chipLabel, fadeOut],
+      );
+      await this.stepFrame({ motion: true });
+    }
+    await this.page.evaluate(() => window.__pdDirector?.setSpotlight(null, "", 0, false));
+
+    // 4. Optionally ease camera smoothly back out to 1.0x full screen
     if (zoomOutAfter) {
-      await this.pause(60);
-      await this.pushCamera(1.0, ATLAS_W * 0.5, ATLAS_H * 0.5);
-      await this.pause(revealHoldMs);
+      await this.zoomOut(revealFrames);
     } else {
-      await this.pause(180);
+      await this.holdFrames(5, { motion: false });
     }
     return true;
   }
 
-  async highlightHover(locator, chipLabel, { zoom = 1.44, moveMs = 560, holdMs = 820, zoomOutAfter = true, revealHoldMs = 650 } = {}) {
+  async highlightHover(
+    locator,
+    chipLabel,
+    { zoom = 1.44, moveFrames = 21, holdFrames = 26, zoomOutAfter = true, revealFrames = 24 } = {},
+  ) {
     const box = await this.boxOf(locator);
     if (!box) return false;
-    const tx = box.x + box.width * 0.5;
-    const ty = box.y + box.height * 0.5;
-    await this.moveTo(tx, ty, moveMs, { followZoom: zoom });
-    await this.page.evaluate(([rect, label]) => window.__pdDirector?.showSpotlight(rect, label), [box, chipLabel]);
-    await this.pushCamera(zoom, tx, ty);
-    await this.pause(holdMs);
-    await this.page.evaluate(() => window.__pdDirector?.hideSpotlight());
+    const hx = Math.min(box.x + box.width - 4, box.x + box.width * 0.5 + 6);
+    const hy = Math.min(box.y + box.height - 3, box.y + box.height * 0.5 + 4);
+    await this.moveTo(hx, hy, moveFrames, { followZoom: zoom });
+
+    for (let i = 1; i <= holdFrames; i++) {
+      const op = i <= 5 ? i / 5 : i > holdFrames - 4 ? Math.max(0, (holdFrames - i) / 4) : 1.0;
+      await this.page.evaluate(
+        ([rect, label, o]) => window.__pdDirector?.setSpotlight(rect, label, o, false),
+        [box, chipLabel, op],
+      );
+      await this.stepFrame({ motion: i <= 5 || i > holdFrames - 4 });
+    }
+    await this.page.evaluate(() => window.__pdDirector?.setSpotlight(null, "", 0, false));
+
     if (zoomOutAfter) {
-      await this.pushCamera(1.0, ATLAS_W * 0.5, ATLAS_H * 0.5);
-      await this.pause(revealHoldMs);
+      await this.zoomOut(revealFrames);
     }
     return true;
   }
 
-  async dragCanvas(locator, dx, dy, { moveMs = 420, dragMs = 1550, afterMs = 450, simDepthOrbit = false } = {}) {
+  async dragCanvas(locator, dx, dy, { moveFrames = 13, dragFrames = 44, afterFrames = 10, simDepthOrbit = false } = {}) {
     const box = await this.boxOf(locator);
     if (!box) return false;
     const sx = box.x + box.width * 0.48;
     const sy = box.y + box.height * 0.52;
-    await this.moveTo(sx, sy, moveMs, { followZoom: 1.0 });
+    await this.moveTo(sx, sy, moveFrames, { followZoom: 1.0 });
+
     if (!simDepthOrbit) {
       await this.page.mouse.down();
     }
     await this.page.evaluate(([px, py]) => window.__pdDirector?.setPos(px, py, true, true), [sx, sy]);
-    const steps = Math.max(24, Math.round(dragMs / 36));
-    const stepMs = Math.max(20, Math.round(dragMs / steps));
-    let prevT = 0;
-    for (let i = 1; i <= steps; i++) {
-      const t = easeInOutCubic(i / steps);
-      const px = sx + dx * t;
-      const py = sy + dy * t;
+
+    let prevU = 0;
+    for (let i = 1; i <= dragFrames; i++) {
+      const u = easeInOutCubic(i / dragFrames);
+      const px = sx + dx * u;
+      const py = sy + dy * u;
       if (!simDepthOrbit) {
         await this.page.mouse.move(px, py);
       }
       await this.page.evaluate(
         ([x, y, dYaw, dPitch, useSim]) => {
           window.__pdDirector?.setPos(x, y, true, true);
-          if (useSim && window.__pdSimState) {
-            window.__pdSimState.orbitYaw += dYaw;
-            window.__pdSimState.orbitPitch = Math.max(0.12, Math.min(0.95, window.__pdSimState.orbitPitch + dPitch));
+          if (useSim && window.__pdFrcSim) {
+            window.__pdFrcSim.state.orbitYaw += dYaw;
+            window.__pdFrcSim.state.orbitPitch = Math.max(0.14, Math.min(0.95, window.__pdFrcSim.state.orbitPitch + dPitch));
           }
         },
-        [px, py, (t - prevT) * 1.15, (t - prevT) * -0.10, simDepthOrbit],
+        [px, py, (u - prevU) * 1.25, (u - prevU) * -0.10, simDepthOrbit],
       );
-      prevT = t;
-      await this.page.waitForTimeout(stepMs);
+      prevU = u;
+      await this.stepFrame({ motion: true, settleRafs: 1 });
     }
+
     if (!simDepthOrbit) {
       await this.page.mouse.up();
     }
     this.curX = sx + dx;
     this.curY = sy + dy;
     await this.page.evaluate(([px, py]) => window.__pdDirector?.setPos(px, py, false, false), [this.curX, this.curY]);
-    await this.pause(afterMs);
+    await this.holdFrames(afterFrames, { motion: false });
     return true;
   }
 
-  async typeText(text, perCharMs = 95) {
+  async typeText(text, framesPerChar = 3) {
     for (const ch of text) {
       await this.page.keyboard.type(ch);
-      await this.pause(perCharMs);
+      await this.holdFrames(framesPerChar, { motion: true });
     }
-  }
-
-  async finishTimeline() {
-    await this.pushCamera(this.curZoom, this.curFx, this.curFy);
-    const totalSec = Math.max(3.0, this.nowRel());
-    const startOffsetFromOpen = Math.max(0, ((this.tStart ?? Date.now()) - this.tPageOpen) / 1000);
-    // Flip corner sync beacon to pure cyan and wait ~2.5s while gently pulsing so Playwright's
-    // screencast queue flushes 100% of Beat 1-3 frames (everything after cyan is trimmed cleanly!).
-    await this.page.evaluate(() => window.__pdDirector?.setBeacon("#00ffff")).catch(() => {});
-    for (let k = 0; k < 10; k++) {
-      await this.page
-        .evaluate(([px, py, d]) => window.__pdDirector?.setPos(px + d, py, false, false), [this.curX, this.curY, k % 2 ? 0.5 : 0])
-        .catch(() => {});
-      await this.page.waitForTimeout(250);
-    }
-    if (this.steps.length > 0) {
-      this.steps[this.steps.length - 1].end = totalSec + 1.0;
-    }
-    return { totalSec, startOffsetFromOpen, steps: this.steps, cameraEvents: this.cameraEvents };
   }
 }
 
@@ -1686,75 +731,81 @@ async function waitAppReady(page) {
   await page.waitForTimeout(350);
 }
 
+async function mountSimCamera(page, simBundleJs, mode) {
+  await page.addScriptTag({ content: simBundleJs });
+  await page.evaluate((m) => window.__pdFrcSim?.mount(m), mode);
+  await page.waitForTimeout(120);
+}
+
 // ---------------------------------------------------------------------------
-// 12 Calm, Unhurried 3-Beat Walkthroughs (All 100% Deterministic --scene demo
-// + Realistic Simulated FRC 2026 Vision Views!)
+// 12 Calm, Unhurried 3-Beat Walkthroughs @ Locked 30.00 FPS (~8.0-9.0s each)
 // ---------------------------------------------------------------------------
 const SCENARIOS = [
   {
     name: "demo-fleet-overview",
     badge: "FLEET · OVERVIEW & QUICK JUMP",
+    hasRealTimeAnim: true,
     run: async (page, dir, baseUrl) => {
       await page.goto(`${baseUrl}/#/devices`);
       await waitAppReady(page);
       await page.locator(".main").getByText("bench-a").first().waitFor({ state: "visible", timeout: 12000 });
-      await page.waitForTimeout(450);
-      await dir.begin(620, 320);
+      await page.waitForTimeout(350);
+      await dir.begin(700, 360);
 
-      await dir.beat(1, 3, "Select Raze from the live fleet sidebar");
-      await dir.pause(550);
+      dir.beat(1, 3, "Select Raze from the live fleet sidebar");
+      await dir.holdFrames(14);
       const benchRow = page.locator("aside.side a.nav", { hasText: /bench-a/i }).first();
-      await dir.focusAndClick(benchRow, "Open bench-a Cockpit", { zoom: 1.46, preHoldMs: 620, afterMs: 420, revealHoldMs: 950 });
+      await dir.focusAndClick(benchRow, "Open bench-a Cockpit", { zoom: 1.44, revealFrames: 24 });
       await page.waitForSelector("[data-imu-viewer] canvas", { timeout: 10000 }).catch(() => {});
 
-      await dir.beat(2, 3, "Orbit live 3D IMU pose & pulse Locate LED ring");
+      dir.beat(2, 3, "Orbit live 3D IMU pose & pulse Locate LED ring");
       const imuCanvas = page.locator("[data-imu-viewer] canvas").first();
-      await dir.dragCanvas(imuCanvas, 165, -36, { moveMs: 420, dragMs: 1450, afterMs: 300 });
+      await dir.dragCanvas(imuCanvas, 185, -38, { moveFrames: 12, dragFrames: 42, afterFrames: 8 });
       const locateBtn = page.locator(".main button", { hasText: /^Locate$/ }).first();
       if (await locateBtn.count()) {
-        await dir.focusAndClick(locateBtn, "Locate LED Pulse", { zoom: 1.48, preHoldMs: 560, afterMs: 360, zoomOutAfter: false });
+        await dir.focusAndClick(locateBtn, "Locate LED Pulse", { zoom: 1.46, preHoldFrames: 14, afterFrames: 8, zoomOutAfter: false });
       }
 
-      await dir.beat(3, 3, "Jump anywhere instantly with Ctrl+K Quick Jump");
+      dir.beat(3, 3, "Jump anywhere instantly with Ctrl+K Quick Jump");
       const searchBtn = page.locator("button", { hasText: /Search devices/i }).first();
       if (await searchBtn.count()) {
-        await dir.focusAndClick(searchBtn, "Ctrl+K Quick Jump", { zoom: 1.42, preHoldMs: 560, afterMs: 360, zoomOutAfter: true, revealHoldMs: 420 });
+        await dir.focusAndClick(searchBtn, "Ctrl+K Quick Jump", { zoom: 1.40, preHoldFrames: 14, afterFrames: 8, zoomOutAfter: true, revealFrames: 14 });
       } else {
         await page.keyboard.press("Control+k");
-        await dir.zoomOut(400);
+        await dir.zoomOut(14);
       }
-      await dir.typeText("depth", 100);
-      await dir.pause(1350);
+      await dir.typeText("depth", 3);
+      await dir.holdFrames(24);
     },
   },
 
   {
     name: "demo-cameras-controls",
     badge: "CAMERAS & PIPELINES · SIMPLE VIEW",
-    run: async (page, dir, baseUrl) => {
+    simMode: "apriltag",
+    run: async (page, dir, baseUrl, simBundleJs) => {
       await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=pipelines`);
       await page.waitForSelector('[data-workspace="pipelines"] button:has-text("Models")', { timeout: 15000 });
-      await installSimulatedVisionFeed(page, "apriltag");
-      await page.waitForTimeout(600);
-      await dir.begin(620, 340);
+      await mountSimCamera(page, simBundleJs, "apriltag");
+      await dir.begin(690, 380);
 
-      await dir.beat(1, 3, "Inspect 120 FPS FRC AprilTag stream & toggle Overlay");
-      await dir.pause(850);
+      dir.beat(1, 3, "Inspect 120 FPS FRC AprilTag stream & toggle Overlay");
+      await dir.holdFrames(24, { motion: true });
       const overlayBtn = page.locator('[data-workspace="pipelines"] button', { hasText: /^Overlay$/ }).first();
-      await dir.focusAndClick(overlayBtn, "Toggle Overlay / Raw", { zoom: 1.46, preHoldMs: 600, afterMs: 420, zoomOutAfter: true, revealHoldMs: 750 });
+      await dir.focusAndClick(overlayBtn, "Toggle Overlay / Raw", { zoom: 1.45, revealFrames: 24 });
 
-      await dir.beat(2, 3, "Tune Quad Decimate live in Pipeline Controls");
+      dir.beat(2, 3, "Tune Quad Decimate live in Pipeline Controls");
       const rangeInput = page.locator('[data-pipeline-simple-io] input[type="range"]').first();
       if (await rangeInput.count()) {
-        await dir.focusAndClick(rangeInput, "Tune Quad Decimate", { zoom: 1.48, preHoldMs: 580, afterMs: 420, zoomOutAfter: true, revealHoldMs: 650 });
+        await dir.focusAndClick(rangeInput, "Tune Quad Decimate", { zoom: 1.46, revealFrames: 22 });
       }
 
-      await dir.beat(3, 3, "Switch active vision pipeline with 1 click");
+      dir.beat(3, 3, "Switch active vision pipeline with 1 click");
       const activateBtn = page.locator('[data-workspace="pipelines"] button', { hasText: /^Activate$/ }).first();
       if (await activateBtn.count()) {
-        await dir.focusAndClick(activateBtn, "Activate Pipeline", { zoom: 1.46, preHoldMs: 600, afterMs: 420, zoomOutAfter: true, revealHoldMs: 1150 });
+        await dir.focusAndClick(activateBtn, "Activate Pipeline", { zoom: 1.45, revealFrames: 30 });
       } else {
-        await dir.pause(1150);
+        await dir.holdFrames(30, { motion: true });
       }
     },
   },
@@ -1762,36 +813,30 @@ const SCENARIOS = [
   {
     name: "demo-pipeline-graph",
     badge: "CAMERAS & PIPELINES · GRAPH EDITOR",
-    run: async (page, dir, baseUrl) => {
+    simMode: "apriltag",
+    run: async (page, dir, baseUrl, simBundleJs) => {
       await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=pipelines`);
       await page.waitForSelector('[data-pipe-mode="graph"]', { timeout: 15000 });
       await page.locator('[data-workspace="pipelines"] button', { hasText: /^Models$/ }).first().waitFor({ state: "visible", timeout: 12000 });
-      await installSimulatedVisionFeed(page, "apriltag");
-      await page.waitForTimeout(550);
-      await dir.begin(600, 320);
+      await mountSimCamera(page, simBundleJs, "apriltag");
+      await dir.begin(680, 360);
 
-      await dir.beat(1, 3, "Switch from Simple View to visual DAG Graph Editor");
-      await dir.pause(650);
-      await dir.focusAndClick(page.locator('[data-pipe-mode="graph"]'), "Graph Editor", {
-        zoom: 1.50,
-        preHoldMs: 620,
-        afterMs: 450,
-        zoomOutAfter: true,
-        revealHoldMs: 1050,
-      });
+      dir.beat(1, 3, "Switch from Simple View to visual DAG Graph Editor");
+      await dir.holdFrames(20, { motion: true });
+      await dir.focusAndClick(page.locator('[data-pipe-mode="graph"]'), "Graph Editor", { zoom: 1.48, revealFrames: 28 });
 
-      await dir.beat(2, 3, "Auto-arrange typed DAG nodes & enable Heatmap profiler");
+      dir.beat(2, 3, "Auto-arrange typed DAG nodes & enable Heatmap profiler");
       const heatBtn = page.locator('[data-workspace="pipelines"] button', { hasText: /^Heat$/ }).first();
       if (await heatBtn.count()) {
-        await dir.focusAndClick(heatBtn, "Microsecond Heatmap", { zoom: 1.50, preHoldMs: 600, afterMs: 420, zoomOutAfter: true, revealHoldMs: 950 });
+        await dir.focusAndClick(heatBtn, "Microsecond Heatmap", { zoom: 1.48, revealFrames: 26 });
       }
 
-      await dir.beat(3, 3, "Open live inline Preview alongside the node graph");
+      dir.beat(3, 3, "Open live inline Preview alongside the node graph");
       const previewBtn = page.locator('[data-workspace="pipelines"] button', { hasText: /^Preview$/ }).first();
       if (await previewBtn.count()) {
-        await dir.focusAndClick(previewBtn, "Toggle Live Preview", { zoom: 1.48, preHoldMs: 580, afterMs: 400, zoomOutAfter: true, revealHoldMs: 1300 });
+        await dir.focusAndClick(previewBtn, "Toggle Live Preview", { zoom: 1.46, revealFrames: 32 });
       } else {
-        await dir.pause(1300);
+        await dir.holdFrames(32, { motion: true });
       }
     },
   },
@@ -1799,61 +844,61 @@ const SCENARIOS = [
   {
     name: "demo-ai-models",
     badge: "AI VISION · TFLITE MODELS & INFERENCE",
-    run: async (page, dir, baseUrl) => {
+    simMode: "ai-models",
+    run: async (page, dir, baseUrl, simBundleJs) => {
       await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=pipelines`);
       await page.waitForSelector('[data-workspace="pipelines"] button:has-text("Models")', { timeout: 15000 });
-      await installSimulatedVisionFeed(page, "ai-models");
-      await page.waitForTimeout(600);
-      await dir.begin(620, 340);
+      await mountSimCamera(page, simBundleJs, "ai-models");
+      await dir.begin(690, 380);
 
-      await dir.beat(1, 3, "Open on-device AI Model Manager (/data/models)");
-      await dir.pause(850);
+      dir.beat(1, 3, "Open on-device AI Model Manager (/data/models)");
+      await dir.holdFrames(24, { motion: true });
       const modelsBtn = page.locator('[data-workspace="pipelines"] button', { hasText: /^Models$/ }).first();
-      await dir.focusAndClick(modelsBtn, "Open Models Manager", { zoom: 1.50, preHoldMs: 600, afterMs: 400, zoomOutAfter: true, revealHoldMs: 650 });
+      await dir.focusAndClick(modelsBtn, "Open Models Manager", { zoom: 1.48, revealFrames: 18 });
       await page.locator("[data-model-run]").first().waitFor({ state: "visible", timeout: 6000 }).catch(() => {});
-      await dir.pause(250);
 
-      await dir.beat(2, 3, "Deploy YOLOv8n INT8 game-piece model with 1 click");
+      dir.beat(2, 3, "Deploy YOLOv8n INT8 game-piece model with 1 click");
       const runBtn = page.locator("[data-model-run]").first();
       if (await runBtn.isVisible().catch(() => false)) {
-        await dir.focusAndClick(runBtn, "Run YOLOv8n on Camera", { zoom: 1.44, preHoldMs: 620, afterMs: 420, zoomOutAfter: true, revealHoldMs: 550 });
+        await dir.focusAndClick(runBtn, "Run YOLOv8n on Camera", { zoom: 1.44, revealFrames: 20 });
       }
       const doneBtn = page.locator("[data-models-modal] button", { hasText: /^Done$/ }).first();
       if (await doneBtn.isVisible().catch(() => false)) {
-        await dir.focusAndClick(doneBtn, "Return to Live Feed", { zoom: 1.38, preHoldMs: 420, afterMs: 320, zoomOutAfter: true, revealHoldMs: 350 });
+        await dir.focusAndClick(doneBtn, "Return to Live Feed", { zoom: 1.38, preHoldFrames: 10, afterFrames: 6, revealFrames: 14 });
       }
 
-      await dir.beat(3, 3, "Monitor live Coral, Algae & Robot detections at 120 FPS");
-      await dir.pause(1850);
+      dir.beat(3, 3, "Monitor live Coral, Algae & Robot detections at 120 FPS");
+      await dir.holdFrames(44, { motion: true });
     },
   },
 
   {
     name: "demo-results-localization",
     badge: "RESULTS · 3D FIELD & LOCALIZATION",
+    hasRealTimeAnim: true,
     run: async (page, dir, baseUrl) => {
       await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=results`);
       await page.waitForSelector('[data-results-pane="field"] canvas', { timeout: 15000 });
-      await page.waitForTimeout(1050);
-      await dir.begin(580, 360);
+      await page.waitForTimeout(700);
+      await dir.begin(640, 390);
 
-      await dir.beat(1, 3, "Orbit the live 2026 FRC 3D field & AprilTag rays");
-      await dir.pause(650);
+      dir.beat(1, 3, "Orbit the live 2026 FRC 3D field & AprilTag rays");
+      await dir.holdFrames(14);
       const canvas = page.locator('[data-results-pane="field"] canvas').first();
-      await dir.dragCanvas(canvas, -175, -34, { moveMs: 420, dragMs: 1650, afterMs: 350 });
+      await dir.dragCanvas(canvas, -195, -36, { moveFrames: 12, dragFrames: 46, afterFrames: 10 });
 
-      await dir.beat(2, 3, "Switch viewpoints: Robot Space & AprilTag Space");
+      dir.beat(2, 3, "Switch viewpoints: Robot Space & AprilTag Space");
       const robotBtn = page.locator('[data-workspace="field"] button', { hasText: /^Robot$/ }).first();
-      await dir.focusAndClick(robotBtn, "Robot Space", { zoom: 1.48, preHoldMs: 580, afterMs: 380, zoomOutAfter: true, revealHoldMs: 800 });
+      await dir.focusAndClick(robotBtn, "Robot Space", { zoom: 1.46, preHoldFrames: 14, afterFrames: 8, revealFrames: 22 });
       const tagBtn = page.locator('[data-workspace="field"] button', { hasText: /^Tag$/ }).first();
       if (await tagBtn.count()) {
-        await dir.focusAndClick(tagBtn, "AprilTag Space", { zoom: 1.48, preHoldMs: 560, afterMs: 380, zoomOutAfter: true, revealHoldMs: 850 });
+        await dir.focusAndClick(tagBtn, "AprilTag Space", { zoom: 1.46, preHoldFrames: 14, afterFrames: 8, revealFrames: 22 });
       }
 
-      await dir.beat(3, 3, "Preview Camera POV & return to full 3D Field");
+      dir.beat(3, 3, "Preview Camera POV & return to full 3D Field");
       const povBtn = page.locator('[data-workspace="field"] button', { hasText: /^Camera POV$/ }).first();
       if (await povBtn.count()) {
-        await dir.focusAndClick(povBtn, "Camera POV", { zoom: 1.48, preHoldMs: 580, afterMs: 380, zoomOutAfter: true, revealHoldMs: 1150 });
+        await dir.focusAndClick(povBtn, "Camera POV", { zoom: 1.46, preHoldFrames: 14, afterFrames: 8, revealFrames: 28 });
       }
     },
   },
@@ -1861,37 +906,30 @@ const SCENARIOS = [
   {
     name: "demo-results-depth3d",
     badge: "RESULTS · 3D DEPTH & SPLIT VIEW",
-    run: async (page, dir, baseUrl) => {
+    simMode: "depth3d",
+    run: async (page, dir, baseUrl, simBundleJs) => {
       await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=results`);
       await page.waitForSelector('[data-results-mode="depth"]', { timeout: 15000 });
       await page.locator('[data-results-mode="depth"]').click();
       await page.waitForSelector('[data-workspace="depth3d"]', { timeout: 12000 });
-      await installSimulatedVisionFeed(page, "depth3d");
-      await page.waitForTimeout(750);
-      await dir.begin(580, 340);
+      await mountSimCamera(page, simBundleJs, "depth3d");
+      await dir.begin(660, 380);
 
-      await dir.beat(1, 3, "Inspect metric Turbo Depth Overlay over the FRC arena");
-      await dir.pause(1100);
+      dir.beat(1, 3, "Inspect metric Turbo Depth Overlay over the FRC arena");
+      await dir.holdFrames(32, { motion: true });
 
-      await dir.beat(2, 3, "Switch to 3D Point Cloud & orbit FRC Reef + Swerve Robot");
+      dir.beat(2, 3, "Switch to 3D Point Cloud & orbit FRC Reef + Swerve Robot");
       const cloudBtn = page.locator('[data-workspace="depth3d"] button', { hasText: /3D Point Cloud/i }).first();
       if (await cloudBtn.count()) {
-        await dir.focusAndClick(cloudBtn, "3D Point Cloud", { zoom: 1.48, preHoldMs: 600, afterMs: 420, zoomOutAfter: true, revealHoldMs: 650 });
-      } else {
-        await page.evaluate(() => {
-          if (window.__pdSimState) window.__pdSimState.depthView = "cloud";
-        });
+        await dir.focusAndClick(cloudBtn, "3D Point Cloud", { zoom: 1.46, revealFrames: 18 });
       }
       const depthStage = page.locator('[data-workspace="depth3d"] canvas[data-pd-sim^="depth3d"]').first();
-      await dir.dragCanvas(depthStage, 180, -28, { moveMs: 400, dragMs: 1550, afterMs: 350, simDepthOrbit: true });
+      await dir.dragCanvas(depthStage, 200, -32, { moveFrames: 12, dragFrames: 48, afterFrames: 10, simDepthOrbit: true });
 
-      await dir.beat(3, 3, "Compare 3D Field & 3D Depth side-by-side in Split mode");
+      dir.beat(3, 3, "Compare 3D Field & 3D Depth side-by-side in Split mode");
       await dir.focusAndClick(page.locator('[data-results-mode="split"]'), "Split 3D Field + Depth", {
-        zoom: 1.48,
-        preHoldMs: 600,
-        afterMs: 420,
-        zoomOutAfter: true,
-        revealHoldMs: 1350,
+        zoom: 1.46,
+        revealFrames: 34,
       });
     },
   },
@@ -1899,73 +937,76 @@ const SCENARIOS = [
   {
     name: "demo-calibration-charuco",
     badge: "CALIBRATION · CHARUCO INTRINSICS",
-    run: async (page, dir, baseUrl) => {
+    simMode: "charuco",
+    run: async (page, dir, baseUrl, simBundleJs) => {
       await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=calibration`);
       await page.waitForSelector('[data-workspace="calibration"]', { timeout: 15000 });
       await page.locator('[data-workspace="calibration"] button', { hasText: /Capture/i }).first().click();
-      await installSimulatedVisionFeed(page, "charuco");
-      await page.waitForTimeout(750);
-      await dir.begin(560, 350);
+      await page.waitForTimeout(250);
+      await mountSimCamera(page, simBundleJs, "charuco");
+      await dir.begin(640, 380);
 
-      await dir.beat(1, 3, "Configure & print 100% scale ChArUco 9×6 target board");
+      dir.beat(1, 3, "Configure & print 100% scale ChArUco 9×6 target board");
+      await dir.holdFrames(14, { motion: true });
       const step2 = page.locator('[data-workspace="calibration"] button', { hasText: /Board & Resolution/i }).first();
-      await dir.focusAndClick(step2, "Board & Print Target", { zoom: 1.48, preHoldMs: 580, afterMs: 420, zoomOutAfter: true, revealHoldMs: 1050 });
-      const closeBtn = page.locator('.modal-box button', { hasText: /Close/i }).first();
+      await dir.focusAndClick(step2, "Board & Print Target", { zoom: 1.46, revealFrames: 24 });
+      const closeBtn = page.locator(".modal-box button", { hasText: /Close/i }).first();
       if (await closeBtn.isVisible().catch(() => false)) {
-        await dir.focusAndClick(closeBtn, "Close Print Preview", { zoom: 1.46, preHoldMs: 500, afterMs: 360, zoomOutAfter: true, revealHoldMs: 450 });
+        await dir.focusAndClick(closeBtn, "Close Print Preview", { zoom: 1.44, preHoldFrames: 12, afterFrames: 8, revealFrames: 14 });
       }
 
-      await dir.beat(2, 3, "Sweep 3D-tilted ChArUco poses across 9-zone coverage grid");
-      await dir.pause(1850);
+      dir.beat(2, 3, "Sweep 3D-tilted ChArUco poses across 9-zone coverage grid");
+      await dir.holdFrames(48, { motion: true });
 
-      await dir.beat(3, 3, "Verify camera intrinsics, Brown-Conrady distortion & RMS");
+      dir.beat(3, 3, "Verify camera intrinsics, Brown-Conrady distortion & RMS");
       const step4 = page.locator('[data-workspace="calibration"] button', { hasText: /Distortion & Verify/i }).first();
-      await dir.focusAndClick(step4, "Distortion & Verify", { zoom: 1.48, preHoldMs: 600, afterMs: 420, zoomOutAfter: true, revealHoldMs: 1350 });
+      await dir.focusAndClick(step4, "Distortion & Verify", { zoom: 1.46, revealFrames: 32 });
     },
   },
 
   {
     name: "demo-robot-rig-mount",
     badge: "CALIBRATION · 3D ROBOT RIG & FLU MOUNT",
+    hasRealTimeAnim: true,
     run: async (page, dir, baseUrl) => {
       await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=calibration`);
       await page.waitForSelector('[data-workspace="calibration"] canvas', { timeout: 15000 });
-      await page.waitForTimeout(1050);
-      await dir.begin(540, 360);
+      await page.waitForTimeout(700);
+      await dir.begin(620, 390);
 
-      await dir.beat(1, 3, "Orbit 3D FRC swerve rig & switch Alliance bumpers");
+      dir.beat(1, 3, "Orbit 3D FRC swerve rig & switch Alliance bumpers");
       const rigCanvas = page.locator('[data-workspace="calibration"] canvas').first();
-      await dir.dragCanvas(rigCanvas, 155, -24, { moveMs: 380, dragMs: 1450, afterMs: 260 });
+      await dir.dragCanvas(rigCanvas, 175, -26, { moveFrames: 11, dragFrames: 42, afterFrames: 8 });
       const blueBtn = page.locator('[data-workspace="calibration"] button', { hasText: /Blue Alliance/i }).first();
       if (await blueBtn.count()) {
-        await dir.focusAndClick(blueBtn, "Blue Alliance Bumpers", { zoom: 1.46, preHoldMs: 580, afterMs: 380, zoomOutAfter: true, revealHoldMs: 750 });
+        await dir.focusAndClick(blueBtn, "Blue Alliance Bumpers", { zoom: 1.45, preHoldFrames: 14, afterFrames: 8, revealFrames: 20 });
       }
 
-      await dir.beat(2, 3, "Enable Rotate gizmo & tune WPILib FLU camera pitch");
+      dir.beat(2, 3, "Enable Rotate gizmo & tune WPILib FLU camera pitch");
       const rotBtn = page.locator('[data-workspace="calibration"] button', { hasText: /Rotate \(R\)/i }).first();
       if (await rotBtn.count()) {
-        await dir.focusAndClick(rotBtn, "Rotate Gizmo (R)", { zoom: 1.50, preHoldMs: 580, afterMs: 380, zoomOutAfter: false });
+        await dir.focusAndClick(rotBtn, "Rotate Gizmo (R)", { zoom: 1.48, preHoldFrames: 14, afterFrames: 8, zoomOutAfter: false });
       }
       const numInputs = page.locator('[data-workspace="calibration"] input[type="number"]');
       if ((await numInputs.count()) >= 9) {
         const pitchIn = numInputs.nth(8);
         if (await pitchIn.isVisible().catch(() => false)) {
-          await dir.focusAndClick(pitchIn, "Set Pitch -20° (FLU)", { zoom: 1.50, preHoldMs: 540, afterMs: 260, zoomOutAfter: false });
+          await dir.focusAndClick(pitchIn, "Set Pitch -20° (FLU)", { zoom: 1.48, preHoldFrames: 14, afterFrames: 6, zoomOutAfter: false });
           await page.keyboard.press("Control+a");
-          await dir.typeText("-20", 90);
+          await dir.typeText("-20", 3);
           await page.keyboard.press("Enter");
-          await dir.zoomOut(750);
+          await dir.zoomOut(20);
         }
       } else {
-        await dir.zoomOut(700);
+        await dir.zoomOut(20);
       }
 
-      await dir.beat(3, 3, "Save calibrated FLU mount extrinsics onto Raze");
+      dir.beat(3, 3, "Save calibrated FLU mount extrinsics onto Raze");
       const saveBtn = page.locator('[data-workspace="calibration"] button', { hasText: /Save on/i }).first();
       if (await saveBtn.count()) {
-        await dir.focusAndClick(saveBtn, "Save Mount to Board", { zoom: 1.46, preHoldMs: 580, afterMs: 420, zoomOutAfter: true, revealHoldMs: 1200 });
+        await dir.focusAndClick(saveBtn, "Save Mount to Board", { zoom: 1.45, revealFrames: 26 });
       } else {
-        await dir.pause(1200);
+        await dir.holdFrames(26);
       }
     },
   },
@@ -1973,69 +1014,71 @@ const SCENARIOS = [
   {
     name: "demo-telemetry-grid",
     badge: "TELEMETRY GRID · LIVE MULTI-CHANNEL CHARTS",
+    hasRealTimeAnim: true,
     run: async (page, dir, baseUrl) => {
       await page.goto(`${baseUrl}/#/dashboard`);
       await waitAppReady(page);
       await page.locator("button", { hasText: /^Vision$/ }).first().waitFor({ state: "visible", timeout: 12000 });
-      await page.waitForTimeout(700);
-      await dir.begin(560, 320);
+      await page.waitForTimeout(450);
+      await dir.begin(640, 360);
 
-      await dir.beat(1, 3, "Monitor live Drive pose, Gyro & 30 Hz Bus Power grid");
-      await dir.pause(1050);
+      dir.beat(1, 3, "Monitor live Drive pose, Gyro & 30 Hz Bus Power grid");
+      await dir.holdFrames(28);
 
-      await dir.beat(2, 3, "Switch to Vision page & open Topics & Widgets drawer");
+      dir.beat(2, 3, "Switch to Vision page & open Topics & Widgets drawer");
       const visionTab = page.locator("button", { hasText: /^Vision$/ }).first();
-      await dir.focusAndClick(visionTab, "Vision Dashboard", { zoom: 1.48, preHoldMs: 580, afterMs: 400, zoomOutAfter: true, revealHoldMs: 900 });
+      await dir.focusAndClick(visionTab, "Vision Dashboard", { zoom: 1.46, preHoldFrames: 14, afterFrames: 8, revealFrames: 22 });
       const topicsBtn = page.locator("button", { hasText: /Topics & Widgets|^Topics$/ }).first();
       if (await topicsBtn.count()) {
-        await dir.focusAndClick(topicsBtn, "Topics & Widgets", { zoom: 1.48, preHoldMs: 560, afterMs: 380, zoomOutAfter: true, revealHoldMs: 900 });
+        await dir.focusAndClick(topicsBtn, "Topics & Widgets", { zoom: 1.46, preHoldFrames: 14, afterFrames: 8, revealFrames: 22 });
       }
 
-      await dir.beat(3, 3, "Inspect live multi-channel hardware charts & hover values");
+      dir.beat(3, 3, "Inspect live multi-channel hardware charts & hover values");
       await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=hardware`);
       await page.waitForSelector("[data-panel-hardware] canvas", { timeout: 10000 }).catch(() => {});
-      await dir.pause(550);
+      await dir.holdFrames(14);
       const hwCanvas = page.locator("[data-panel-hardware] canvas").first();
       const hb = await dir.boxOf(hwCanvas);
       if (hb) {
-        await dir.moveTo(hb.x + hb.width * 0.28, hb.y + hb.height * 0.50, 480, { followZoom: 1.32 });
-        await dir.moveTo(hb.x + hb.width * 0.78, hb.y + hb.height * 0.42, 820, { followZoom: 1.32 });
+        await dir.moveTo(hb.x + hb.width * 0.25, hb.y + hb.height * 0.50, 14, { followZoom: 1.32 });
+        await dir.moveTo(hb.x + hb.width * 0.78, hb.y + hb.height * 0.42, 24, { followZoom: 1.32 });
       }
-      await dir.zoomOut(1100);
+      await dir.zoomOut(26);
     },
   },
 
   {
     name: "demo-led-studio",
     badge: "LED STUDIO · 16-LED RING AUTHORING",
+    hasRealTimeAnim: true,
     run: async (page, dir, baseUrl) => {
       await page.goto(`${baseUrl}/#/leds`);
       await waitAppReady(page);
       await page.locator(".main button", { hasText: /^Rainbow Wave$/ }).first().waitFor({ state: "visible", timeout: 12000 });
-      await page.waitForTimeout(550);
-      await dir.begin(620, 340);
+      await page.waitForTimeout(350);
+      await dir.begin(700, 380);
 
-      await dir.beat(1, 3, "Preview Rainbow Wave shader on the live 16-LED ring");
-      await dir.pause(700);
+      dir.beat(1, 3, "Preview Rainbow Wave shader on the live 16-LED ring");
+      await dir.holdFrames(18);
       const rainbowBtn = page.locator(".main button", { hasText: /^Rainbow Wave$/ }).first();
-      await dir.focusAndClick(rainbowBtn, "Rainbow Wave", { zoom: 1.48, preHoldMs: 600, afterMs: 400, zoomOutAfter: true, revealHoldMs: 1150 });
+      await dir.focusAndClick(rainbowBtn, "Rainbow Wave", { zoom: 1.46, revealFrames: 26 });
 
-      await dir.beat(2, 3, "Switch to Alliance Split & inspect Timeline sequencer");
+      dir.beat(2, 3, "Switch to Alliance Split & inspect Timeline sequencer");
       const allianceBtn = page.locator(".main button", { hasText: /^Alliance Split$/ }).first();
       if (await allianceBtn.count()) {
-        await dir.focusAndClick(allianceBtn, "Alliance Split", { zoom: 1.48, preHoldMs: 580, afterMs: 400, zoomOutAfter: true, revealHoldMs: 950 });
+        await dir.focusAndClick(allianceBtn, "Alliance Split", { zoom: 1.46, preHoldFrames: 14, afterFrames: 8, revealFrames: 22 });
       }
       const timelineBtn = page.locator(".main button", { hasText: /Timeline/i }).first();
       if (await timelineBtn.count()) {
-        await dir.focusAndClick(timelineBtn, "Timeline Sequencer", { zoom: 1.48, preHoldMs: 560, afterMs: 380, zoomOutAfter: true, revealHoldMs: 850 });
+        await dir.focusAndClick(timelineBtn, "Timeline Sequencer", { zoom: 1.46, preHoldFrames: 14, afterFrames: 8, revealFrames: 20 });
       }
 
-      await dir.beat(3, 3, "Apply custom LED ring pattern live to Raze hardware");
+      dir.beat(3, 3, "Apply custom LED ring pattern live to Raze hardware");
       const applyBtn = page.locator(".main button", { hasText: /^Apply$/ }).first();
       if (await applyBtn.count()) {
-        await dir.focusAndClick(applyBtn, "Apply to Raze Ring", { zoom: 1.48, preHoldMs: 600, afterMs: 420, zoomOutAfter: true, revealHoldMs: 1150 });
+        await dir.focusAndClick(applyBtn, "Apply to Raze Ring", { zoom: 1.46, revealFrames: 26 });
       } else {
-        await dir.pause(1150);
+        await dir.holdFrames(26);
       }
     },
   },
@@ -2043,79 +1086,59 @@ const SCENARIOS = [
   {
     name: "demo-system-ota-slots",
     badge: "SYSTEM · A/B SLOTS, OTA & NT4",
+    hasRealTimeAnim: true,
     run: async (page, dir, baseUrl) => {
       await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}`);
       await page.waitForSelector('[data-ws="system"]', { timeout: 15000 });
       await page.waitForSelector("[data-imu-viewer] canvas", { timeout: 10000 }).catch(() => {});
-      await page.waitForTimeout(600);
-      await dir.begin(640, 300);
+      await page.waitForTimeout(450);
+      await dir.begin(700, 340);
 
-      await dir.beat(1, 3, "Open System ▾ dropdown → Updates & A/B OS Slots");
-      await dir.focusAndClick(page.locator('[data-ws="system"]'), "System Menu", { zoom: 1.48, preHoldMs: 580, afterMs: 360, zoomOutAfter: false });
-      await dir.focusAndClick(page.locator('[data-system-menu] [data-ws="slots"]'), "Updates & Slots", {
-        zoom: 1.48,
-        preHoldMs: 580,
-        afterMs: 420,
-        zoomOutAfter: true,
-        revealHoldMs: 1100,
-      });
+      dir.beat(1, 3, "Open System ▾ dropdown → Updates & A/B OS Slots");
+      await dir.holdFrames(12);
+      await dir.focusAndClick(page.locator('[data-ws="system"]'), "System Menu", { zoom: 1.46, preHoldFrames: 14, afterFrames: 8, zoomOutAfter: false });
+      await dir.focusAndClick(page.locator('[data-system-menu] [data-ws="slots"]'), "Updates & Slots", { zoom: 1.46, revealFrames: 26 });
 
-      await dir.beat(2, 3, "Inspect atomic A/B slots, boot history & OTA uploader");
+      dir.beat(2, 3, "Inspect atomic A/B slots, boot history & OTA uploader");
       const installBtn = page.locator(".main button", { hasText: /Install \/ Update OS/i }).first();
       if (await installBtn.count()) {
-        await dir.highlightHover(installBtn, "Atomic OTA Uploader", { zoom: 1.48, holdMs: 850, zoomOutAfter: true, revealHoldMs: 550 });
+        await dir.highlightHover(installBtn, "Atomic OTA Uploader", { zoom: 1.46, holdFrames: 22, revealFrames: 16 });
       }
 
-      await dir.beat(3, 3, "Configure static team IP & NetworkTables 4 bridge");
-      await dir.focusAndClick(page.locator('[data-ws="system"]'), "System Menu", { zoom: 1.48, preHoldMs: 520, afterMs: 320, zoomOutAfter: false });
-      await dir.focusAndClick(page.locator('[data-system-menu] [data-ws="orion"]'), "Network & NT4", {
-        zoom: 1.48,
-        preHoldMs: 580,
-        afterMs: 420,
-        zoomOutAfter: true,
-        revealHoldMs: 1350,
-      });
+      dir.beat(3, 3, "Configure static team IP & NetworkTables 4 bridge");
+      await dir.focusAndClick(page.locator('[data-ws="system"]'), "System Menu", { zoom: 1.46, preHoldFrames: 12, afterFrames: 6, zoomOutAfter: false });
+      await dir.focusAndClick(page.locator('[data-system-menu] [data-ws="orion"]'), "Network & NT4", { zoom: 1.46, revealFrames: 30 });
     },
   },
 
   {
     name: "demo-diagnostics-logs",
     badge: "SYSTEM · LOGS, TERMINAL & DIAGNOSTICS",
+    hasRealTimeAnim: true,
     run: async (page, dir, baseUrl) => {
       await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}`);
       await page.waitForSelector('[data-ws="system"]', { timeout: 15000 });
       await page.waitForSelector("[data-imu-viewer] canvas", { timeout: 10000 }).catch(() => {});
-      await page.waitForTimeout(600);
-      await dir.begin(640, 300);
+      await page.waitForTimeout(450);
+      await dir.begin(700, 340);
 
-      await dir.beat(1, 3, "Open System ▾ → live board Logs & filter by unit");
-      await dir.focusAndClick(page.locator('[data-ws="system"]'), "System Menu", { zoom: 1.48, preHoldMs: 560, afterMs: 340, zoomOutAfter: false });
-      await dir.focusAndClick(page.locator('[data-system-menu] [data-ws="logs"]'), "Live Board Logs", {
-        zoom: 1.48,
-        preHoldMs: 580,
-        afterMs: 400,
-        zoomOutAfter: true,
-        revealHoldMs: 850,
-      });
+      dir.beat(1, 3, "Open System ▾ → live board Logs & filter by unit");
+      await dir.holdFrames(12);
+      await dir.focusAndClick(page.locator('[data-ws="system"]'), "System Menu", { zoom: 1.46, preHoldFrames: 14, afterFrames: 8, zoomOutAfter: false });
+      await dir.focusAndClick(page.locator('[data-system-menu] [data-ws="logs"]'), "Live Board Logs", { zoom: 1.46, revealFrames: 22 });
       const diagBtn = page.locator(".main button", { hasText: /Export Diagnostics/i }).first();
       await diagBtn.waitFor({ state: "visible", timeout: 5000 }).catch(() => {});
 
-      await dir.beat(2, 3, "Export 1-click offline Diagnostics Bundle (.zip)");
+      dir.beat(2, 3, "Export 1-click offline Diagnostics Bundle (.zip)");
       if (await diagBtn.isVisible().catch(() => false)) {
-        await dir.highlightHover(diagBtn, "Export Diagnostics (.zip)", { zoom: 1.50, holdMs: 920, zoomOutAfter: true, revealHoldMs: 650 });
+        await dir.highlightHover(diagBtn, "Export Diagnostics (.zip)", { zoom: 1.48, holdFrames: 24, revealFrames: 18 });
       } else {
-        await dir.pause(1100);
+        await dir.holdFrames(24);
       }
 
-      await dir.beat(3, 3, "Open interactive board Terminal over Orion");
-      await dir.focusAndClick(page.locator('[data-ws="system"]'), "System Menu", { zoom: 1.48, preHoldMs: 500, afterMs: 320, zoomOutAfter: false });
-      await dir.focusAndClick(page.locator('[data-system-menu] [data-ws="terminal"]'), "Orion Terminal", {
-        zoom: 1.48,
-        preHoldMs: 580,
-        afterMs: 420,
-        zoomOutAfter: true,
-        revealHoldMs: 1350,
-      });
+      dir.beat(3, 3, "Open interactive board Terminal over Orion");
+      await dir.focusAndClick(page.locator('[data-ws="system"]'), "System Menu", { zoom: 1.46, preHoldFrames: 12, afterFrames: 6, zoomOutAfter: false });
+      await dir.focusAndClick(page.locator('[data-system-menu] [data-ws="terminal"]'), "Orion Terminal", { zoom: 1.46, revealFrames: 30 });
     },
   },
 ];
@@ -2135,90 +1158,105 @@ async function renderStudioChrome(studioPage, workflowBadge, steps, workDir) {
     const p = join(workDir, `pill_${i}.png`);
     await studioPage.setContent(STUDIO_PILL_HTML(s.num, s.text), { waitUntil: "domcontentloaded" });
     await studioPage.screenshot({ path: p, type: "png", omitBackground: true });
-    pills.push({ path: p, start: s.start, end: s.end });
+    pills.push({ path: p });
   }
   return { bgPng, rimPng, pills };
 }
 
+async function verifyHardwareGpu(page) {
+  const info = await page.evaluate(() => {
+    const c = document.createElement("canvas");
+    const gl = c.getContext("webgl2") || c.getContext("webgl");
+    if (!gl) return { ok: false, renderer: "NO_WEBGL" };
+    const ext = gl.getExtension("WEBGL_debug_renderer_info");
+    return {
+      ok: true,
+      vendor: ext ? gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR),
+      renderer: ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
+    };
+  });
+  if (!info.ok || /swiftshader/i.test(info.renderer || "")) {
+    throw new Error(`Expected hardware GPU WebGL, got: ${JSON.stringify(info)}`);
+  }
+  return info;
+}
+
 async function main() {
-  const dataDir = mkdtempSync(join(targetRoot, "tmp-gif-bridge-"));
+  const simBundleJs = buildSimFrcBundle();
+  const dataDir = mkdtempSync(join(targetRoot, "tmp-vid-bridge-"));
   const bridge = await startBridge(dataDir);
 
-  const studioBrowser = await chromium.launch({ headless: true });
-  const studioCtx = await studioBrowser.newContext({
+  const browser = await chromium.launch({
+    headless: true,
+    args: ["--use-gl=angle", "--use-angle=gl", "--enable-webgl", "--ignore-gpu-blocklist"],
+  });
+
+  const studioCtx = await browser.newContext({
     viewport: { width: STUDIO_W, height: STUDIO_H },
     colorScheme: "dark",
     deviceScaleFactor: 1,
   });
   const studioPage = await studioCtx.newPage();
+  const gpuInfo = await verifyHardwareGpu(studioPage);
+  console.log(`✓ Hardware GPU verified: ${gpuInfo.renderer}`);
 
   const selected = onlySet ? SCENARIOS.filter((s) => onlySet.has(s.name)) : SCENARIOS;
-  if (selected.length === 0) {
-    throw new Error(`No scenarios matched --only=${onlyArg}`);
-  }
+  if (selected.length === 0) throw new Error(`No scenarios matched --only=${onlyArg}`);
 
   const results = [];
   try {
     for (const scenario of selected) {
-      console.log(`\n▶ Recording ${scenario.name}.gif (v2 Screen-Studio 20 FPS)...`);
-      const workDir = mkdtempSync(join(targetRoot, "tmp-gif-"));
-      const browser = await chromium.launch({
-        headless: true,
-        args: [
-          "--use-gl=angle",
-          "--use-angle=swiftshader",
-          "--enable-webgl",
-          "--ignore-gpu-blocklist",
-        ],
-      });
+      console.log(`\n▶ Recording ${scenario.name}.mp4 (v3 Hardware-GPU 30.00 FPS)...`);
+      const workDir = mkdtempSync(join(targetRoot, "tmp-vid-"));
+      const framesDir = join(workDir, "frames");
+      mkdirSync(framesDir, { recursive: true });
+
       const atlasCtx = await browser.newContext({
         viewport: { width: ATLAS_W, height: ATLAS_H },
         colorScheme: "dark",
         deviceScaleFactor: 1,
-        recordVideo: { dir: workDir, size: { width: ATLAS_W, height: ATLAS_H } },
       });
-      const tPageOpen = Date.now();
       const atlasPage = await atlasCtx.newPage();
-      const videoHandle = atlasPage.video();
-      const dir = new StudioDirector(atlasPage, tPageOpen);
-      let timeline;
+      const cdp = await atlasCtx.newCDPSession(atlasPage);
+      const dir = new DeterministicDirector(atlasPage, cdp, framesDir, {
+        hasSimCamera: Boolean(scenario.simMode),
+        hasRealTimeAnim: Boolean(scenario.hasRealTimeAnim),
+      });
+
       try {
-        await scenario.run(atlasPage, dir, bridge.url);
-        timeline = await dir.finishTimeline();
+        await scenario.run(atlasPage, dir, bridge.url, simBundleJs);
       } finally {
         await atlasCtx.close();
-        await browser.close();
       }
+
       try {
-        const rawWebm = await videoHandle.path();
-        const { bgPng, rimPng, pills } = await renderStudioChrome(studioPage, scenario.badge, timeline.steps, workDir);
-        const outPath = join(outDir, `${scenario.name}.gif`);
-        const sheetPath = sheetsDir ? join(sheetsDir, `${scenario.name}-sheet.png`) : null;
+        const { bgPng, rimPng, pills } = await renderStudioChrome(studioPage, scenario.badge, dir.steps, workDir);
+        const outMp4 = join(outDir, `${scenario.name}.mp4`);
+        const outWebp = join(webpDir, `${scenario.name}.webp`);
+        const sheetPath = inspectDir ? join(inspectDir, `${scenario.name}-sheet.png`) : null;
         const specPath = join(workDir, "spec.json");
         writeFileSync(
           specPath,
           JSON.stringify({
-            rawWebm,
+            name: scenario.name,
+            framesDir,
+            frameMeta: dir.frameMeta,
             bgPng,
             rimPng,
             pills,
-            cameraEvents: timeline.cameraEvents,
-            startOffsetFromOpen: timeline.startOffsetFromOpen,
-            totalSec: timeline.totalSec,
-            srcW: ATLAS_W,
-            srcH: ATLAS_H,
-            outPath,
+            outMp4,
+            outWebp,
+            inspectDir,
             sheetPath,
-            workDir,
-            targetMinSec: 7.4,
-            targetMaxSec: 8.4,
           }),
         );
         const jsonOut = execFileSync("python3", [composerPy, specPath], { encoding: "utf8" }).trim();
         const info = JSON.parse(jsonOut.split("\n").pop());
-        results.push({ name: `${scenario.name}.gif`, ...info });
+        results.push({ name: `${scenario.name}.mp4`, ...info });
         console.log(
-          `  ✓ ${scenario.name}.gif  ${info.width}x${info.height}  ${info.frames}f @ ${info.fps}fps (${info.durationSec}s)  ${(info.bytes / 1024).toFixed(1)} KB  [all=${info.allFrames} span=${JSON.stringify(info.beaconSpan)} beats=${JSON.stringify(info.beatsSeen)}]`,
+          `  ✓ ${scenario.name}.mp4  ${info.width}x${info.height}  ${info.frames}f @ ${info.fps}fps (${info.durationSec}s)  ` +
+            `MP4 ${(info.mp4Bytes / 1024).toFixed(1)} KB  WebP ${(info.webpBytes / 1024).toFixed(1)} KB  ` +
+            `[effMotionFPS=${info.effMotionFps} maxConsecDup=${info.maxConsecDupMotion} beats=${JSON.stringify(info.beatsSeen)}]`,
         );
       } finally {
         rmSync(workDir, { recursive: true, force: true });
@@ -2226,20 +1264,26 @@ async function main() {
     }
   } finally {
     await studioCtx.close();
-    await studioBrowser.close();
+    await browser.close();
     bridge.stop();
     rmSync(dataDir, { recursive: true, force: true });
   }
 
-  console.log("\n=== Walkthrough GIF v2 Summary ===");
-  let totalBytes = 0;
+  console.log("\n=== Walkthrough v3 Cinema-Grade 30 FPS Summary ===");
+  let totalMp4 = 0;
+  let totalWebp = 0;
   for (const r of results) {
-    totalBytes += r.bytes;
+    totalMp4 += r.mp4Bytes;
+    totalWebp += r.webpBytes;
     console.log(
-      `  ${r.name.padEnd(32)} ${STUDIO_W}x${STUDIO_H}  ${String(r.frames).padStart(3)}f @ ${String(r.fps).padStart(2)}fps  ${String(r.durationSec).padStart(4)}s  ${(r.bytes / 1024).toFixed(1).padStart(7)} KB`,
+      `  ${r.name.padEnd(32)} ${STUDIO_W}x${STUDIO_H}  ${String(r.frames).padStart(3)}f @ ${r.fps}fps  ${String(r.durationSec).padStart(4)}s  ` +
+        `MP4 ${(r.mp4Bytes / 1024).toFixed(1).padStart(6)} KB  WebP ${(r.webpBytes / 1024).toFixed(1).padStart(7)} KB  ` +
+        `eff=${r.effMotionFps}fps dupMax=${r.maxConsecDupMotion}`,
     );
   }
-  console.log(`Total: ${results.length} GIFs, ${(totalBytes / (1024 * 1024)).toFixed(2)} MB`);
+  console.log(
+    `Total: ${results.length} videos, MP4 ${(totalMp4 / (1024 * 1024)).toFixed(2)} MB (docs) | Companion WebP ${(totalWebp / (1024 * 1024)).toFixed(2)} MB`,
+  );
 }
 
 main().catch((err) => {

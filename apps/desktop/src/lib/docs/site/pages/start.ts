@@ -50,9 +50,9 @@ export const START_PAGES: DocPage[] = [
     </div>
   </a>
   <a class="pd-showcase-card" href="#visual-walkthroughs" data-nav-page="visual-walkthroughs">
-    <img data-media="demo-fleet-overview.gif" alt="Atlas animated software walkthroughs gallery" />
+    <video data-media="demo-fleet-overview.mp4" data-walkthrough-video autoplay loop muted playsinline preload="metadata" aria-label="Atlas studio video walkthroughs gallery"></video>
     <div class="pd-showcase-body">
-      <div class="pd-showcase-title"><span>Visual Walkthroughs</span><span class="pd-tag">12 Animated GIFs</span></div>
+      <div class="pd-showcase-title"><span>Visual Walkthroughs</span><span class="pd-tag">12 Studio Videos</span></div>
       <div class="pd-showcase-sub">Step-by-step animated studio walkthroughs for fleet bring-up, pipeline graphs, AI models, 3D localization, depth, calibration, LEDs, OTA slots &amp; diagnostics.</div>
     </div>
   </a>
@@ -182,13 +182,13 @@ export const START_PAGES: DocPage[] = [
 </ol>`,
         media: [
           {
-            file: "demo-fleet-overview.gif",
+            file: "demo-fleet-overview.mp4",
             alt: "Animated walkthrough of Atlas fleet discovery, Raze overview vitals, 3D IMU orbit, Locate, and Ctrl+K Quick Jump",
             caption: "Walkthrough — Discover Raze in the fleet sidebar, inspect live vitals & 3D Orientation, pulse Locate, and jump anywhere with Ctrl+K.",
             badge: "Walkthrough · Fleet & Overview",
           },
           {
-            file: "demo-results-localization.gif",
+            file: "demo-results-localization.mp4",
             alt: "Animated walkthrough of Atlas Results 3D Field and Localization presets",
             caption: "Walkthrough — Verify live 6-DOF robot pose, AprilTag rays, Robot Space, Tag Space, and Camera POV alignment before driving.",
             badge: "Walkthrough · 3D Localization",
@@ -297,28 +297,28 @@ next: run \`atlas flash --image <file.img.xz>\` to flash this board`,
         html: `<p>Click any walkthrough card to inspect it full-size in the studio lightbox, or jump straight to the matching engineering guide for complete CLI commands, parameters, and troubleshooting:</p>`,
         media: [
           {
-            file: "demo-fleet-overview.gif",
+            file: "demo-fleet-overview.mp4",
             alt: "Fleet discovery, Raze Overview vitals, 3D Orientation orbit, Locate, and Ctrl+K Quick Jump",
             caption: "01 · Fleet Discovery, Overview Live Vitals, 3D IMU Orbit, Locate & Ctrl+K Quick Jump",
             badge: "Walkthrough · 01",
             guidePage: "atlas-cockpit",
           },
           {
-            file: "demo-cameras-controls.gif",
+            file: "demo-cameras-controls.mp4",
             alt: "Cameras & Pipelines Simple View, Overlay toggle, camera & pipeline controls, and switching active pipelines",
             caption: "02 · Cameras & Pipelines (Simple View): Live Video, Overlay, Controls & Pipeline Switching",
             badge: "Walkthrough · 02",
             guidePage: "atlas-cameras",
           },
           {
-            file: "demo-pipeline-graph.gif",
+            file: "demo-pipeline-graph.mp4",
             alt: "Simple to Graph View toggle, visual DAG nodes, typed wires, per-node Heatmap profiler, and inline preview",
             caption: "03 · Pipeline Graph Editor: Visual DAG, Typed Wires, Microsecond Heatmap & Inline Preview",
             badge: "Walkthrough · 03",
             guidePage: "atlas-pipelines",
           },
           {
-            file: "demo-ai-models.gif",
+            file: "demo-ai-models.mp4",
             alt: "On-device AI Model Manager, selecting TFLite models, 1-click Run on Camera, and H2D/Invoke/D2H metrics",
             caption: "04 · On-Device AI Models: /data/models Manager, 1-Click Run on Camera & Stage Timing",
             badge: "Walkthrough · 04",
@@ -332,28 +332,28 @@ next: run \`atlas flash --image <file.img.xz>\` to flash this board`,
         html: `<p>Verify 6-DOF field localization, explore dense colorized stereo depth clouds, run ChArUco intrinsic calibration, and tune WPILib FLU mount extrinsics interactively in 3D:</p>`,
         media: [
           {
-            file: "demo-results-localization.gif",
+            file: "demo-results-localization.mp4",
             alt: "Results 3D Field & Localization orbit and Field, Robot, Tag, Camera POV preset cycling",
             caption: "05 · Results — 3D Field & Localization: Orbit, Field / Robot / Tag & Camera POV Presets",
             badge: "Walkthrough · 05",
             guidePage: "atlas-localization",
           },
           {
-            file: "demo-results-depth3d.gif",
+            file: "demo-results-depth3d.mp4",
             alt: "Results 3D Depth dense point cloud orbit, quality selector, Detections table, and Split view",
             caption: "06 · Results — 3D Depth & Split View: Dense Point Cloud Orbit, Quality & Detections Table",
             badge: "Walkthrough · 06",
             guidePage: "atlas-localization",
           },
           {
-            file: "demo-calibration-charuco.gif",
+            file: "demo-calibration-charuco.mp4",
             alt: "ChArUco Camera Calibration studio board setup, coverage grid capture, and reprojection RMS verify",
             caption: "07 · Calibration Studio: ChArUco Target, Coverage Grid Capture & Reprojection RMS",
             badge: "Walkthrough · 07",
             guidePage: "atlas-calibration",
           },
           {
-            file: "demo-robot-rig-mount.gif",
+            file: "demo-robot-rig-mount.mp4",
             alt: "3D Robot Rig and WPILib FLU camera mount extrinsics editor with live frustum update",
             caption: "08 · 3D Robot Rig & Mount Extrinsics: Live WPILib FLU Frustum & Save to Board",
             badge: "Walkthrough · 08",
@@ -367,28 +367,28 @@ next: run \`atlas flash --image <file.img.xz>\` to flash this board`,
         html: `<p>Monitor multi-channel FRC telemetry and hardware vitals, author 16-LED ring feedback patterns, manage atomic A/B OS updates and NT4 settings, and triage issues with live logs and terminal access:</p>`,
         media: [
           {
-            file: "demo-telemetry-grid.gif",
+            file: "demo-telemetry-grid.mp4",
             alt: "Telemetry Grid Drive and Vision dashboards, Topics drawer, and live high-rate hardware charts",
             caption: "09 · Telemetry Grid & Hardware Charts: Drive/Vision Pages, Topics & Hover Inspection",
             badge: "Walkthrough · 09",
             guidePage: "atlas-dashboards",
           },
           {
-            file: "demo-led-studio.gif",
+            file: "demo-led-studio.mp4",
             alt: "LED Studio 16-LED ring authoring with Rainbow Wave, Comet, Alliance Split, Timeline, and Apply",
             caption: "10 · Pro LED Studio: 16-LED Ring Shaders, Alliance Split, Timeline & Live Apply",
             badge: "Walkthrough · 10",
             guidePage: "atlas-led-studio",
           },
           {
-            file: "demo-system-ota-slots.gif",
+            file: "demo-system-ota-slots.mp4",
             alt: "System menu Updates & Slots A/B slot inspection, OTA uploader, and Network & NT4 settings",
             caption: "11 · System ▾ Updates, Atomic A/B Slots & Network / NT4 Team Configuration",
             badge: "Walkthrough · 11",
             guidePage: "raze-ota-slots",
           },
           {
-            file: "demo-diagnostics-logs.gif",
+            file: "demo-diagnostics-logs.mp4",
             alt: "System menu Logs filtering by systemd unit, 1-click Diagnostics Bundle export, and Terminal",
             caption: "12 · System ▾ Live Logs Filtering, 1-Click Diagnostics (.zip) & Orion Terminal",
             badge: "Walkthrough · 12",
@@ -612,7 +612,7 @@ next: run \`atlas flash --image <file.img.xz>\` to flash this board`,
 </div>`,
         media: [
           {
-            file: "demo-robot-rig-mount.gif",
+            file: "demo-robot-rig-mount.mp4",
             alt: "Animated walkthrough of 3D Robot Rig WPILib FLU mount extrinsics",
             caption: "Walkthrough — Adjust WPILib FLU X/Y/Z and Roll/Pitch/Yaw in Calibration → Mount and watch the 3D camera frustum update in real time.",
             badge: "Walkthrough · FLU Mount",

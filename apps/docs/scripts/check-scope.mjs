@@ -25,7 +25,7 @@ const FORBIDDEN_PARTS = [
 const FORBIDDEN = new RegExp(FORBIDDEN_PARTS.join("|"), "gi");
 const SKIP_DIRS = new Set(["node_modules", "dist", ".git"]);
 const SKIP_FILES = new Set(["bun.lock", "package-lock.json"]);
-const BINARY_EXT = /\.(png|webp|jpg|jpeg|gif|ico|woff2?|ttf|glb)$/i;
+const BINARY_EXT = /\.(png|webp|jpg|jpeg|gif|mp4|webm|ico|woff2?|ttf|glb)$/i;
 
 const violations = [];
 

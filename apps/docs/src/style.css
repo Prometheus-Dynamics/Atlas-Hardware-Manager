@@ -626,7 +626,8 @@
   gap: 14px;
 }
 
-/* Studio Animated Walkthrough GIF Cards */
+/* Studio Animated Walkthrough Cards (30 FPS H.264 MP4 & GIF) */
+.pd-docs-app .pd-media-card.is-video,
 .pd-docs-app .pd-media-card.is-gif {
   border-color: rgba(225, 29, 72, 0.28);
   background: #0b0e14;
@@ -634,13 +635,25 @@
   transition: border-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
 }
 
+.pd-docs-app .pd-media-card.is-video:hover,
 .pd-docs-app .pd-media-card.is-gif:hover {
   border-color: rgba(251, 113, 133, 0.56);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(225, 29, 72, 0.28);
 }
 
+.pd-docs-app .pd-media-card.is-video .pd-media-btn,
 .pd-docs-app .pd-media-card.is-gif .pd-media-btn {
   background: #090c12;
+}
+
+.pd-docs-app .pd-media-video {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 5 / 3;
+  object-fit: contain;
+  background: #090c12;
+  transition: transform 160ms ease;
 }
 
 .pd-docs-app .pd-media-card.is-gif .pd-media-img {
@@ -648,6 +661,7 @@
   background: #090c12;
 }
 
+.pd-docs-app .pd-media-card.is-video .pd-media-btn:hover .pd-media-video,
 .pd-docs-app .pd-media-card.is-gif .pd-media-btn:hover .pd-media-img {
   transform: scale(1.008);
 }
@@ -679,10 +693,26 @@
   50% { opacity: 0.45; transform: scale(0.82); }
 }
 
+.pd-docs-app .pd-lightbox.is-video .pd-lightbox-box,
 .pd-docs-app .pd-lightbox.is-gif .pd-lightbox-box {
   border-color: rgba(225, 29, 72, 0.45);
   background: #090c12;
   box-shadow: 0 28px 72px rgba(0, 0, 0, 0.78), 0 0 36px rgba(225, 29, 72, 0.16);
+}
+
+.pd-docs-app .pd-lightbox-video {
+  display: block;
+  width: min(1120px, 92vw);
+  max-width: 100%;
+  max-height: calc(92vh - 52px);
+  height: auto;
+  object-fit: contain;
+  background: #090c12;
+}
+
+.pd-docs-app .pd-lightbox-video[hidden],
+.pd-docs-app .pd-lightbox-img[hidden] {
+  display: none;
 }
 
 .pd-docs-app .pd-lightbox.is-gif .pd-lightbox-img {
@@ -717,7 +747,8 @@
   background: var(--surface-2);
 }
 
-.pd-docs-app .pd-showcase-card img {
+.pd-docs-app .pd-showcase-card img,
+.pd-docs-app .pd-showcase-card video {
   width: 100%;
   aspect-ratio: 16 / 10;
   object-fit: cover;

@@ -119,7 +119,7 @@ export const ATLAS_PAGES: DocPage[] = [
 </ul>`,
         media: [
           {
-            file: "demo-fleet-overview.gif",
+            file: "demo-fleet-overview.mp4",
             alt: "Animated walkthrough of Atlas fleet discovery, Raze overview vitals, 3D IMU orbit, Locate, and Ctrl+K Quick Jump",
             caption: "Walkthrough — Fleet discovery, opening Raze Overview vitals, orbiting live 3D Orientation, triggering Locate, and Ctrl+K Quick Jump.",
             badge: "Walkthrough · Fleet & Overview",
@@ -171,7 +171,7 @@ export const ATLAS_PAGES: DocPage[] = [
 </ol>`,
         media: [
           {
-            file: "demo-cameras-controls.gif",
+            file: "demo-cameras-controls.mp4",
             alt: "Animated walkthrough of Cameras & Pipelines Simple View, Overlay toggle, camera & pipeline controls, and switching active pipelines",
             caption: "Walkthrough — Unified Cameras & Pipelines Simple View: live feed, Overlay toggle, Camera & Pipeline Controls, and 1-click pipeline switching.",
             badge: "Walkthrough · Cameras & Controls",
@@ -395,7 +395,7 @@ styx-record replay \\
 </ol>`,
         media: [
           {
-            file: "demo-calibration-charuco.gif",
+            file: "demo-calibration-charuco.mp4",
             alt: "Animated walkthrough of ChArUco calibration studio setup, coverage capture, and reprojection RMS verification",
             caption: "Walkthrough — Configure ChArUco target geometry, capture views across the coverage grid, and verify camera intrinsics & reprojection RMS.",
             badge: "Walkthrough · ChArUco Calibration",
@@ -557,7 +557,7 @@ styx-record replay \\
 </ul>`,
         media: [
           {
-            file: "demo-robot-rig-mount.gif",
+            file: "demo-robot-rig-mount.mp4",
             alt: "Animated walkthrough of 3D Robot Rig and live WPILib FLU camera mount extrinsics editor",
             caption: "Walkthrough — Orbit the 3D Robot Rig, switch alliance bumpers, rotate/tune WPILib FLU mount extrinsics with live frustum updates, and save to Raze.",
             badge: "Walkthrough · 3D Robot Rig",
@@ -675,7 +675,7 @@ styx-record replay \\
 </ol>`,
         media: [
           {
-            file: "demo-cameras-controls.gif",
+            file: "demo-cameras-controls.mp4",
             alt: "Animated walkthrough of Cameras & Pipelines Simple view",
             caption: "Walkthrough — Simple view: live video canvas, Overlay toggle, Pipeline & Camera Controls, and switching active pipelines.",
             badge: "Walkthrough · Simple View",
@@ -825,7 +825,7 @@ styx-record replay \\
 </ul>`,
         media: [
           {
-            file: "demo-pipeline-graph.gif",
+            file: "demo-pipeline-graph.mp4",
             alt: "Animated walkthrough of Pipeline Graph Editor, auto-arrange, node inspector, microsecond Heatmap, and inline preview",
             caption: "Walkthrough — Toggle Simple → Graph, inspect typed DAG nodes & wires, enable per-node microsecond Heatmaps, and preview live output.",
             badge: "Walkthrough · Graph & Heatmap",
@@ -866,7 +866,7 @@ styx-record replay \\
 </ul>`,
         media: [
           {
-            file: "demo-ai-models.gif",
+            file: "demo-ai-models.mp4",
             alt: "Animated walkthrough of on-device AI Model Manager, 1-click Run on Camera, and live inference metrics",
             caption: "Walkthrough — Open /data/models Manager, browse INT8 TFLite models & labels, deploy YOLOv8n with 1-click Run on Camera, and inspect live timing.",
             badge: "Walkthrough · AI Models",
@@ -1000,7 +1000,7 @@ curl -s http://raze-front.local:5800/api/models | jq .`,
 </div>`,
         media: [
           {
-            file: "demo-results-localization.gif",
+            file: "demo-results-localization.mp4",
             alt: "Animated walkthrough of Results 3D Field & Localization orbit and Field, Robot, Tag, Camera POV presets",
             badge: "Walkthrough · 3D Field & Localization",
             caption: "Walkthrough — Orbit the live 2026 FRC field, inspect robot pose & AprilTag sightlines, and cycle Field / Robot / Tag / Camera POV presets.",
@@ -1201,7 +1201,7 @@ public final class VisionFusion {
 </ul>`,
         media: [
           {
-            file: "demo-results-depth3d.gif",
+            file: "demo-results-depth3d.mp4",
             alt: "Animated walkthrough of Results 3D Depth dense point cloud orbit, quality selector, Detections table, and Split mode",
             badge: "Walkthrough · 3D Depth & Split",
             caption: "Walkthrough — Orbit the dense colorized stereo 3D point cloud, switch quality tiers, inspect Detections telemetry, and compare in Split view.",
@@ -1284,7 +1284,7 @@ end_header
 </div>`,
         media: [
           {
-            file: "demo-led-studio.gif",
+            file: "demo-led-studio.mp4",
             alt: "Animated walkthrough of Pro LED Studio 16-LED ring patterns, Alliance Split, Timeline, and live Apply",
             badge: "Walkthrough · LED Studio",
             caption: "Walkthrough — Preview Rainbow Wave, Comet, and Alliance Split shaders on the 16-LED ring, inspect Timeline sequencing, and Apply live to hardware.",
@@ -1367,7 +1367,7 @@ atlas leds raze-front dark`,
 </div>`,
         media: [
           {
-            file: "demo-telemetry-grid.gif",
+            file: "demo-telemetry-grid.mp4",
             alt: "Animated walkthrough of Telemetry Grid Drive and Vision dashboards, Topics drawer, and live hardware charts",
             badge: "Walkthrough · Telemetry Grid",
             caption: "Walkthrough — Monitor Drive & Vision dashboards in Telemetry Grid, add live topics/widgets, and inspect high-rate hardware charts with crosshair hover.",
@@ -1454,7 +1454,7 @@ atlas leds raze-front dark`,
 </div>`,
         media: [
           {
-            file: "demo-diagnostics-logs.gif",
+            file: "demo-diagnostics-logs.mp4",
             alt: "Animated walkthrough of System Logs unit filtering, Diagnostics Bundle export, and interactive Terminal",
             badge: "Walkthrough · Logs & Diagnostics",
             caption: "Walkthrough — Open System ▾ → Logs, filter by systemd unit, export a 1-click Diagnostics (.zip) bundle, and launch interactive Orion Terminal.",
