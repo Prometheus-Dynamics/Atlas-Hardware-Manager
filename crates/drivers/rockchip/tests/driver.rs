@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use atlas_driver::{Driver, DriverError};
-use atlas_driver_rockchip::{FAMILY, RockchipDriver};
+use atlas_driver_rockchip::{FAMILY, LINK_NAME, RockchipDriver};
 use atlas_rockchip::Mode;
 use atlas_rockchip::crc::LOADER_POLYNOMIALS;
 use atlas_rockchip::flow::{ready, run_usbplug};
@@ -19,6 +19,22 @@ const ID: UsbId = UsbId {
     product: 0x350b,
 };
 const LOCATION: &str = "1-2";
+
+/// What the customer reads for this link never names a chip vendor or its term for the mode.
+fn names_no_vendor(text: &str) {
+    for word in [
+        "Allwinner",
+        "FEL",
+        "Kendryte",
+        "K230",
+        "Canaan",
+        "Rockchip",
+        "maskrom",
+        "Maskrom",
+    ] {
+        assert!(!text.contains(word), "{text:?} names {word}");
+    }
+}
 
 fn boot_link() -> Link {
     Link {
@@ -46,6 +62,14 @@ async fn a_maskrom_device_is_found_named_and_granted_flash() {
     assert_eq!(identity.state, DeviceState::BootRom);
     assert_eq!(identity.key.to_string(), format!("{FAMILY}:usb-{LOCATION}"));
     assert_eq!(identity.attributes["usb-id"], "2207:350b");
+    assert_eq!(driver.manifest().name, "USB boot ROM 2");
+    assert_eq!(driver.manifest().name, LINK_NAME);
+    assert_eq!(
+        identity.model.as_deref(),
+        Some("USB boot ROM 2 (2207:350b)")
+    );
+    names_no_vendor(&driver.manifest().name);
+    names_no_vendor(identity.model.as_deref().unwrap());
 
     let caps = driver.capabilities(&identity);
     assert!(caps.grants(CapabilityKind::Flash));

@@ -63,8 +63,9 @@ pub const TOPIC: &str = "flash";
 pub const KIND: &str = "flash-flow";
 /// The one step of a board's flash.
 const STEP: &str = "flow";
-/// What the Rockchip boot ROM is called on the page.
-const ROCKCHIP_LABEL: &str = "Rockchip maskrom";
+/// What the Rockchip boot ROM is called on the page: the link driver's own name (`atlas_driver_rockchip::LINK_NAME`,
+/// which this crate links only with the simulation), so the page names no vendor term.
+const ROCKCHIP_LABEL: &str = "USB boot ROM 2";
 /// Log lines kept for one flash.
 const LOG_LINES: usize = 200;
 /// Flashes remembered under "Recent flashes here".
@@ -2155,6 +2156,13 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+
+    /// The flash page names the Rockchip boot ROM as its link driver does.
+    #[cfg(feature = "sim")]
+    #[test]
+    fn the_rockchip_label_is_the_link_drivers_name() {
+        assert_eq!(ROCKCHIP_LABEL, atlas_driver_rockchip::LINK_NAME);
+    }
 
     fn disk_identity() -> Identity {
         Identity {

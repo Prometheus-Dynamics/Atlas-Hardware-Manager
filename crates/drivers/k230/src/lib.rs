@@ -34,6 +34,10 @@ use atlas_usb::{
 /// The device family: the vendor's chip family, as `devices/families` names it.
 pub const FAMILY: &str = "canaan-k230";
 
+/// The link's name as the customer reads it: a role, not the vendor's term. "USB boot ROM" is the default
+/// path; the others are numbered until their board families have product names.
+pub const LINK_NAME: &str = "USB boot ROM 4";
+
 pub struct K230Driver {
     manifest: DriverManifest,
     bus: Arc<dyn UsbBus>,
@@ -48,7 +52,7 @@ impl K230Driver {
         Self {
             manifest: DriverManifest {
                 family: Family::new(FAMILY),
-                name: "Kendryte K230 USB boot".into(),
+                name: LINK_NAME.into(),
                 version: env!("CARGO_PKG_VERSION").into(),
                 link_kinds: vec![LinkKind::UsbBoot],
                 priority: 0,
@@ -123,7 +127,7 @@ impl K230Driver {
             }
             Stage::Unknown(text) => {
                 return Err(DriverError::Incompatible(format!(
-                    "the device answered {text:?}, not a K230 in download mode"
+                    "the device answered {text:?}, not a boot ROM in download mode"
                 )));
             }
         }
@@ -180,7 +184,7 @@ impl K230Driver {
             Ok(())
         } else {
             Err(DriverError::Incompatible(format!(
-                "{expected} is not an id this K230 driver handles"
+                "{expected} is not an id the {LINK_NAME} driver handles"
             )))
         }
     }
@@ -275,7 +279,7 @@ impl Driver for K230Driver {
             Stage::Burner => "burner",
             Stage::Unknown(text) => {
                 return Err(DriverError::Incompatible(format!(
-                    "the device answered {text:?}, not a K230 in download mode"
+                    "the device answered {text:?}, not a boot ROM in download mode"
                 )));
             }
         };
@@ -288,7 +292,7 @@ impl Driver for K230Driver {
         Ok(Identity {
             key: DeviceKey::board(FAMILY, serial)
                 .map_err(|error| DriverError::Incompatible(error.reason))?,
-            model: Some("Kendryte K230 in USB download mode".into()),
+            model: Some(LINK_NAME.into()),
             state: DeviceState::BootRom,
             lemnos: atlas_types::LemnosState::Absent,
             versions: Default::default(),

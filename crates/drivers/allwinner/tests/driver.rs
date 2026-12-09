@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use atlas_allwinner::{FAMILY, FelDriver, Images};
+use atlas_allwinner::{FAMILY, FelDriver, Images, LINK_NAME};
 use atlas_driver::{Driver, DriverError};
 use atlas_fel::layout::{Confirmation, Layout, LayoutParts, ThunkIsa};
 use atlas_fel::protocol::VERIFY_LEN;
@@ -119,6 +119,25 @@ fn the_manifest_names_the_family_and_the_boot_rom_link() {
     assert_eq!(manifest.family.to_string(), FAMILY);
     assert!(manifest.handles(&LinkKind::UsbBoot));
     assert!(!manifest.handles(&LinkKind::Ethernet));
+    assert_eq!(manifest.name, "USB boot ROM 3");
+    assert_eq!(LINK_NAME, manifest.name);
+    names_no_vendor(&manifest.name);
+}
+
+/// What the customer reads for this link never names a chip vendor or its term for the mode.
+fn names_no_vendor(text: &str) {
+    for word in [
+        "Allwinner",
+        "FEL",
+        "Kendryte",
+        "K230",
+        "Canaan",
+        "Rockchip",
+        "maskrom",
+        "Maskrom",
+    ] {
+        assert!(!text.contains(word), "{text:?} names {word}");
+    }
 }
 
 #[tokio::test]

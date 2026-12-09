@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use atlas_driver::{Driver, DriverError};
-use atlas_driver_k230::{FAMILY, K230Driver};
+use atlas_driver_k230::{FAMILY, K230Driver, LINK_NAME};
 use atlas_k230::bootrom::Stage;
 use atlas_types::{CapabilityKind, DeviceState, Link, LinkId, LinkKind};
 use atlas_usb::sim::{Answer, SimBus};
@@ -74,6 +74,25 @@ async fn the_manifest_names_the_usb_boot_link_and_the_family() {
     assert_eq!(manifest.family.as_str(), FAMILY);
     assert!(manifest.handles(&LinkKind::UsbBoot));
     assert!(!manifest.handles(&LinkKind::Ethernet));
+    assert_eq!(manifest.name, "USB boot ROM 4");
+    assert_eq!(LINK_NAME, manifest.name);
+    names_no_vendor(&manifest.name);
+}
+
+/// What the customer reads for this link never names a chip vendor or its term for the mode.
+fn names_no_vendor(text: &str) {
+    for word in [
+        "Allwinner",
+        "FEL",
+        "Kendryte",
+        "K230",
+        "Canaan",
+        "Rockchip",
+        "maskrom",
+        "Maskrom",
+    ] {
+        assert!(!text.contains(word), "{text:?} names {word}");
+    }
 }
 
 #[tokio::test]
@@ -86,6 +105,7 @@ async fn identify_says_the_stage_and_keys_the_device_by_its_serial() {
     let identity = driver.identify(&candidate).await.unwrap();
     assert_eq!(identity.state, DeviceState::BootRom);
     assert_eq!(identity.key.to_string(), format!("{FAMILY}:K230-A"));
+    assert_eq!(identity.model.as_deref(), Some(LINK_NAME));
     assert_eq!(
         identity.attributes.get("stage").map(String::as_str),
         Some("boot-rom")

@@ -34,6 +34,10 @@ use atlas_usb::{DeviceSummary, UsbBus, UsbId};
 /// `rockchip-maskrom` in the device descriptions.
 pub const FAMILY: &str = "rockchip-maskrom";
 
+/// The link's name as the customer reads it: a role, not the vendor's term. "USB boot ROM" is the default
+/// path; the others are numbered until their board families have product names.
+pub const LINK_NAME: &str = "USB boot ROM 2";
+
 pub struct RockchipDriver {
     manifest: DriverManifest,
     bus: Arc<dyn UsbBus>,
@@ -47,7 +51,7 @@ impl RockchipDriver {
         Self {
             manifest: DriverManifest {
                 family: Family::new(FAMILY),
-                name: "Rockchip boot ROM".into(),
+                name: LINK_NAME.into(),
                 version: env!("CARGO_PKG_VERSION").into(),
                 link_kinds: vec![LinkKind::UsbBoot],
                 priority: 0,
@@ -138,7 +142,7 @@ impl Driver for RockchipDriver {
         Ok(Identity {
             key: key_for(device).map_err(|error| DriverError::Incompatible(error.reason))?,
             model: Some(format!(
-                "Rockchip boot ROM ({:04x}:{:04x})",
+                "{LINK_NAME} ({:04x}:{:04x})",
                 device.vendor, device.product
             )),
             state: DeviceState::BootRom,

@@ -39,6 +39,10 @@ use std::time::Duration;
 /// mode, not a board.
 pub const FAMILY: &str = "allwinner-fel";
 
+/// The link's name as the customer reads it: a role, not the vendor's term. "USB boot ROM" is the default
+/// path; the others are numbered until their board families have product names.
+pub const LINK_NAME: &str = "USB boot ROM 3";
+
 /// What a flash loads. The caller reads the files and the layout (see
 /// `atlas-fel`'s `Layout::from_value`) and passes them in.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,7 +71,7 @@ impl FelDriver {
         Self {
             manifest: DriverManifest {
                 family: Family::new(FAMILY),
-                name: "Allwinner FEL".into(),
+                name: LINK_NAME.into(),
                 version: env!("CARGO_PKG_VERSION").into(),
                 link_kinds: vec![LinkKind::UsbBoot],
                 priority: 0,
@@ -99,7 +103,7 @@ impl FelDriver {
         let port = port_of(&candidate.address)?;
         if !self.ids.contains(&expected) {
             return Err(DriverError::Incompatible(format!(
-                "{expected} is not an id this FEL driver handles"
+                "{expected} is not an id the {LINK_NAME} driver handles"
             )));
         }
         let Opened { mut io, .. } = open_expected(
@@ -128,7 +132,7 @@ impl FelDriver {
                     self.bus.as_ref(),
                     &port,
                     Expect::Exactly(expected),
-                    "the FEL flash",
+                    "the USB boot ROM 3 flash",
                     timeouts.bulk,
                     true,
                     error,
@@ -215,14 +219,14 @@ impl Driver for FelDriver {
         let verify = Fel::new(io.as_mut()).verify().await.map_err(usb_error)?;
         if verify.mode != MODE_FEL {
             return Err(DriverError::Incompatible(format!(
-                "the device at {} reports mode {}, not FEL ({MODE_FEL}); put it in FEL and try again",
+                "the device at {} reports mode {}, not its USB boot mode ({MODE_FEL}); start it in USB boot mode and try again",
                 candidate.address, verify.mode
             )));
         }
         Ok(Identity {
             key: DeviceKey::board(FAMILY, format!("usb-{}", candidate.address))
                 .map_err(|error| DriverError::Incompatible(error.reason))?,
-            model: Some("Allwinner SoC in FEL".into()),
+            model: Some(LINK_NAME.into()),
             state: DeviceState::BootRom,
             lemnos: atlas_types::LemnosState::Absent,
             versions: BTreeMap::new(),
