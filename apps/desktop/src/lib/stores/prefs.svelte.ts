@@ -1,5 +1,7 @@
 // Persisted local UI preferences synced across Settings, 3D Field, Calibration, Hardware, and Orion.
 
+import { ONLINE_DOCS_BASE } from "../docs/site/onlineDocs";
+
 export type Quality3D = "low" | "medium" | "high";
 export type LengthUnit = "mm" | "m" | "in";
 export type FpsCap = 30 | 60 | 120;
@@ -14,6 +16,8 @@ export type UiPrefs = {
   /** The team number the person typed once; none until then (no team is built in). */
   defaultTeam: number | null;
   autoSaveMounts: boolean;
+  /** Where the docs' walkthrough GIFs play from (the app ships only their stills); empty shows the stills only. */
+  docsOnline: string;
 };
 
 const STORAGE_KEY = "atlas.ui.prefs.v2";
@@ -27,6 +31,7 @@ const DEFAULTS: UiPrefs = {
   autoReconnect: true,
   defaultTeam: null,
   autoSaveMounts: true,
+  docsOnline: ONLINE_DOCS_BASE,
 };
 
 function load(): UiPrefs {
@@ -61,6 +66,7 @@ function load(): UiPrefs {
           : DEFAULTS.defaultTeam,
       autoSaveMounts:
         typeof parsed.autoSaveMounts === "boolean" ? parsed.autoSaveMounts : DEFAULTS.autoSaveMounts,
+      docsOnline: typeof parsed.docsOnline === "string" ? parsed.docsOnline.trim() : DEFAULTS.docsOnline,
     };
   } catch {
     return { ...DEFAULTS };

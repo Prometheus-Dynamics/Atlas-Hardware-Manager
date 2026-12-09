@@ -11,6 +11,10 @@ export type DocsMountOptions = {
   initialPage?: string;
   flameSrc?: string;
   mediaBase?: string;
+  /** Where a walkthrough GIF is fetched from when `mediaBase` has none (see `onlineDocs.ts`); empty turns it off. */
+  onlineBase?: string;
+  /** `false` where `mediaBase` holds the stills but not the GIFs (the app), so no GIF is asked of it. */
+  gifsShipped?: boolean;
 };
 
 export type DocsController = {
@@ -99,6 +103,8 @@ export function mountPrometheusDocs(root: HTMLElement, opts: DocsMountOptions = 
   const isEmbed = Boolean(opts.embed);
   const flameSrc = opts.flameSrc ?? "./prometheus-flame.png";
   const mediaBase = (opts.mediaBase ?? "./media").replace(/\/$/, "");
+  const onlineBase = (opts.onlineBase ?? "").trim().replace(/\/$/, "");
+  const gifsShipped = opts.gifsShipped ?? true;
 
   let theme: "dark" | "light" = opts.theme ?? "dark";
   let activePageId = resolveInitialPage();
@@ -120,6 +126,47 @@ export function mountPrometheusDocs(root: HTMLElement, opts: DocsMountOptions = 
 
   function mediaUrl(file: string): string {
     return `${mediaBase}/${file}`;
+  }
+
+  /** The small still shipped for a walkthrough GIF: its last frame, the result it ends on. */
+  function posterUrl(file: string): string {
+    return `${mediaBase}/posters/${file.replace(/\.gif$/i, ".webp")}`;
+  }
+
+  /** Shows a walkthrough's still at once, then plays its GIF from the first place that has it: beside the page (the
+   *  web docs), else the online docs. When neither answers, the still stays and the card says it plays online. The
+   *  GIF is fetched only once its card is near the view. */
+  function startWalkthrough(img: HTMLImageElement, file: string, observer: IntersectionObserver | null) {
+    const card = img.closest<HTMLElement>("figure.pd-media-card");
+    const zoom = card?.querySelector<HTMLElement>("[data-zoom-src]") ?? null;
+    img.src = posterUrl(file);
+    card?.setAttribute("data-walkthrough-state", "still");
+    const sources = gifsShipped ? [mediaUrl(file)] : [];
+    if (onlineBase) sources.push(`${onlineBase}/media/${file}`);
+    const load = () => {
+      const tryFrom = (i: number) => {
+        if (i >= sources.length) {
+          card?.setAttribute("data-walkthrough-state", "offline");
+          return;
+        }
+        const probe = new Image();
+        probe.onload = () => {
+          if (!img.isConnected) return;
+          img.src = sources[i]!;
+          if (zoom) zoom.dataset.zoomSrc = sources[i]!;
+          card?.setAttribute("data-walkthrough-state", "playing");
+        };
+        probe.onerror = () => tryFrom(i + 1);
+        probe.src = sources[i]!;
+      };
+      tryFrom(0);
+    };
+    if (observer) {
+      (img as HTMLImageElement & { _pdLoad?: () => void })._pdLoad = load;
+      observer.observe(img);
+    } else {
+      load();
+    }
   }
 
   function resolveInitialPage(): string {
@@ -195,7 +242,7 @@ export function mountPrometheusDocs(root: HTMLElement, opts: DocsMountOptions = 
           const isVideo = /\.(mp4|webm)$/i.test(fig.file);
           const isGif = /\.gif$/i.test(fig.file);
           const isWalkthrough = isVideo || isGif;
-          const src = escapeHtml(mediaUrl(fig.file));
+          const src = escapeHtml(isGif ? posterUrl(fig.file) : mediaUrl(fig.file));
           const badgeText = fig.badge ?? (isVideo ? "Walkthrough · 30 FPS" : isGif ? "Walkthrough · GIF" : "");
           const topBadge = !isWalkthrough && badgeText ? `<span class="pd-media-badge">${escapeHtml(badgeText)}</span>` : "";
           const capBadge =
@@ -209,13 +256,19 @@ export function mountPrometheusDocs(root: HTMLElement, opts: DocsMountOptions = 
             : "";
           const mediaEl = isVideo
             ? `<video class="pd-media-video" src="${src}" autoplay loop muted playsinline preload="metadata" aria-label="${escapeHtml(fig.alt)}" data-walkthrough-video></video>`
-            : `<img class="pd-media-img" src="${src}" alt="${escapeHtml(fig.alt)}" loading="${isGif ? "lazy" : "eager"}" />`;
+            : isGif
+              ? `<img class="pd-media-img" data-walkthrough="${escapeHtml(fig.file)}" alt="${escapeHtml(fig.alt)}" />`
+              : `<img class="pd-media-img" src="${src}" alt="${escapeHtml(fig.alt)}" loading="eager" />`;
+          const stillNote = isGif
+            ? `<span class="pd-walkthrough-note" data-walkthrough-note>Still image · the walkthrough plays online</span>`
+            : "";
           const kindCls = isVideo ? " is-video" : isGif ? " is-gif" : "";
           const kindAttr = isVideo ? "video" : isGif ? "gif" : "img";
           return `<figure class="pd-media-card${kindCls}">
             <button type="button" class="pd-media-btn" data-zoom-src="${src}" data-zoom-cap="${escapeHtml(fig.caption)}" data-zoom-kind="${kindAttr}" aria-label="${zoomLabel}: ${escapeHtml(fig.alt)}">
               ${topBadge}
               ${mediaEl}
+              ${stillNote}
               ${overlay}
               <span class="pd-media-zoom">${zoomLabel}</span>
             </button>
@@ -456,8 +509,26 @@ export function mountPrometheusDocs(root: HTMLElement, opts: DocsMountOptions = 
         ${pagerHtml}
       </article>`;
 
+    const walkObserver =
+      typeof IntersectionObserver !== "undefined"
+        ? new IntersectionObserver(
+            (entries, obs) => {
+              for (const entry of entries) {
+                if (!entry.isIntersecting) continue;
+                obs.unobserve(entry.target);
+                (entry.target as HTMLImageElement & { _pdLoad?: () => void })._pdLoad?.();
+              }
+            },
+            { root: main, rootMargin: "240px 0px" },
+          )
+        : null;
     main.querySelectorAll<HTMLImageElement | HTMLVideoElement>("img[data-media], video[data-media]").forEach((el) => {
-      el.src = mediaUrl(el.dataset.media!);
+      const file = el.dataset.media!;
+      if (el instanceof HTMLImageElement && /\.gif$/i.test(file)) startWalkthrough(el, file, walkObserver);
+      else el.src = mediaUrl(file);
+    });
+    main.querySelectorAll<HTMLImageElement>("img[data-walkthrough]").forEach((img) => {
+      startWalkthrough(img, img.dataset.walkthrough!, walkObserver);
     });
 
     toc.innerHTML = `
@@ -489,6 +560,7 @@ export function mountPrometheusDocs(root: HTMLElement, opts: DocsMountOptions = 
       for (const v of videos) vidObserver.observe(v);
     }
     cleanupWidgets = () => {
+      walkObserver?.disconnect();
       stopWidgets();
       if (vidObserver) {
         vidObserver.disconnect();

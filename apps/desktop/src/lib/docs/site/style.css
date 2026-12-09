@@ -657,8 +657,30 @@
 }
 
 .pd-docs-app .pd-media-card.is-gif .pd-media-img {
+  /* Still and GIF are both 5:3, so the card keeps one size whichever is showing. */
+  aspect-ratio: 5 / 3;
   object-fit: contain;
   background: #090c12;
+}
+
+/* A walkthrough shown as its still (no GIF reachable): a note over the image's corner, out of the flow, so the card
+   keeps its size whether the GIF plays or not. */
+.pd-docs-app .pd-walkthrough-note {
+  display: none;
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  padding: 3px 9px;
+  border-radius: 4px;
+  background: rgba(9, 12, 18, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  color: #e2e8f0;
+  font-size: 11px;
+  pointer-events: none;
+}
+
+.pd-docs-app .pd-media-card[data-walkthrough-state="offline"] .pd-walkthrough-note {
+  display: inline-block;
 }
 
 .pd-docs-app .pd-media-card.is-video .pd-media-btn:hover .pd-media-video,

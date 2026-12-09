@@ -1,4 +1,5 @@
 import { mountPrometheusDocs } from "./main";
+import { ONLINE_DOCS_BASE } from "./onlineDocs";
 
 const root = document.getElementById("docs-root");
 if (root) {
@@ -28,5 +29,7 @@ if (root) {
     theme,
     flameSrc: "./prometheus-flame.png",
     mediaBase: "./media",
+    // The site ships its GIFs; the copy inside the app does not, and plays them from the online docs.
+    onlineBase: ONLINE_DOCS_BASE,
   });
 }

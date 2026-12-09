@@ -202,3 +202,21 @@ test("Built-in Orion/USB Gateway starts loopback-only and toggles LAN sharing li
   await expect(panel.locator("[data-usb-gw-status]")).toContainText("Loopback · 127.0.0.1:", SETTLE);
   await expect(lan).not.toBeChecked();
 });
+
+test("Settings' Online Docs address starts at the docs on dev, can be emptied to show stills only, and goes back with Default", async ({ app }) => {
+  await open(app);
+  const card = app.locator("[data-docs-online]");
+  const field = card.getByLabel("Online docs address");
+  await expect(field).toHaveValue(/^https:\/\/raw\.githubusercontent\.com\/.+\/dev\/apps\/docs\/public$/);
+  await expect(card.getByRole("button", { name: "Default" })).toHaveCount(0);
+  await field.click();
+  await field.fill("");
+  await field.press("Tab");
+  await expect(field).toHaveValue("");
+  const back = card.getByRole("button", { name: "Default" });
+  await expect(back).toBeVisible();
+  await back.click();
+  await expect(field).toHaveValue(/\/dev\/apps\/docs\/public$/);
+  await expect(back).toHaveCount(0);
+  await expectNoOverflow(app);
+});

@@ -5,7 +5,8 @@
 // across all 3 window sizes, 15 animated LED rings, 2 interactive Canvas CV labs, authoritative
 // PDLib SDK API reference + cookbooks) and Pipelines fusion nodes.
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
+import { ONLINE_DOCS_BASE } from "../src/lib/docs/site/onlineDocs";
 import type { Locator } from "@playwright/test";
 import { DEMO, SETTLE, demoSettled, expect, expectNoOverflow, test } from "./bridge";
 import { buildCollapsedLabels, deviceIcon } from "../src/lib/shell/sidebarLabels";
@@ -218,6 +219,15 @@ test("Atlas main sidebar collapses cleanly to a 72px stacked icon rail with Over
 });
 
 test("Tools -> Docs mounts directly with 1 hierarchical collapsible tree (6 sections, 62 pages), annotated Raze renders, syntax highlighting, lightbox, LED rings, CV labs & zero overflow", async ({ app }) => {
+  // The app ships each walkthrough's still, not its GIF: the GIF plays from the online docs. Here they are first
+  // unreachable, then answer with the repository's own GIFs.
+  let online = false;
+  const gifs = resolve(import.meta.dirname, "../../docs/public/media");
+  await app.route(`${ONLINE_DOCS_BASE}/media/*.gif`, (route) =>
+    online
+      ? route.fulfill({ path: join(gifs, basename(new URL(route.request().url()).pathname)), contentType: "image/gif" })
+      : route.abort(),
+  );
   await demoSettled(app);
   await app.locator("aside.side").getByText("Docs", { exact: true }).click();
 
@@ -243,14 +253,31 @@ test("Tools -> Docs mounts directly with 1 hierarchical collapsible tree (6 sect
   await expect(docs.locator(".pd-article h1")).toHaveText("Welcome & Ecosystem Overview");
   await expectAllImagesLoaded(docs.locator(".pd-article"));
 
-  // Start -> Visual Walkthroughs plays all 19 walkthroughs as GIFs (no video element left) and opens one full-size
+  // Start -> Visual Walkthroughs with the online docs unreachable: all 19 show their shipped stills (no video element
+  // left), and a card near the view says the walkthrough plays online, over the still, at the still's size.
   await docs.locator('.pd-sidebar [data-nav-page="visual-walkthroughs"]').click();
   await expect(docs.locator(".pd-article h1")).toContainText("Visual Walkthroughs");
-  await expect(docs.locator("figure.pd-media-card.is-gif")).toHaveCount(19);
-  await expect(docs.locator('figure.pd-media-card.is-gif img[src$=".gif"]')).toHaveCount(19);
+  const cards = docs.locator("figure.pd-media-card.is-gif");
+  await expect(cards).toHaveCount(19);
+  await expect(docs.locator('figure.pd-media-card.is-gif img[src*="/posters/"][src$=".webp"]')).toHaveCount(19);
   await expect(docs.locator(".pd-article video")).toHaveCount(0);
-  const firstGif = docs.locator("figure.pd-media-card.is-gif img").first();
+  const firstCard = cards.first();
+  const firstGif = firstCard.locator("img");
+  await expect(firstCard).toHaveAttribute("data-walkthrough-state", "offline", SETTLE);
+  await expect(firstCard.locator("[data-walkthrough-note]")).toBeVisible();
+  await expect(firstCard.locator("[data-walkthrough-note]")).toHaveText("Still image · the walkthrough plays online");
+  await expect.poll(() => firstGif.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth), SETTLE).toBe(480);
+  const stillBox = await firstGif.boundingBox();
+
+  // The online docs answer: opening the page again plays the GIF in the same box, and the lightbox opens the GIF.
+  online = true;
+  await docs.locator('.pd-sidebar [data-nav-page="overview"]').click();
+  await docs.locator('.pd-sidebar [data-nav-page="visual-walkthroughs"]').click();
+  await expect(firstCard).toHaveAttribute("data-walkthrough-state", "playing", SETTLE);
+  await expect(firstGif).toHaveAttribute("src", `${ONLINE_DOCS_BASE}/media/demo-device-overview.gif`);
   await expect.poll(() => firstGif.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth), SETTLE).toBe(960);
+  await expect(firstCard.locator("[data-walkthrough-note]")).toBeHidden();
+  expect(await firstGif.boundingBox()).toEqual(stillBox);
   await docs.locator("figure.pd-media-card.is-gif [data-zoom-src]").first().click();
   await expect(docs.locator(".pd-lightbox.is-gif")).toBeVisible();
   await expect(docs.locator("[data-lb-img]")).toHaveAttribute("src", /demo-device-overview\.gif$/);

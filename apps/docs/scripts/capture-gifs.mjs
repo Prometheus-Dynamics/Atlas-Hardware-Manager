@@ -1557,6 +1557,8 @@ async function main() {
     );
   }
   console.log(`Total: ${results.length} GIFs, ${(total / (1024 * 1024)).toFixed(2)} MB`);
+  // The stills the app shows in place of the GIFs it does not ship (gif-posters.py).
+  execFileSync("python3", [join(__dirname, "gif-posters.py"), outDir], { stdio: "inherit" });
 }
 
 main().catch((err) => {

@@ -7,6 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { loadavg, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { LOAD_FACTOR } from "./load";
+import { ONLINE_DOCS_BASE } from "../src/lib/docs/site/onlineDocs";
 
 const BRIDGE = process.env.ATLAS_UI_BRIDGE ?? "";
 // Set by scripts/ui-gate.sh, which starts the tests while it still builds the bridge: the file
@@ -131,10 +132,18 @@ export const test = base.extend<{ scene: Scene; retryScale: number; bridge: Brid
     rmSync(dataDir, { recursive: true, force: true });
   },
   // The page, opened on the app, with every console error and page error failing the test.
+  // No test reaches the internet: the online docs (where the app plays walkthrough GIFs from) are unreachable unless
+  // a test routes them itself; a page route set later wins over this one.
+  context: async ({ context }, use) => {
+    await context.route(`${ONLINE_DOCS_BASE}/**`, (route) => route.abort());
+    await use(context);
+  },
   app: async ({ page, bridge }, use) => {
     const problems: string[] = [];
     page.on("console", (message) => {
-      if (message.type() === "error") problems.push(`console: ${message.text()}`);
+      // An unreachable online docs host is a state the docs page shows (the walkthrough's still), not a fault.
+      const offlineDocs = message.text().startsWith("Failed to load resource") && message.location().url.startsWith(ONLINE_DOCS_BASE);
+      if (message.type() === "error" && !offlineDocs) problems.push(`console: ${message.text()}`);
     });
     page.on("pageerror", (error) => problems.push(`page error: ${error.message}`));
     await page.goto(bridge.url);

@@ -5,6 +5,7 @@
   import { onMount } from "svelte";
   import { mountPrometheusDocs, type DocsController } from "./site/main";
   import { route } from "../stores/route.svelte";
+  import { prefs } from "../stores/prefs.svelte";
 
   let hostEl = $state<HTMLDivElement | null>(null);
   let controller: DocsController | null = null;
@@ -23,6 +24,9 @@
       initialPage: route.arg || undefined,
       flameSrc: "./prometheus-flame.png",
       mediaBase: "./docs/media",
+      // The app ships each walkthrough's still, not its GIF; the GIF plays from here (Settings, Online Docs).
+      onlineBase: prefs.docsOnline,
+      gifsShipped: false,
     });
 
     const mo = new MutationObserver(() => {

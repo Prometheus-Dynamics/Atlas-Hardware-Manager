@@ -18,6 +18,7 @@
   import { app, breadcrumb, inventory, logUiError, settings, topic } from "../stores/app.svelte";
   import { prefs, setPref } from "../stores/prefs.svelte";
   import { go } from "../stores/route.svelte";
+  import { ONLINE_DOCS_BASE } from "../docs/site/onlineDocs";
   import { isUsbSerialMcu, nameOf } from "../devices/state";
   import {
     getBoardHostname,
@@ -1286,6 +1287,26 @@
         {#if said?.where === "support"}
           <Notice tone="err" text={said.words} ondismiss={() => (said = null)} />
         {/if}
+      </div>
+
+      <div class="sub-card" data-docs-online>
+        <div style="display:flex;align-items:center;gap:6px">
+          <b>Online Docs</b>
+          <span class="faint" style="font-size:11px">walkthroughs play from here; the app ships their stills</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px">
+          <input
+            class="inp mono"
+            style="flex:1;min-width:0;height:24px"
+            aria-label="Online docs address"
+            placeholder="none: show the stills only"
+            value={prefs.docsOnline}
+            onchange={(e) => setPref("docsOnline", e.currentTarget.value.trim())}
+          />
+          {#if prefs.docsOnline !== ONLINE_DOCS_BASE}
+            <button class="btn sm quiet" onclick={() => setPref("docsOnline", ONLINE_DOCS_BASE)}>Default</button>
+          {/if}
+        </div>
       </div>
 
       <div class="sub-card">

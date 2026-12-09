@@ -12,9 +12,11 @@ if (!existsSync(distDir)) {
 }
 
 // 1. Sync standalone static site (`:5800/docs/index.html` + single shared `docs/media/*.webp` copy)
+// The walkthrough GIFs stay out of the app (70 MB, more than the rest of it): the app shows each one's still from
+// media/posters and plays the GIF from the online docs (src/onlineDocs.ts).
 rmSync(desktopPublicDocs, { recursive: true, force: true });
 mkdirSync(desktopPublicDocs, { recursive: true });
-cpSync(distDir, desktopPublicDocs, { recursive: true });
+cpSync(distDir, desktopPublicDocs, { recursive: true, filter: (src) => !src.endsWith(".gif") });
 
 // 2. Sync self-contained TypeScript + CSS module for direct zero-iframe mounting in Atlas Desktop/Web
 rmSync(desktopSiteSrc, { recursive: true, force: true });
