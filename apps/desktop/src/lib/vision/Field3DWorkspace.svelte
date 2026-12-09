@@ -54,11 +54,13 @@
   import ActivePipelinesBar, { type ResultTab } from "./ActivePipelinesBar.svelte";
   import {
     MeasureOverlay3D,
+    StructuralSnapIndex,
     computeMeasurement,
     formatInches,
     formatMeters,
     formatSignedMeters,
     snapColorCss,
+    snapGlyph,
     type MeasureAnchor,
     type MeasureEntry,
     type ProjectedLabel,
@@ -1470,21 +1472,32 @@
     return canvas;
   }
 
-  // Interactive 3D Measurement / Tape-Measure Tool (`M` hotkey, `Esc` to exit)
+  // Interactive 3D Measurement / Tape-Measure Tool (`M` hotkey, `Esc` to exit, `Shift` for freehand)
   let measureMode = $state(false);
+  let snapEnabled = $state(true);
+  let shiftHeld = $state(false);
+  const effectiveSnap = $derived(snapEnabled && !shiftHeld);
   let measurePendingA = $state<MeasureAnchor | null>(null);
   let measureHover = $state<MeasureAnchor | null>(null);
   let measurements = $state<MeasureEntry[]>([]);
   let projectedMeasureLabels = $state<ProjectedLabel[]>([]);
   let nextMeasureId = 1;
   let syncMeasureLockedFn: (() => void) | null = null;
+  let refreshMeasureHoverFn: (() => void) | null = null;
 
   function toggleMeasureMode() {
     measureMode = !measureMode;
     if (!measureMode) {
       measurePendingA = null;
       measureHover = null;
+      shiftHeld = false;
     }
+    markDirtyFn?.(false);
+  }
+
+  function toggleMeasureSnap() {
+    snapEnabled = !snapEnabled;
+    refreshMeasureHoverFn?.();
     markDirtyFn?.(false);
   }
 
@@ -2156,6 +2169,11 @@
 
     const onKeyDown = (ev: KeyboardEvent) => {
       if (!active || showAssets) return;
+      if (ev.key === "Shift" && measureMode && !shiftHeld) {
+        shiftHeld = true;
+        refreshMeasureHoverFn?.();
+        return;
+      }
       const target = ev.target as HTMLElement | null;
       const inInput =
         target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT");
@@ -2173,6 +2191,7 @@
           } else {
             measureMode = false;
             measureHover = null;
+            shiftHeld = false;
           }
           markDirtyFn?.(false);
           return;
@@ -2207,7 +2226,21 @@
         markDirtyFn?.(false);
       }
     };
+    const onKeyUp = (ev: KeyboardEvent) => {
+      if (ev.key === "Shift" && shiftHeld) {
+        shiftHeld = false;
+        if (measureMode) refreshMeasureHoverFn?.();
+      }
+    };
+    const onWindowBlur = () => {
+      if (shiftHeld) {
+        shiftHeld = false;
+        if (measureMode) refreshMeasureHoverFn?.();
+      }
+    };
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onWindowBlur);
 
     void (async () => {
       try {
@@ -2317,6 +2350,28 @@
         originAxes.position.set(0, 0.012, 0);
         originAxes.visible = false;
         scene.add(originAxes);
+
+        // Concentric metric distance rings (1 m, 2 m, 3 m, 5 m) for Empty 3D Space (Live Mapping)
+        const emptySpaceRings = new THREE.Group();
+        emptySpaceRings.position.set(0, 0.008, 0);
+        for (const r of [1.0, 2.0, 3.0, 5.0]) {
+          const segs = 72;
+          const pts: number[] = [];
+          for (let i = 0; i <= segs; i++) {
+            const a = (i / segs) * Math.PI * 2;
+            pts.push(Math.cos(a) * r, 0, Math.sin(a) * r);
+          }
+          const rg = new THREE.BufferGeometry();
+          rg.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pts), 3));
+          const rm = new THREE.LineBasicMaterial({
+            color: r === 1.0 ? 0xe5484d : 0x64748b,
+            transparent: true,
+            opacity: r === 1.0 ? 0.52 : 0.26,
+          });
+          emptySpaceRings.add(new THREE.Line(rg, rm));
+        }
+        emptySpaceRings.visible = false;
+        scene.add(emptySpaceRings);
 
         // World Root transforms smoothly across Field Space, Robot Space, and Tag Space
         const worldRoot = new THREE.Group();
@@ -2997,6 +3052,7 @@
             robotMapGeo.attributes.color!.needsUpdate = true;
           }
           gpuMapCount = n;
+          if (hostEl) hostEl.dataset.mapPoints = String(n);
           mapGeo.setDrawRange(0, n);
           robotMapGeo.setDrawRange(0, n);
           markDirty(false);
@@ -3013,6 +3069,7 @@
             robotDepthGeo.attributes.color!.needsUpdate = true;
           }
           gpuDepthCount = n;
+          if (hostEl) hostEl.dataset.depthPoints = String(n);
           depthGeo.setDrawRange(0, n);
           robotDepthGeo.setDrawRange(0, n);
           markDirty(false);
@@ -3024,6 +3081,7 @@
             trajGeo.attributes.position!.needsUpdate = true;
           }
           gpuTrajCount = n;
+          if (hostEl) hostEl.dataset.trajPoints = String(n);
           trajGeo.setDrawRange(0, n);
           markDirty(false);
         };
@@ -3187,12 +3245,63 @@
         robot.add(contact);
         worldRoot.add(robot);
 
-        // Interactive 3D Tape-Measure overlay (smart magnetic snap + raycast picking)
+        // Interactive 3D Tape-Measure overlay (spatial-hashed CAD Edge/Corner/Midpoint + semantic snap + Shift freehand)
         const measureOverlay = new MeasureOverlay3D(THREE, { scale: 1 });
         scene.add(measureOverlay.group);
         syncMeasureLockedFn = () => {
           measureOverlay.syncLocked(measurements);
           markDirty(false);
+        };
+
+        // Lazy spatial-hashed CAD & Robot structural edge indices (built ONCE on first Measure hover, < 0.1 ms query!)
+        const cadSnapIndex = new StructuralSnapIndex({ cellSize: 0.25, minEdgeLen: 0.03 });
+        let cadSnapSourceRef: InstanceType<typeof THREE.Object3D> | null = null;
+        const robotSnapIndex = new StructuralSnapIndex({ cellSize: 0.20, minEdgeLen: 0.03 });
+        let robotSnapSourceRef: InstanceType<typeof THREE.Object3D> | null = null;
+        const tmpWorldRootInv = new THREE.Matrix4();
+        const tmpRobotInv = new THREE.Matrix4();
+
+        // Each index is built a mesh at a time, a few ms per frame from the moment Measure is on (a field-sized CAD
+        // in one go held one frame for ~0.5 s); a hover meanwhile snaps to what is indexed so far.
+        let cadSnapBuild: ReturnType<StructuralSnapIndex["beginBuild"]> | null = null;
+        let robotSnapBuild: ReturnType<StructuralSnapIndex["beginBuild"]> | null = null;
+        const SNAP_BUILD_MS_PER_FRAME = 6;
+        const ensureSnapIndices = () => {
+          const activeCad =
+            customFieldGroup.children.length > 0
+              ? customFieldGroup.children[0]!
+              : officialFieldCadGroup.children.length > 0
+                ? officialFieldCadGroup.children[0]!
+                : null;
+          if (activeCad && activeCad !== cadSnapSourceRef) {
+            cadSnapSourceRef = activeCad;
+            cadSnapIndex.clear();
+            worldRoot.updateMatrixWorld(true);
+            tmpWorldRootInv.copy(worldRoot.matrixWorld).invert();
+            cadSnapBuild = cadSnapIndex.beginBuild(THREE, activeCad, {
+              creaseAngleDeg: 20,
+              skipNamePattern: /carpet/i,
+              frameInverse: tmpWorldRootInv.clone(),
+            });
+          }
+          const activeRobot = robotChassisGroup.children.length > 0 ? robotChassisGroup.children[0]! : null;
+          if (activeRobot && activeRobot !== robotSnapSourceRef) {
+            robotSnapSourceRef = activeRobot;
+            robotSnapIndex.clear();
+            robot.updateMatrixWorld(true);
+            tmpRobotInv.copy(robot.matrixWorld).invert();
+            robotSnapBuild = robotSnapIndex.beginBuild(THREE, robotChassisGroup, {
+              creaseAngleDeg: 20,
+              frameInverse: tmpRobotInv.clone(),
+            });
+          }
+        };
+        /** One frame's share of the snap indices' build; whether any is left. */
+        const stepSnapIndices = (): boolean => {
+          ensureSnapIndices();
+          if (robotSnapBuild && !robotSnapBuild.step(SNAP_BUILD_MS_PER_FRAME)) robotSnapBuild = null;
+          else if (cadSnapBuild && !cadSnapBuild.step(SNAP_BUILD_MS_PER_FRAME)) cadSnapBuild = null;
+          return robotSnapBuild !== null || cadSnapBuild !== null;
         };
 
         // Raycaster STRICTLY on click (or pointermove ONLY while Measure mode is active!)
@@ -3203,6 +3312,7 @@
         const tmpGroundPlane = new THREE.Vector3();
         let downX = 0;
         let downY = 0;
+        let lastMeasureClient: { x: number; y: number } | null = null;
 
         const pickMeasureAnchor = (clientX: number, clientY: number): MeasureAnchor | null => {
           const rect = renderer.domElement.getBoundingClientRect();
@@ -3213,73 +3323,86 @@
           pointerNdc.y = -(sy / rect.height) * 2 + 1;
           raycaster.setFromCamera(pointerNdc, camera);
 
-          // Priority 1: Magnetic screen-space snap (<= 22 px) to AprilTags, Cameras, and Robot center
-          const SNAP_PX = 22;
-          let bestMagnetic: { distPx: number; anchor: MeasureAnchor } | null = null;
-          const considerMagnetic = (worldPos: InstanceType<typeof THREE.Vector3>, label: string, kind: MeasureAnchor["kind"]) => {
-            tmpSnapProj.copy(worldPos).project(camera);
-            if (tmpSnapProj.z < -1 || tmpSnapProj.z > 1) return;
-            const px = (tmpSnapProj.x * 0.5 + 0.5) * rect.width;
-            const py = (-tmpSnapProj.y * 0.5 + 0.5) * rect.height;
-            const d = Math.hypot(px - sx, py - sy);
-            if (d <= SNAP_PX && (!bestMagnetic || d < bestMagnetic.distPx)) {
-              bestMagnetic = {
-                distPx: d,
-                anchor: { x: worldPos.x, y: worldPos.y, z: worldPos.z, label, kind },
-              };
-            }
-          };
+          const doSnap = snapEnabled && !shiftHeld;
 
-          // Snap to visible field/tag-space AprilTags
-          for (const meta of tagMeta.values()) {
-            if (!meta.node.visible || !tagsGroup.visible) continue;
-            meta.node.getWorldPosition(tmpSnapWorld);
-            considerMagnetic(tmpSnapWorld, `Tag #${meta.def.id}`, "tag");
-          }
-          // Snap to visible live Robot-space AprilTags
-          if (liveRobotTagsGroup.visible) {
-            for (const [rkey, entry] of liveRobotTagNodes) {
-              if (!entry.node.visible) continue;
-              entry.node.getWorldPosition(tmpSnapWorld);
-              const idMatch = rkey.split(":")[1] ?? "";
-              considerMagnetic(tmpSnapWorld, `Tag #${idMatch}`, "tag");
-            }
-          }
-          // Snap to Direct Tag Space origin AprilTag
-          if (liveFocusTagNode.visible) {
-            liveFocusTagNode.getWorldPosition(tmpSnapWorld);
-            const idPart = focusedTagKey.split(":")[1] ?? "1";
-            considerMagnetic(tmpSnapWorld, `Tag #${idPart}`, "tag");
-          }
-          // Snap to Camera mounts & Robot center
-          if (robot.visible) {
-            for (const [cid, anchorNode] of camAnchors) {
-              const rc = rigCams.find((c) => c.id === cid);
-              anchorNode.getWorldPosition(tmpSnapWorld);
-              considerMagnetic(tmpSnapWorld, rc ? `Cam · ${rc.label}` : "Camera", "camera");
-            }
-            robot.getWorldPosition(tmpSnapWorld);
-            tmpSnapWorld.y += 0.14;
-            considerMagnetic(tmpSnapWorld, "Robot", "robot");
-          }
+          // Priority 1 (when Snap active): Semantic centers (AprilTags, Cameras, Robot center) within 18 px
+          if (doSnap) {
+            const SNAP_PX = 18;
+            let bestMagnetic: { distPx: number; anchor: MeasureAnchor } | null = null;
+            const considerMagnetic = (
+              worldPos: InstanceType<typeof THREE.Vector3>,
+              label: string,
+              kind: MeasureAnchor["kind"],
+            ) => {
+              tmpSnapProj.copy(worldPos).project(camera);
+              if (tmpSnapProj.z < -1 || tmpSnapProj.z > 1) return;
+              const px = (tmpSnapProj.x * 0.5 + 0.5) * rect.width;
+              const py = (-tmpSnapProj.y * 0.5 + 0.5) * rect.height;
+              const d = Math.hypot(px - sx, py - sy);
+              if (d <= SNAP_PX && (!bestMagnetic || d < bestMagnetic.distPx)) {
+                bestMagnetic = {
+                  distPx: d,
+                  anchor: { x: worldPos.x, y: worldPos.y, z: worldPos.z, label, kind },
+                };
+              }
+            };
 
-          if (bestMagnetic) return (bestMagnetic as { anchor: MeasureAnchor }).anchor;
+            for (const meta of tagMeta.values()) {
+              if (!meta.node.visible || !tagsGroup.visible) continue;
+              meta.node.getWorldPosition(tmpSnapWorld);
+              considerMagnetic(tmpSnapWorld, `Tag #${meta.def.id}`, "tag");
+            }
+            if (liveRobotTagsGroup.visible) {
+              for (const [rkey, entry] of liveRobotTagNodes) {
+                if (!entry.node.visible) continue;
+                entry.node.getWorldPosition(tmpSnapWorld);
+                const idMatch = rkey.split(":")[1] ?? "";
+                considerMagnetic(tmpSnapWorld, `Tag #${idMatch}`, "tag");
+              }
+            }
+            if (liveFocusTagNode.visible) {
+              liveFocusTagNode.getWorldPosition(tmpSnapWorld);
+              const idPart = focusedTagKey.split(":")[1] ?? "1";
+              considerMagnetic(tmpSnapWorld, `Tag #${idPart}`, "tag");
+            }
+            if (robot.visible) {
+              for (const [cid, anchorNode] of camAnchors) {
+                const rc = rigCams.find((c) => c.id === cid);
+                anchorNode.getWorldPosition(tmpSnapWorld);
+                considerMagnetic(tmpSnapWorld, rc ? `Cam · ${rc.label}` : "Camera", "camera");
+              }
+              robot.getWorldPosition(tmpSnapWorld);
+              tmpSnapWorld.y += 0.14;
+              considerMagnetic(tmpSnapWorld, "Robot", "robot");
+            }
 
-          // Priority 2: Direct raycast against AprilTags (for close-up zoomed clicks > 22 px from tag center)
-          if (tagsGroup.visible) {
-            const visibleTagPickables = tagPickables.filter((o) => o.parent?.visible !== false);
-            const tagHits = raycaster.intersectObjects(visibleTagPickables, false);
-            if (tagHits.length > 0) {
-              const tkey = tagHits[0]!.object.userData?.tagKey as TagKey | undefined;
-              const meta = tkey ? tagMeta.get(tkey) : undefined;
-              if (meta) {
-                meta.node.getWorldPosition(tmpSnapWorld);
-                return { x: tmpSnapWorld.x, y: tmpSnapWorld.y, z: tmpSnapWorld.z, label: `Tag #${meta.def.id}`, kind: "tag" };
+            if (bestMagnetic) return (bestMagnetic as { anchor: MeasureAnchor }).anchor;
+
+            // Direct raycast against AprilTags when zoomed in close
+            if (tagsGroup.visible) {
+              const visibleTagPickables = tagPickables.filter((o) => o.parent?.visible !== false);
+              const tagHits = raycaster.intersectObjects(visibleTagPickables, false);
+              if (tagHits.length > 0) {
+                const tkey = tagHits[0]!.object.userData?.tagKey as TagKey | undefined;
+                const meta = tkey ? tagMeta.get(tkey) : undefined;
+                if (meta) {
+                  meta.node.getWorldPosition(tmpSnapWorld);
+                  return {
+                    x: tmpSnapWorld.x,
+                    y: tmpSnapWorld.y,
+                    z: tmpSnapWorld.z,
+                    label: `Tag #${meta.def.id}`,
+                    kind: "tag",
+                  };
+                }
               }
             }
           }
 
-          // Priority 3: Official FIRST CAD field meshes & custom GLB meshes
+          // Raycast CAD field meshes & Robot chassis to find exact surface hit point
+          let surfaceHit: { x: number; y: number; z: number; source: "cad" | "robot" | "floor" } | null = null;
+          let closestDist = Infinity;
+
           if (fieldGroup.visible) {
             const cadTargets: InstanceType<typeof THREE.Object3D>[] = [];
             if (officialFieldCadGroup.visible && officialFieldCadGroup.children.length > 0) {
@@ -3292,22 +3415,89 @@
               const cadHits = raycaster.intersectObjects(cadTargets, true);
               for (const hit of cadHits) {
                 if (/carpet/i.test(hit.object.name || "")) continue;
-                return { x: hit.point.x, y: hit.point.y, z: hit.point.z, label: "Field CAD", kind: "cad" };
+                if (hit.distance < closestDist) {
+                  closestDist = hit.distance;
+                  surfaceHit = { x: hit.point.x, y: hit.point.y, z: hit.point.z, source: "cad" };
+                }
+                break;
               }
             }
           }
 
-          // Priority 4: Horizontal floor/carpet plane at y = groundY
-          const groundY = studio.groundGroup.position.y;
-          const dy = raycaster.ray.direction.y;
-          if (Math.abs(dy) > 1e-4) {
-            const tHit = (groundY - raycaster.ray.origin.y) / dy;
-            if (tHit > 0.05 && tHit < 45) {
-              tmpGroundPlane.copy(raycaster.ray.origin).addScaledVector(raycaster.ray.direction, tHit);
-              return { x: tmpGroundPlane.x, y: groundY, z: tmpGroundPlane.z, label: "Floor", kind: "floor" };
+          if (robot.visible && robotChassisGroup.children.length > 0) {
+            const robotHits = raycaster.intersectObjects([robotChassisGroup], true);
+            if (robotHits.length > 0 && robotHits[0]!.distance < closestDist) {
+              closestDist = robotHits[0]!.distance;
+              const p = robotHits[0]!.point;
+              surfaceHit = { x: p.x, y: p.y, z: p.z, source: "robot" };
             }
           }
-          return null;
+
+          // Floor plane fallback
+          if (!surfaceHit) {
+            const groundY = studio.groundGroup.position.y;
+            const dy = raycaster.ray.direction.y;
+            if (Math.abs(dy) > 1e-4) {
+              const tHit = (groundY - raycaster.ray.origin.y) / dy;
+              if (tHit > 0.05 && tHit < 45) {
+                tmpGroundPlane.copy(raycaster.ray.origin).addScaledVector(raycaster.ray.direction, tHit);
+                surfaceHit = { x: tmpGroundPlane.x, y: groundY, z: tmpGroundPlane.z, source: "floor" };
+              }
+            }
+          }
+
+          if (!surfaceHit) return null;
+
+          // Freehand override (Shift held or Snap toggled Off): exact un-snapped hit point
+          if (!doSnap) {
+            return {
+              x: surfaceHit.x,
+              y: surfaceHit.y,
+              z: surfaceHit.z,
+              label: shiftHeld ? "Freehand (Shift)" : "Freehand",
+              kind: "freehand",
+            };
+          }
+
+          // Priority 2/3/4: Structural CAD / Robot ◆ Corner > ▲ Midpoint > ━ Edge snap (~15 us a query)
+          ensureSnapIndices();
+          if (robot.visible && robotSnapIndex.edgeCount > 0) {
+            robot.updateMatrixWorld(true);
+            tmpRobotInv.copy(robot.matrixWorld).invert();
+            const rSnap = robotSnapIndex.query(THREE, surfaceHit, camera, rect.width, rect.height, sx, sy, {
+              pointRadiusPx: 16,
+              edgeRadiusPx: 14,
+              worldMatrix: robot.matrixWorld,
+              worldMatrixInv: tmpRobotInv,
+            });
+            if (rSnap) return rSnap;
+          }
+          if (fieldGroup.visible && cadSnapIndex.edgeCount > 0) {
+            worldRoot.updateMatrixWorld(true);
+            tmpWorldRootInv.copy(worldRoot.matrixWorld).invert();
+            const cSnap = cadSnapIndex.query(THREE, surfaceHit, camera, rect.width, rect.height, sx, sy, {
+              pointRadiusPx: 16,
+              edgeRadiusPx: 14,
+              worldMatrix: worldRoot.matrixWorld,
+              worldMatrixInv: tmpWorldRootInv,
+            });
+            if (cSnap) return cSnap;
+          }
+
+          // Priority 5: Exact surface / floor fallback
+          return {
+            x: surfaceHit.x,
+            y: surfaceHit.y,
+            z: surfaceHit.z,
+            label: surfaceHit.source === "cad" ? "Field CAD" : surfaceHit.source === "robot" ? "Robot Surface" : "Floor",
+            kind: surfaceHit.source === "floor" ? "floor" : "cad",
+          };
+        };
+
+        refreshMeasureHoverFn = () => {
+          if (!measureMode || workspaceMode !== "live" || !lastMeasureClient) return;
+          measureHover = pickMeasureAnchor(lastMeasureClient.x, lastMeasureClient.y);
+          markDirty(false);
         };
 
         const onDomDown = (ev: PointerEvent) => {
@@ -3316,12 +3506,14 @@
         };
         const onDomMove = (ev: PointerEvent) => {
           if (!measureMode || workspaceMode !== "live") return;
+          lastMeasureClient = { x: ev.clientX, y: ev.clientY };
+          if (ev.shiftKey !== shiftHeld) shiftHeld = ev.shiftKey;
           if (ev.buttons !== 0) return; // Don't interfere while user is orbiting/panning!
-          const anchor = pickMeasureAnchor(ev.clientX, ev.clientY);
-          measureHover = anchor;
+          measureHover = pickMeasureAnchor(ev.clientX, ev.clientY);
           markDirty(false);
         };
         const onDomLeave = () => {
+          lastMeasureClient = null;
           if (measureHover) {
             measureHover = null;
             markDirty(false);
@@ -3332,6 +3524,7 @@
           const dragDist = Math.hypot(ev.clientX - downX, ev.clientY - downY);
           if (measureMode && workspaceMode === "live") {
             if (ev.button !== 0 || dragDist > 5) return;
+            if (ev.shiftKey !== shiftHeld) shiftHeld = ev.shiftKey;
             const anchor = pickMeasureAnchor(ev.clientX, ev.clientY);
             if (!anchor) return;
             if (!measurePendingA) {
@@ -3464,6 +3657,8 @@
             applyQuality(lastQuality);
           }
 
+          if (measureMode && workspaceMode === "live" && stepSnapIndices()) markDirty(false);
+
           const effectiveSpace: CoordSpace = workspaceMode === "editor" ? "field" : coordSpace;
           const inPovLive = workspaceMode === "live" && effectiveSpace === "pov";
           const showField =
@@ -3582,6 +3777,7 @@
           // which made the stationary tag at (0,0,0) appear to bob up and down!).
           studio.groundGroup.position.y = inTagLive ? tagSpaceGroundY(robot.position.y) : 0;
           originAxes.visible = !showField && !transparentOverlay;
+          emptySpaceRings.visible = envKind === "open-grid" && !showField && !transparentOverlay;
           // Field-Space map, depth cloud, and field trackline render in Field Space; Robot-Space map/depth
           // clouds render directly in front of the robot in Robot Space even with zero AprilTags visible!
           mapPointsObj.visible = (inFieldLive || (inPovLive && liveState.hasPose)) && showMapLayer && gpuMapCount > 0;
@@ -4079,6 +4275,9 @@
           renderer.domElement.removeEventListener("pointerleave", onDomLeave);
           renderer.domElement.removeEventListener("pointerup", onDomUp);
           syncMeasureLockedFn = null;
+          refreshMeasureHoverFn = null;
+          cadSnapIndex.clear();
+          robotSnapIndex.clear();
           measureOverlay.dispose();
           ro.disconnect();
           transformControls.detach();
@@ -4111,6 +4310,8 @@
       gone = true;
       clearNotice();
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onWindowBlur);
       teardown();
     };
   });
@@ -4170,7 +4371,7 @@
         onchange={(e) => setEnvironment((e.currentTarget as HTMLSelectElement).value as EnvironmentKind)}
       >
         <option value="frc2026">FRC 2026 REBUILT</option>
-        <option value="open-grid">Open World Grid</option>
+        <option value="open-grid">Empty 3D Space (Live Mapping)</option>
         <option value="custom-tags">Custom Tag Map</option>
       </select>
 
@@ -4371,10 +4572,12 @@
                 {#if lbl.kind === "hover"}
                   <div
                     class="m-hover-chip mono"
+                    class:is-freehand={lbl.snapKind === "freehand"}
                     style="left:{lbl.xPx.toFixed(1)}px;top:{lbl.yPx.toFixed(1)}px"
                     data-measure-hover
+                    data-snap-kind={lbl.snapKind ?? "floor"}
                   >
-                    <span class="m-dot" style="background:{snapColorCss(lbl.snapKind ?? 'floor')}"></span>
+                    <span class="m-glyph" style="color:{snapColorCss(lbl.snapKind ?? 'floor')}">{lbl.glyph ?? snapGlyph(lbl.snapKind ?? "floor")}</span>
                     {lbl.text}
                   </div>
                 {:else}
@@ -4400,13 +4603,24 @@
             <div class="md-head">
               <Icon name="ruler" />
               <b>3D MEASURE</b>
-              <span class="md-hint">
-                {#if measureMode}
-                  {measurePendingA ? `From ${measurePendingA.label} → click Point B` : "Click Point A (tag, robot, CAD or floor)"}
-                {:else}
-                  {measurements.length} ruler{measurements.length === 1 ? "" : "s"}
-                {/if}
-              </span>
+              {#if measureMode}
+                <button
+                  type="button"
+                  class="md-snap-pill"
+                  class:is-on={effectiveSnap}
+                  class:is-shift={shiftHeld}
+                  data-measure-snap-toggle
+                  data-snap-active={effectiveSnap ? "1" : "0"}
+                  title="Toggle CAD corner / midpoint / edge & tag snapping (or hold Shift for temporary freehand)"
+                  onclick={toggleMeasureSnap}
+                >
+                  {#if shiftHeld}
+                    Freehand (Shift)
+                  {:else}
+                    Snap: {snapEnabled ? "On" : "Off"}
+                  {/if}
+                </button>
+              {/if}
               <span class="sp"></span>
               {#if measurements.length > 0}
                 <button type="button" class="md-act" data-measure-clear onclick={clearMeasurements}>Clear</button>
@@ -4415,6 +4629,13 @@
                 <button type="button" class="md-act" onclick={toggleMeasureMode} title="Exit Measure mode (Esc)">Done</button>
               {/if}
             </div>
+            {#if measureMode}
+              <div class="md-sub-hint">
+                {measurePendingA
+                  ? `From ${measurePendingA.label} → click Point B · Hold Shift for freehand`
+                  : "Snap to ◆ Corner, ▲ Midpoint, ━ Edge, or ◎ Tag · Hold Shift for freehand"}
+              </div>
+            {/if}
             {#if measurements.length > 0}
               <div class="md-list">
                 {#each measurements as entry (entry.id)}
@@ -5838,7 +6059,7 @@
     height: 26px;
     padding: 0 24px 0 8px;
     font-size: 11.5px;
-    max-width: 176px;
+    max-width: 224px;
   }
   .pov-3d-wrap {
     position: relative;
@@ -5968,12 +6189,47 @@
     gap: 5px;
     white-space: nowrap;
   }
+  .m-hover-chip.is-freehand {
+    border-color: rgba(148, 163, 184, 0.35);
+    color: #94a3b8;
+  }
+  .m-glyph {
+    font-size: 11px;
+    line-height: 1;
+    font-weight: 700;
+  }
   .m-dot {
     width: 6px;
     height: 6px;
     border-radius: 999px;
     flex-shrink: 0;
     display: inline-block;
+  }
+  .md-snap-pill {
+    border: 1px solid rgba(148, 163, 184, 0.38);
+    background: rgba(15, 23, 42, 0.65);
+    color: #94a3b8;
+    border-radius: 999px;
+    padding: 1px 7px;
+    font-size: 9.5px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .md-snap-pill.is-on {
+    border-color: rgba(16, 185, 129, 0.72);
+    background: rgba(16, 185, 129, 0.16);
+    color: #6ee7b7;
+  }
+  .md-snap-pill.is-shift {
+    border-color: rgba(148, 163, 184, 0.65);
+    background: rgba(148, 163, 184, 0.18);
+    color: #cbd5e1;
+  }
+  .md-sub-hint {
+    font-size: 9.5px;
+    color: var(--fg-muted);
+    line-height: 1.25;
   }
   .measure-drawer {
     position: absolute;
@@ -5997,13 +6253,6 @@
     align-items: center;
     gap: 6px;
     color: var(--fg);
-  }
-  .md-hint {
-    color: var(--fg-muted);
-    font-size: 10px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   .md-act {
     border: 1px solid var(--border);

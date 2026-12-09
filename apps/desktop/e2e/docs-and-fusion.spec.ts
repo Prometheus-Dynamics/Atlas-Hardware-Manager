@@ -446,6 +446,16 @@ test("3D Field & 3D Depth workspaces provide an interactive 3D Measure tool with
   const drawer = app.locator('[data-workspace="field"] [data-measure-drawer]');
   await expect(drawer).toBeVisible();
 
+  // Verify Snap: On / Off toggle & Shift freehand override react instantaneously
+  const snapToggle = drawer.locator("[data-measure-snap-toggle]");
+  await expect(snapToggle).toHaveText("Snap: On");
+  await expect(snapToggle).toHaveAttribute("data-snap-active", "1");
+  await snapToggle.click();
+  await expect(snapToggle).toHaveText("Snap: Off");
+  await expect(snapToggle).toHaveAttribute("data-snap-active", "0");
+  await snapToggle.click();
+  await expect(snapToggle).toHaveText("Snap: On");
+
   // Click two points on the 3D field canvas to lock a 3D measurement
   const canvas = app.locator('[data-results-pane="field"] canvas').first();
   await expect(canvas).toBeVisible();
@@ -456,6 +466,35 @@ test("3D Field & 3D Depth workspaces provide an interactive 3D Measure tool with
     const ay = box.y + box.height * 0.48;
     const bx = box.x + box.width * 0.62;
     const by = box.y + box.height * 0.48;
+    await app.mouse.move(ax, ay);
+    // Holding Shift switches immediately to Freehand (Shift) without moving the mouse
+    await app.keyboard.down("Shift");
+    await expect(snapToggle).toHaveText("Freehand (Shift)");
+    await expect(app.locator('[data-workspace="field"] [data-measure-hover]')).toHaveAttribute("data-snap-kind", "freehand");
+    await app.keyboard.up("Shift");
+    await expect(snapToggle).toHaveText("Snap: On");
+
+    // The pointer swept across the field finds the CAD's own features: a corner, a midpoint or an edge (the field's
+    // and the robot's structural edges), never only the floor; with Shift held at that same spot it is freehand.
+    const hover = app.locator('[data-workspace="field"] [data-measure-hover]');
+    let snappedAt: { x: number; y: number; kind: string } | null = null;
+    for (let gy = 0.3; gy <= 0.75 && !snappedAt; gy += 0.05) {
+      for (let gx = 0.2; gx <= 0.8 && !snappedAt; gx += 0.04) {
+        const x = box.x + box.width * gx;
+        const y = box.y + box.height * gy;
+        await app.mouse.move(x, y);
+        const kind = (await hover.getAttribute("data-snap-kind", { timeout: 1000 }).catch(() => null)) ?? "";
+        if (kind === "corner" || kind === "midpoint" || kind === "edge") snappedAt = { x, y, kind };
+      }
+    }
+    expect(snappedAt, "a corner, midpoint or edge snap somewhere on the field").not.toBeNull();
+    if (snappedAt) {
+      await app.keyboard.down("Shift");
+      await expect(hover).toHaveAttribute("data-snap-kind", "freehand");
+      await app.keyboard.up("Shift");
+      await expect(hover).toHaveAttribute("data-snap-kind", snappedAt.kind);
+    }
+
     await app.mouse.move(ax, ay);
     await app.mouse.click(ax, ay);
     await app.mouse.move(bx, by);
@@ -478,12 +517,26 @@ test("3D Field & 3D Depth workspaces provide an interactive 3D Measure tool with
   await expect(toggle).toHaveAttribute("aria-pressed", "false");
   await expect(drawer).toBeHidden();
 
-  // Depth 3D workspace also exposes its Measure toggle in 3D Point Cloud mode
+  // Verify Empty 3D Space (Live Mapping) environment mode hides FRC field clutter cleanly
+  const envSel = app.locator('[data-workspace="field"] [data-env-select]');
+  await envSel.selectOption("open-grid");
+  await expect(app.locator('[data-workspace="field"]')).toHaveAttribute("data-env-kind", "open-grid");
+  await expect(app.locator('[data-workspace="field"]')).toHaveAttribute("data-field-visible", "0");
+  await envSel.selectOption("frc2026");
+
+  // Depth 3D workspace also exposes its Measure, Snap, Surface Mesh, Grow Map & .OBJ export controls
   await app.locator('[data-results-mode="depth"]').click();
   await expect(app.locator('[data-workspace="depth3d"]')).toBeVisible();
   const depthMeasure = app.locator('[data-workspace="depth3d"] [data-depth-measure-toggle]');
   await expect(depthMeasure).toBeVisible();
   await depthMeasure.click();
   await expect(depthMeasure).toHaveAttribute("aria-pressed", "true");
-  await expect(app.locator('[data-workspace="depth3d"] [data-depth-measure-drawer]')).toBeVisible();
+  const depthDrawer = app.locator('[data-workspace="depth3d"] [data-depth-measure-drawer]');
+  await expect(depthDrawer).toBeVisible();
+  await expect(depthDrawer.locator("[data-depth-measure-snap-toggle]")).toHaveText("Snap: On");
+  await expect(app.locator('[data-workspace="depth3d"] [data-depth-mesh-mode]')).toBeVisible();
+  await app.locator('[data-workspace="depth3d"] [data-depth-mesh-mode] button', { hasText: "Wire" }).click();
+  await expect(app.locator('[data-workspace="depth3d"] [data-depth-grow]')).toBeVisible();
+  await app.locator('[data-workspace="depth3d"] [data-depth-grow]').click();
+  await expect(app.locator('[data-workspace="depth3d"] [data-depth-export-obj]')).toBeVisible();
 });

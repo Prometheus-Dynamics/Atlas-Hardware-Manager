@@ -690,6 +690,10 @@ function createDepth3DScene(cadField, renderer) {
   // --- 2. GPU Depth Shaders (Linear 16-bit pack for unprojection + Translucent Turbo Overlay) ---
   const DEPTH_NEAR = 0.20;
   const DEPTH_FAR = 6.00;
+  // One near/far clip for the 2D overlay and the 3D cloud, as Atlas's own views share one (depthMath.depthClip):
+  // a surface shows in one exactly when it shows in the other, in the same colour (near warm, far cool).
+  const CLIP_NEAR = 0.30;
+  const CLIP_FAR = 4.00;
   const depthPackMat = new THREE.ShaderMaterial({
     vertexShader: `
       varying float vViewZ;
@@ -731,8 +735,9 @@ function createDepth3DScene(cadField, renderer) {
         return vec3(r, g, b);
       }
       void main() {
-        // Warm near (0.5m -> red/orange) to cool far (3.8m -> cyan/blue)
-        float norm = clamp((vViewZ - 0.50) / 3.30, 0.0, 1.0);
+        // Outside the shared clip: not drawn, as the cloud drops it.
+        if (vViewZ < ${CLIP_NEAR.toFixed(2)} || vViewZ > ${CLIP_FAR.toFixed(2)}) discard;
+        float norm = clamp((vViewZ - ${CLIP_NEAR.toFixed(2)}) / ${(CLIP_FAR - CLIP_NEAR).toFixed(2)}, 0.0, 1.0);
         vec3 col = turbo(1.0 - norm);
         gl_FragColor = vec4(col, 0.52);
       }
@@ -801,6 +806,7 @@ function createDepth3DScene(cadField, renderer) {
     const aspect = stereoCam.aspect;
     const camWorld = stereoCam.matrixWorld;
     const tmpP = new THREE.Vector3();
+    const tmpC = new THREE.Color();
 
     for (let py = 0; py < RH; py++) {
       const ndcY = ((py + 0.5) / RH) * 2 - 1;
@@ -809,7 +815,7 @@ function createDepth3DScene(cadField, renderer) {
         if (buf[idx + 2] < 128) continue;
         const dNorm = (buf[idx] + buf[idx + 1] / 255.0) / 255.0;
         const viewZ = DEPTH_NEAR + dNorm * (DEPTH_FAR - DEPTH_NEAR);
-        if (viewZ < 0.35 || viewZ > 4.25) continue;
+        if (viewZ < CLIP_NEAR || viewZ > CLIP_FAR) continue;
 
         const ndcX = ((px + 0.5) / RW) * 2 - 1;
         tmpP.set(
@@ -818,14 +824,14 @@ function createDepth3DScene(cadField, renderer) {
           -viewZ,
         ).applyMatrix4(camWorld);
 
-        // Tight focused camera-frustum stereo footprint (Hub face + Bump + 5 FUEL spheres + 4201 Robot)
-        if (Math.abs(tmpP.x) > 1.55 || tmpP.z < -1.25 || tmpP.z > 1.35 || tmpP.y < -0.02 || tmpP.y > 1.65) {
-          continue;
-        }
+        // Keep EVERY valid pixel inside stereoCam's exact FOV (100% 1:1 with 2D Depth Overlay!)
+        if (tmpP.y < -0.02) continue;
         positions.push(tmpP.x, tmpP.y, tmpP.z);
-        const cNorm = Math.max(0, Math.min(1, (viewZ - 0.50) / 3.30));
+        const cNorm = Math.max(0, Math.min(1, (viewZ - CLIP_NEAR) / (CLIP_FAR - CLIP_NEAR)));
         const [r, g, b] = turboColor(1.0 - cNorm);
-        colors.push(r, g, b);
+        // Convert sRGB Turbo -> Linear Three.js vertex color so 3D matches 2D vivid Turbo 1:1!
+        tmpC.setRGB(r, g, b, THREE.SRGBColorSpace);
+        colors.push(tmpC.r, tmpC.g, tmpC.b);
       }
     }
   }
@@ -836,9 +842,9 @@ function createDepth3DScene(cadField, renderer) {
   const ptsMat = new THREE.PointsMaterial({ size: 0.022, vertexColors: true, sizeAttenuation: true });
   cloudScene.add(new THREE.Points(geo, ptsMat));
 
-  // Subtle concentric metric distance rings (0.5m, 1m, 2m)
+  // Subtle concentric metric distance rings (0.5m, 1m, 2m, 3m)
   const ringMat = new THREE.LineBasicMaterial({ color: 0x334155, transparent: true, opacity: 0.55 });
-  for (const rad of [0.5, 1.0, 2.0]) {
+  for (const rad of [0.5, 1.0, 2.0, 3.0]) {
     const rPts = [];
     for (let i = 0; i <= 72; i++) {
       const a = (i / 72) * Math.PI * 2;
@@ -847,16 +853,18 @@ function createDepth3DScene(cadField, renderer) {
     cloudScene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(rPts), ringMat));
   }
 
-  // Camera optical frustum wireframe at stereoCam origin (0, 0.62, 2.38)
+  // Exact optical frustum wireframe computed directly from stereoCam's true pose & FOV!
+  const fDist = 0.72;
+  const fHalfH = Math.tan(THREE.MathUtils.degToRad(stereoCam.fov * 0.5)) * fDist;
+  const fHalfW = fHalfH * stereoCam.aspect;
+  const fOrigin = new THREE.Vector3(0, 0, 0).applyMatrix4(stereoCam.matrixWorld);
+  const fTL = new THREE.Vector3(-fHalfW, fHalfH, -fDist).applyMatrix4(stereoCam.matrixWorld);
+  const fTR = new THREE.Vector3(fHalfW, fHalfH, -fDist).applyMatrix4(stereoCam.matrixWorld);
+  const fBR = new THREE.Vector3(fHalfW, -fHalfH, -fDist).applyMatrix4(stereoCam.matrixWorld);
+  const fBL = new THREE.Vector3(-fHalfW, -fHalfH, -fDist).applyMatrix4(stereoCam.matrixWorld);
   const frustumGeo = new THREE.BufferGeometry().setFromPoints([
-    new THREE.Vector3(0, 0.62, 2.38), new THREE.Vector3(-0.42, 0.88, 1.62),
-    new THREE.Vector3(0, 0.62, 2.38), new THREE.Vector3(0.42, 0.88, 1.62),
-    new THREE.Vector3(0, 0.62, 2.38), new THREE.Vector3(-0.42, 0.34, 1.62),
-    new THREE.Vector3(0, 0.62, 2.38), new THREE.Vector3(0.42, 0.34, 1.62),
-    new THREE.Vector3(-0.42, 0.88, 1.62), new THREE.Vector3(0.42, 0.88, 1.62),
-    new THREE.Vector3(0.42, 0.88, 1.62), new THREE.Vector3(0.42, 0.34, 1.62),
-    new THREE.Vector3(0.42, 0.34, 1.62), new THREE.Vector3(-0.42, 0.34, 1.62),
-    new THREE.Vector3(-0.42, 0.34, 1.62), new THREE.Vector3(-0.42, 0.88, 1.62),
+    fOrigin, fTL, fOrigin, fTR, fOrigin, fBR, fOrigin, fBL,
+    fTL, fTR, fTR, fBR, fBR, fBL, fBL, fTL,
   ]);
   const frustum = new THREE.LineSegments(frustumGeo, new THREE.LineBasicMaterial({ color: 0xf43f5e }));
   cloudScene.add(frustum);
@@ -869,21 +877,22 @@ function createDepth3DScene(cadField, renderer) {
     camera: cloudCam,
     update(t, st) {
       if (st.depthView === "overlay") {
-        overlayCam.position.set(Math.sin(t * 0.45) * 0.09, 0.62 + Math.cos(t * 0.55) * 0.02, 2.38);
+        // Locked to stereoCam's exact viewpoint (gentle micro-breathing only) so 2D -> 3D is 1:1!
+        overlayCam.position.set(Math.sin(t * 0.45) * 0.03, 0.62, 2.38);
         overlayCam.lookAt(0.0, 0.50, -0.45);
         overlayCam.updateMatrixWorld();
       } else {
-        const yaw = st.orbitYaw + Math.sin(t * 0.65) * 0.032;
-        const pitch = st.orbitPitch + Math.cos(t * 0.5) * 0.012;
+        const yaw = st.orbitYaw + Math.sin(t * 0.65) * 0.025;
+        const pitch = st.orbitPitch + Math.cos(t * 0.5) * 0.010;
         const aspect = cloudCam.aspect || 1.5;
-        // Pull back gently in narrow Split panes so the compact stereo cloud frames cleanly with zero stretching!
-        const dist = aspect < 1.15 ? 3.85 : 3.25;
+        // Frame directly behind stereoCam looking along the same sightline (wider distance in Split view)
+        const dist = aspect < 1.15 ? 4.25 : 3.55;
         cloudCam.position.set(
           Math.sin(yaw) * Math.cos(pitch) * dist,
-          0.52 + Math.sin(pitch) * dist,
-          Math.cos(yaw) * Math.cos(pitch) * dist + 0.25,
+          0.55 + Math.sin(pitch) * dist,
+          Math.cos(yaw) * Math.cos(pitch) * dist + 0.15,
         );
-        cloudCam.lookAt(0.0, 0.48, 0.12);
+        cloudCam.lookAt(0.0, 0.52, 0.05);
         cloudCam.updateMatrixWorld();
       }
     },
@@ -935,8 +944,8 @@ function createDepth3DScene(cadField, renderer) {
       ctx.fillRect(lx + 34, ly + 2, 96, 7);
       ctx.fillStyle = "#cbd5e1";
       ctx.font = '600 9.5px "JetBrains Mono", ui-monospace, monospace';
-      ctx.fillText("0.5m", lx + 2, ly + 9);
-      ctx.fillText("3.8m", lx + 136, ly + 9);
+      ctx.fillText(`${CLIP_NEAR.toFixed(1)}m`, lx + 2, ly + 9);
+      ctx.fillText(`${CLIP_FAR.toFixed(1)}m`, lx + 136, ly + 9);
     },
   };
 }
@@ -1077,8 +1086,8 @@ class FrcSimController {
     this.renderer = null;
     this.state = {
       depthView: "overlay",
-      orbitYaw: 0.42,
-      orbitPitch: 0.36,
+      orbitYaw: 0.16,
+      orbitPitch: 0.24,
       exposureGain: 1.0,
       exposureLabel: "",
       coveredZones: new Set([4]),
@@ -1102,8 +1111,8 @@ class FrcSimController {
     this.mode = mode;
     this.state = {
       depthView: "overlay",
-      orbitYaw: 0.42,
-      orbitPitch: 0.36,
+      orbitYaw: 0.16,
+      orbitPitch: 0.24,
       exposureGain: 1.0,
       exposureLabel: "",
       coveredZones: new Set([4]),

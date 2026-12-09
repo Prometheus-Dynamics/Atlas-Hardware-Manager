@@ -200,6 +200,83 @@ export function inverseDepthByteToMeters(byte: number, minM: number, maxM: numbe
   return invZ > 1e-6 ? 1 / invZ : null;
 }
 
+/**
+ * The near/far clip the 2D Depth Overlay and the 3D cloud share: at least 5 cm near and 10 cm deep. Both views clip
+ * and colour through this one range, so a surface shows in one exactly when it shows in the other.
+ */
+export function depthClip(nearM: number, farM: number): [number, number] {
+  const near = Math.max(0.05, Number.isFinite(nearM) ? nearM : 0.05);
+  const far = Math.max(near + 0.1, Number.isFinite(farM) ? farM : near + 0.1);
+  return [near, far];
+}
+
+/**
+ * The offset (x3) into a 256-entry colormap LUT for forward depth `z` inside `[near, far]` (from {@link depthClip}):
+ * `near` is the colormap's top (warm), `far` its bottom (cool), linear in metres between them.
+ */
+export function depthLutOffset(z: number, near: number, far: number): number {
+  const norm = 1 - Math.max(0, Math.min(1, (z - near) / (far - near)));
+  return Math.round(norm * 255) * 3;
+}
+
+/**
+ * Per inverse-depth byte (`0..255`): its forward depth in metres (`stereo_export.rs`'s decode, as
+ * {@link inverseDepthByteToMeters}) into `meters`, and its colour's LUT offset ({@link depthLutOffset} over
+ * `depthClip(nearM, farM)`) into `lutOffset`, `-1` when the byte is invalid or outside the clip. The 2D overlay and
+ * the 3D unprojection both read these tables, so a byte is the same colour, and kept or clipped alike, in both; and a
+ * frame costs 256 decodes instead of one per pixel.
+ */
+export function depthByteTables(
+  minM: number,
+  maxM: number,
+  nearM: number,
+  farM: number,
+  meters: Float32Array,
+  lutOffset: Int16Array,
+): void {
+  const [near, far] = depthClip(nearM, farM);
+  meters[0] = 0;
+  lutOffset[0] = -1;
+  for (let b = 1; b < 256; b++) {
+    const z = inverseDepthByteToMeters(b, minM, maxM);
+    meters[b] = z ?? 0;
+    lutOffset[b] = z === null || z < near || z > far ? -1 : depthLutOffset(z, near, far);
+  }
+}
+
+const sharedMeters = new Float32Array(256);
+const sharedLutOffset = new Int16Array(256);
+
+/**
+ * The 2D Depth Overlay of an inverse-depth grid: each of `count` bytes coloured into `rgba` (`count * 4`) through
+ * {@link depthByteTables}, transparent where invalid or clipped.
+ */
+export function colorizeDepthGridInto(
+  bytes: Uint8Array,
+  count: number,
+  minM: number,
+  maxM: number,
+  nearM: number,
+  farM: number,
+  colormap: DepthColormap,
+  rgba: Uint8ClampedArray,
+): void {
+  depthByteTables(minM, maxM, nearM, farM, sharedMeters, sharedLutOffset);
+  const lut = buildColormapLut(colormap);
+  for (let i = 0; i < count; i++) {
+    const li = sharedLutOffset[bytes[i] ?? 0]!;
+    const o = i * 4;
+    if (li < 0) {
+      rgba[o + 3] = 0;
+      continue;
+    }
+    rgba[o] = lut[li]!;
+    rgba[o + 1] = lut[li + 1]!;
+    rgba[o + 2] = lut[li + 2]!;
+    rgba[o + 3] = 255;
+  }
+}
+
 // Module-level base64 decoding LUT (zero allocations per frame)
 const B64_LUT = new Int8Array(128).fill(-1);
 {
@@ -369,14 +446,15 @@ export function unprojectDepthGridInto(
   const invFx = 1 / fx;
   const invFy = 1 / fy;
 
-  const farInv = 1 / maxM;
-  const nearInv = 1 / minM;
-  const invStep = (nearInv - farInv) / 254;
-
-  const clipNear = Math.max(0.02, Number.isFinite(params.minClipM) ? params.minClipM! : minM);
-  const clipFar = Math.max(clipNear + 0.05, Number.isFinite(params.maxClipM) ? params.maxClipM! : maxM);
-  const invClipSpan = 1 / (clipFar - clipNear);
-
+  // The 2D overlay's own tables (depthByteTables): each byte's metres, and its colour or -1 when clipped.
+  depthByteTables(
+    minM,
+    maxM,
+    Number.isFinite(params.minClipM) ? params.minClipM! : minM,
+    Number.isFinite(params.maxClipM) ? params.maxClipM! : maxM,
+    sharedMeters,
+    sharedLutOffset,
+  );
   const lut = getColormapFloatLut(params.colormap ?? "turbo");
   const isFlu = params.coordFrame === "flu";
 
@@ -401,12 +479,9 @@ export function unprojectDepthGridInto(
     const vNorm = ((gy + 0.5) * scaleY - cy) * invFy;
     for (let gx = 0; gx < gridW && count < maxPts; gx++, pxIdx++) {
       const byte = bytes[pxIdx]!;
-      if (byte === 0) continue;
-
-      const invZ = farInv + (byte - 1) * invStep;
-      if (invZ <= 1e-6) continue;
-      const z = 1 / invZ;
-      if (z < clipNear || z > clipFar) continue;
+      const li = sharedLutOffset[byte]!;
+      if (li < 0) continue;
+      const z = sharedMeters[byte]!;
 
       const xc = ((gx + 0.5) * scaleX - cx) * invFx * z;
       const yc = vNorm * z;
@@ -437,8 +512,6 @@ export function unprojectDepthGridInto(
 
       distances[ptIdx] = z;
 
-      const norm = 1 - Math.max(0, Math.min(1, (z - clipNear) * invClipSpan));
-      const li = Math.round(norm * 255) * 3;
       colors[b] = lut[li]!;
       colors[b + 1] = lut[li + 1]!;
       colors[b + 2] = lut[li + 2]!;

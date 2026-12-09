@@ -5,6 +5,7 @@
 import { DEMO, SETTLE, demoSettled, expect, expectNoOverflow, test } from "./bridge";
 import { camerasMatch, filterRealCameras } from "../src/lib/vision/cameraMatch";
 import {
+  colorizeDepthGridInto,
   computeSoftDepthCap,
   computeStereoEyeCrop,
   decodeDepthGridB64,
@@ -148,6 +149,54 @@ test("depthMath converts Eidos optical and FLU points/poses, decodes depth grids
   expect(camerasMatch("lemnos_cam0-sensor-0.isp1", "styx.lemnos:cam0-sensor.preview")).toBe(true);
   expect(camerasMatch("usb_xhci-hcd_1-1-1.0", "styx.lemnos:cam0-sensor.preview")).toBe(false);
   expect(camerasMatch("lemnos_cam0-sensor.isp1", "lemnos_cam1-sensor.isp1")).toBe(false);
+});
+
+// The user saw the 2D depth preview and the 3D cloud disagree. Both now read one table per byte: every pixel the
+// overlay shows is a point in the cloud and the reverse, in the same colour (the cloud's float colour is the overlay's
+// byte / 255), under the same near/far clip, and the cloud point sits on that pixel's ray at that byte's depth.
+test("the 2D Depth Overlay and the 3D cloud keep the same pixels in the same colours under one clip", () => {
+  const W = 40;
+  const H = 30;
+  const minM = 0.2;
+  const maxM = 6;
+  const near = 0.5;
+  const far = 4;
+  const bytes = new Uint8Array(W * H);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = i % 11 === 0 ? 0 : (i * 37) % 256;
+  for (const colormap of ["turbo", "inferno"] as const) {
+    const rgba = new Uint8ClampedArray(W * H * 4);
+    colorizeDepthGridInto(bytes, W * H, minM, maxM, near, far, colormap, rgba);
+    const pos = new Float32Array(W * H * 3);
+    const col = new Float32Array(W * H * 3);
+    const dist = new Float32Array(W * H);
+    const n = unprojectDepthGridInto(
+      { gridBytes: bytes, gridW: W, gridH: H, width: W, height: H, fx: 30, fy: 30, cx: W / 2, cy: H / 2, minM, maxM, minClipM: near, maxClipM: far, colormap },
+      pos,
+      col,
+      dist,
+    );
+    let k = 0;
+    let shown = 0;
+    for (let i = 0; i < W * H; i++) {
+      if (rgba[i * 4 + 3] === 0) continue;
+      shown++;
+      const z = inverseDepthByteToMeters(bytes[i]!, minM, maxM)!;
+      expect(z).toBeGreaterThanOrEqual(near);
+      expect(z).toBeLessThanOrEqual(far);
+      // The cloud's k-th point is this pixel (points come in pixel order).
+      expect(dist[k]).toBeCloseTo(z, 4);
+      const gx = i % W;
+      const gy = Math.floor(i / W);
+      expect(pos[k * 3]!).toBeCloseTo(((gx + 0.5 - W / 2) / 30) * z, 4);
+      expect(pos[k * 3 + 1]!).toBeCloseTo(-((gy + 0.5 - H / 2) / 30) * z, 4);
+      expect(pos[k * 3 + 2]!).toBeCloseTo(-z, 4);
+      for (let c = 0; c < 3; c++) expect(Math.round(col[k * 3 + c]! * 255)).toBe(rgba[i * 4 + c]);
+      k++;
+    }
+    expect(n).toBe(shown);
+    expect(shown).toBeGreaterThan(100);
+    expect(shown).toBeLessThan(W * H - 200);
+  }
 });
 
 test("Dedicated Depth & 3D Map workspace defaults to Depth Overlay, supports Split View & 3D Cloud, colormaps, opacity, PLY export, and zero overflow", async ({ app }) => {
@@ -319,6 +368,44 @@ test("Localization supports optional Environment layers (FRC Field, Open World G
   await ws.locator('[data-space="tag"]').click();
   await ws.locator('[data-space="field"]').click();
 
+  expect(errors).toEqual([]);
+});
+
+// A mapping run, started with a click, is watched live: the 3D Depth view grows a surface mesh from its depth frames,
+// and the Field view's Empty 3D Space (no field drawn) shows its map, depth points and path as they arrive.
+test("a mapping run shows its live surface mesh in 3D Depth and its map, depth and path in Empty 3D Space", async ({ app, bridge }) => {
+  const errors: string[] = [];
+  app.on("pageerror", (e) => errors.push(e.message));
+
+  await demoSettled(app);
+  const id = DEMO.running.id;
+  await bridge.call("sim.node", { helios_catalog: 3, styx: true });
+  await expect
+    .poll(async () => ((await bridge.call("board.helios.offers", { id })) as { calls: string[] }).calls, SETTLE)
+    .toContain("board.pipeline.activate");
+  await app.locator("aside.side").getByText(DEMO.running.name, { exact: true }).click();
+  await app.locator('[data-ws="results"]').click();
+  await app.locator('[data-results-mode="depth"]').click();
+  const depth = app.locator('[data-workspace="depth3d"]');
+  await expect(depth).toBeVisible(SETTLE);
+  await depth.locator('[data-depth-preset="stereo-mapping-3d-live"]').click();
+  await depth.locator('[data-depth-view="cloud"]').click();
+  await depth.locator("[data-depth-mesh-mode] button", { hasText: "Solid" }).click();
+  await expect
+    .poll(async () => Number((await depth.getAttribute("data-mesh-tris")) ?? 0), { message: "live mesh triangles", ...SETTLE })
+    .toBeGreaterThan(0);
+
+  await app.locator('[data-results-mode="field"]').click();
+  const field = app.locator('[data-workspace="field"]');
+  await expect(field).toBeVisible(SETTLE);
+  await field.locator("[data-env-select]").selectOption("open-grid");
+  await expect(field).toHaveAttribute("data-field-visible", "0");
+  const host = field.locator(".three-host");
+  for (const layer of ["data-map-points", "data-depth-points", "data-traj-points"]) {
+    await expect
+      .poll(async () => Number((await host.getAttribute(layer)) ?? 0), { message: `${layer} in Empty 3D Space`, ...SETTLE })
+      .toBeGreaterThan(0);
+  }
   expect(errors).toEqual([]);
 });
 

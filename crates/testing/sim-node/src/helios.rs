@@ -620,7 +620,45 @@ impl Journal {
                 "grid_w": gw,
                 "grid_h": gh,
                 "grid_b64": b64,
+                // The camera's pinhole over the full frame (the grid is a scaled copy): a view unprojects the grid
+                // into a cloud and a surface mesh with these.
+                "width": width,
+                "height": height,
+                "fx": f64::from(width) * 0.9,
+                "fy": f64::from(width) * 0.9,
+                "cx": f64::from(width) * 0.5,
+                "cy": f64::from(height) * 0.5,
                 "points": [[0.0, 0.0, 1.4], [-0.3, 0.1, 1.8], [0.35, -0.1, 2.2]],
+            });
+        }
+        let has_map = self
+            .active_runs
+            .iter()
+            .any(|run| run.graph.to_ascii_lowercase().contains("mapping"));
+        if has_map {
+            // A mapping run's map, as `eidos:export.map_json` gives it: landmarks on three walls of a 3 x 2 m room
+            // ahead of the camera (optical: x right, y down, z forward) and the keyframes of a path that grows
+            // with time, so a view of it keeps changing.
+            let mut points = Vec::with_capacity(96);
+            for i in 0..32u32 {
+                let u = f64::from(i) / 31.0;
+                let y = 0.6 * (f64::from(i % 4) / 3.0) - 0.3;
+                points.push(json!([r(-1.5 + 3.0 * u), r(y), 3.0]));
+                points.push(json!([-1.5, r(y), r(1.0 + 2.0 * u)]));
+                points.push(json!([1.5, r(y), r(1.0 + 2.0 * u)]));
+            }
+            let steps = 2 + (timestamp_ns / 1_000_000_000) % 30;
+            let keyframes: Vec<Value> = (0..steps)
+                .map(|k| {
+                    let a = k as f64 * 0.2;
+                    json!({ "translation": [r(4.0 + 1.5 * a.cos()), r(4.0 + 1.5 * a.sin()), 0.0] })
+                })
+                .collect();
+            out["map"] = json!({
+                "camera": CALIBRATION_STREAM,
+                "state": "tracking",
+                "points": points,
+                "keyframes": keyframes,
             });
         }
         out

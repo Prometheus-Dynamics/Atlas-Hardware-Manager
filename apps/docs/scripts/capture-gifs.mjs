@@ -1060,16 +1060,16 @@ const SCENARIOS = [
       await page.waitForTimeout(1150);
       await dir.begin(640, 390);
 
-      dir.beat(1, 2, "Enable 3D Measure (M) to snap to AprilTags, Robot, CAD or Floor");
+      dir.beat(1, 2, "Enable 3D Measure (M) — snaps to ◆ Corners, ▲ Midpoints, ━ Edges & Tags");
       await dir.holdFrames(24);
       const measureBtn = page.locator('[data-workspace="field"] [data-measure-toggle]').first();
       await dir.focusAndClick(measureBtn, "3D Measure (M)", { zoom: 1.46, moveFrames: 24, preHoldFrames: 30, revealFrames: 24 });
 
-      dir.beat(2, 2, "Click two points on the 2026 REBUILT field for live 3D, 2D & ΔXYZ");
+      dir.beat(2, 2, "Snap across REBUILT CAD edges for live 3D, 2D & ΔXYZ (Shift = freehand)");
       const canvas = page.locator('[data-results-pane="field"] canvas').first();
       const cbox = await dir.boxOf(canvas);
       if (cbox) {
-        // Point A: Blue Hub / Tag #20 region on the left-center of the default overview
+        // Point A: Blue Hub CAD edge/tag on the left-center of the default overview
         const ax = cbox.x + cbox.width * 0.35;
         const ay = cbox.y + cbox.height * 0.44;
         await dir.moveTo(ax, ay, 24);
@@ -1083,9 +1083,9 @@ const SCENARIOS = [
         await dir.holdFrames(10);
         await page.evaluate(([px, py]) => window.__pdDirector?.setPos(px, py, false, false), [ax, ay]);
 
-        // Smooth rubber-band sweep across the yellow FUEL zone to Red Hub / Tag #4 region
-        const bx = cbox.x + cbox.width * 0.62;
-        const by = cbox.y + cbox.height * 0.44;
+        // Smooth rubber-band sweep across the yellow FUEL zone to Red Hub CAD edge/corner!
+        const bx = cbox.x + cbox.width * 0.59;
+        const by = cbox.y + cbox.height * 0.48;
         const sweepFrames = 46;
         for (let i = 1; i <= sweepFrames; i++) {
           const u = easeInOutCubic(i / sweepFrames);
@@ -1095,7 +1095,7 @@ const SCENARIOS = [
           await page.evaluate(([x, y]) => window.__pdDirector?.setPos(x, y, false, false), [px, py]);
           await dir.stepFrame({ motion: true });
         }
-        await dir.holdFrames(14);
+        await dir.holdFrames(16);
         await page.evaluate(([px, py, tNow]) => {
           window.__pdDirector?.setPos(px, py, true, false);
           window.__pdDirector?.spawnDualRipples(px, py, tNow);

@@ -21,12 +21,19 @@
   import PrefsControls from "../ui/PrefsControls.svelte";
   import ActivePipelinesBar, { type ResultTab } from "./ActivePipelinesBar.svelte";
   import {
+    ProgressiveMeshAccumulator,
+    VoxelMapAccumulator,
+    exportMeshObj,
+    srgbToLinear,
+  } from "./meshRecon";
+  import {
     MeasureOverlay3D,
     computeMeasurement,
     formatInches,
     formatMeters,
     formatSignedMeters,
     snapColorCss,
+    snapGlyph,
     type MeasureAnchor,
     type MeasureEntry,
     type ProjectedLabel,
@@ -42,7 +49,10 @@
   import { extractQuat, extractVec3 } from "./localizationMath";
   import {
     buildColormapLut,
+    colorizeDepthGridInto,
     colormapCssGradient,
+    depthClip,
+    depthLutOffset,
     computeSoftDepthCap,
     computeStereoEyeCrop,
     decodeDepthGridB64Into,
@@ -350,9 +360,6 @@
     if (!latestGrid || latestGrid.w <= 0 || latestGrid.h <= 0) return;
 
     const { bytes, w, h, minM, maxM } = latestGrid;
-    const lut = buildColormapLut(overlayColormap);
-    const clipNear = Math.max(0.05, nearClipM);
-    const clipFar = Math.max(clipNear + 0.1, farClipM);
 
     if (!offscreenGridCanvas) {
       offscreenGridCanvas = document.createElement("canvas");
@@ -371,24 +378,8 @@
     const imgData = cachedOverlayImgData;
     const px = imgData.data;
 
-    for (let i = 0; i < w * h; i++) {
-      const b = bytes[i] ?? 0;
-      const o = i * 4;
-      if (b === 0) {
-        px[o + 3] = 0;
-        continue;
-      }
-      const dist = inverseDepthByteToMeters(b, minM, maxM);
-      if (dist === null || dist < clipNear || dist > clipFar) {
-        px[o + 3] = 0;
-        continue;
-      }
-      const li = b * 3;
-      px[o] = lut[li]!;
-      px[o + 1] = lut[li + 1]!;
-      px[o + 2] = lut[li + 2]!;
-      px[o + 3] = 255;
-    }
+    // The 3D cloud's own byte tables (depthMath.depthByteTables): the same clip and colour per byte.
+    colorizeDepthGridInto(bytes, w * h, minM, maxM, nearClipM, farClipM, overlayColormap, px);
     octx.putImageData(imgData, 0, 0);
 
     ctx.imageSmoothingEnabled = true;
@@ -530,14 +521,31 @@
 
   let lastSensorPose: { pos: [number, number, number]; quat: [number, number, number, number] } | null = null;
 
-  // Interactive 3D Measurement Tool (`M` hotkey, `Esc` to exit)
+  // Progressive Real-Time Surface Mesh & Persistent Voxel Map (`Grow (150k)`)
+  type MeshRenderMode = "off" | "solid" | "wire";
+  let meshMode = $state<MeshRenderMode>("solid");
+  let voxelGrowMode = $state(false);
+  let meshTriCount = $state(0);
+  const voxelAcc = new VoxelMapAccumulator(MAX_CLOUD_PTS, 0.04);
+  const meshAcc = new ProgressiveMeshAccumulator(96_000);
+  const MAX_FEATURE_RAYS = 120;
+  const stageRayPos = new Float32Array(MAX_FEATURE_RAYS * 6);
+  let uploadMeshFn: ((triCount: number) => void) | null = null;
+  let uploadFeatureRaysFn: ((rayCount: number) => void) | null = null;
+  let updateFrustumIntrinsicsFn: ((widthPx: number, heightPx: number, fx: number, fy: number, cx: number, cy: number) => void) | null = null;
+
+  // Interactive 3D Measurement Tool (`M` hotkey, `Esc` to exit, `Shift` for freehand)
   let measureMode = $state(false);
+  let snapEnabled = $state(true);
+  let shiftHeld = $state(false);
+  const effectiveSnap = $derived(snapEnabled && !shiftHeld);
   let measurePendingA = $state<MeasureAnchor | null>(null);
   let measureHover = $state<MeasureAnchor | null>(null);
   let measurements = $state<MeasureEntry[]>([]);
   let projectedMeasureLabels = $state<ProjectedLabel[]>([]);
   let nextMeasureId = 1;
   let syncMeasureLockedFn: (() => void) | null = null;
+  let refreshMeasureHoverFn: (() => void) | null = null;
 
   function toggleMeasureMode() {
     if (viewMode === "overlay") viewMode = "cloud";
@@ -545,7 +553,14 @@
     if (!measureMode) {
       measurePendingA = null;
       measureHover = null;
+      shiftHeld = false;
     }
+    markDirtyFn?.();
+  }
+
+  function toggleMeasureSnap() {
+    snapEnabled = !snapEnabled;
+    refreshMeasureHoverFn?.();
     markDirtyFn?.();
   }
 
@@ -630,6 +645,58 @@
   }
 
   function rebuildAccumulatedCloud() {
+    const [minC, maxC] = depthClip(nearClipM, farClipM);
+    const mode = colorMode;
+    const lut = getColormapFloatLut(overlayColormap);
+
+    // Persistent 4 cm spatial-voxel accumulation mode (`Grow (150k)`)
+    if (voxelGrowMode) {
+      const vc = voxelAcc.count;
+      if (vc === 0) {
+        depthPointCount = 0;
+        uploadCloudFn?.(0);
+        return;
+      }
+      let out = 0;
+      let obsMin = Infinity;
+      let obsMax = 0;
+      for (let i = 0; i < vc && out < MAX_CLOUD_PTS; i++) {
+        const dist = voxelAcc.dist[i]!;
+        if (dist < minC || dist > maxC) continue;
+        if (dist < obsMin) obsMin = dist;
+        if (dist > obsMax) obsMax = dist;
+        const sb = i * 3;
+        const db = out * 3;
+        stageCloudPos[db] = voxelAcc.pos[sb]!;
+        stageCloudPos[db + 1] = voxelAcc.pos[sb + 1]!;
+        stageCloudPos[db + 2] = voxelAcc.pos[sb + 2]!;
+        let cr = 0.2, cg = 0.8, cb = 1.0;
+        if (mode === "rgb") {
+          cr = voxelAcc.rgb[sb]!;
+          cg = voxelAcc.rgb[sb + 1]!;
+          cb = voxelAcc.rgb[sb + 2]!;
+        } else if (mode === "height") {
+          [cr, cg, cb] = heightColorRgb(voxelAcc.pos[sb + 1]!, -0.8, 1.4);
+        } else {
+          const li = depthLutOffset(dist, minC, maxC);
+          cr = lut[li]!;
+          cg = lut[li + 1]!;
+          cb = lut[li + 2]!;
+        }
+        stageCloudCol[db] = srgbToLinear(cr);
+        stageCloudCol[db + 1] = srgbToLinear(cg);
+        stageCloudCol[db + 2] = srgbToLinear(cb);
+        out++;
+      }
+      depthPointCount = out;
+      if (out > 0 && Number.isFinite(obsMin) && obsMax > 0) {
+        observedRangeM = [Math.round(obsMin * 100) / 100, Math.round(obsMax * 100) / 100];
+      }
+      uploadCloudFn?.(out);
+      markDirtyFn?.();
+      return;
+    }
+
     if (ringSlices.length === 0) {
       depthPointCount = 0;
       bufferFrameCount = 0;
@@ -642,15 +709,6 @@
       ringTotalPts -= dropped.count;
     }
     bufferFrameCount = ringSlices.length;
-
-    const minC = Math.max(0.05, nearClipM);
-    const rawMaxC = Math.max(minC + 0.1, farClipM);
-    const latest = ringSlices[ringSlices.length - 1]!;
-    // Soft 95th-percentile clamp so sparse stereo outlier dots never blow up 3D framing
-    const maxC = computeRingSliceSoftCap(latest, rawMaxC);
-    const invSpan = 1 / Math.max(0.1, maxC - minC);
-    const mode = colorMode;
-    const lut = getColormapFloatLut(overlayColormap);
 
     const stride = ringTotalPts > MAX_CLOUD_PTS ? Math.ceil(ringTotalPts / MAX_CLOUD_PTS) : 1;
 
@@ -688,15 +746,14 @@
         } else if (mode === "height") {
           [cr, cg, cb] = heightColorRgb(ty, -0.8, 1.4);
         } else {
-          const norm = 1 - Math.max(0, Math.min(1, (dist - minC) * invSpan));
-          const li = Math.round(norm * 255) * 3;
+          const li = depthLutOffset(dist, minC, maxC);
           cr = lut[li]!;
           cg = lut[li + 1]!;
           cb = lut[li + 2]!;
         }
-        stageCloudCol[db] = cr * ageFade;
-        stageCloudCol[db + 1] = cg * ageFade;
-        stageCloudCol[db + 2] = cb * ageFade;
+        stageCloudCol[db] = srgbToLinear(cr * ageFade);
+        stageCloudCol[db + 1] = srgbToLinear(cg * ageFade);
+        stageCloudCol[db + 2] = srgbToLinear(cb * ageFade);
         out++;
       }
     }
@@ -715,8 +772,7 @@
       uploadMapFn?.(0);
       return;
     }
-    const minC = Math.max(0.05, nearClipM);
-    const maxC = Math.max(minC + 0.1, farClipM);
+    const [minC, maxC] = depthClip(nearClipM, farClipM);
     const invSpan = 1 / (maxC - minC);
     const lut = getColormapFloatLut(overlayColormap);
     let out = 0;
@@ -822,6 +878,7 @@
 
     let count = 0;
     if (decodedGridLen >= gridNeed && gridNeed > 0 && fx > 0 && fy > 0) {
+      updateFrustumIntrinsicsFn?.(widthPx, heightPx, fx, fy, cx, cy);
       count = unprojectDepthGridInto(
         {
           gridBytes: scratchGridBytes,
@@ -837,8 +894,8 @@
           maxM,
           worldFromCam,
           coordFrame: frameKind,
-          minClipM: minM,
-          maxClipM: maxM,
+          minClipM: nearClipM,
+          maxClipM: farClipM,
           colormap: overlayColormap,
           maxPoints: MAX_FRAME_PTS,
         },
@@ -846,11 +903,37 @@
         scratchFrameCol,
         scratchFrameDist,
       );
+      if (meshMode !== "off") {
+        const tris = meshAcc.ingestDepthGrid(
+          {
+            gridBytes: scratchGridBytes,
+            gridW,
+            gridH,
+            width: widthPx,
+            height: heightPx,
+            fx,
+            fy,
+            cx,
+            cy,
+            minM,
+            maxM,
+            nearClipM,
+            farClipM,
+            coordFrame: frameKind,
+            worldFromCam,
+            colormap: overlayColormap,
+          },
+          !voxelGrowMode && historyFrames === 1,
+        );
+        meshTriCount = tris;
+        uploadMeshFn?.(tris);
+      }
     } else {
       // Fallback: sparse `points: [[x,y,z,r,g,b], ...]` when `fx/fy` or `grid_b64` are absent.
       const pts = Array.isArray(d.points) ? (d.points as unknown[]) : [];
       const maxTake = Math.min(pts.length, MAX_FRAME_PTS);
-      const invSpan = 1 / Math.max(0.1, maxM - minM);
+      // Coloured and clipped like a grid's points: by forward depth over the shared near/far clip.
+      const [clipNear, clipFar] = depthClip(nearClipM, farClipM);
       const lut = getColormapFloatLut(overlayColormap);
 
       for (let i = 0; i < pts.length && count < maxTake; i++) {
@@ -864,8 +947,9 @@
         const tx = frameKind === "flu" ? -y : x;
         const ty = frameKind === "flu" ? z : -y;
         const tz = frameKind === "flu" ? -x : -z;
-        const dist = Math.hypot(tx, ty, tz);
-        if (dist < 0.02 || dist > 60) continue;
+        // Forward depth (the camera looks down -Z in the view), as a grid's points carry: not the range.
+        const dist = -tz;
+        if (dist < clipNear || dist > clipFar) continue;
 
         const b = count * 3;
         scratchFramePos[b] = tx;
@@ -886,13 +970,13 @@
             cg = Math.max(0, Math.min(1, gRaw * sc));
             cb = Math.max(0, Math.min(1, bRaw * sc));
           } else {
-            const li = Math.round((1 - Math.max(0, Math.min(1, (dist - minM) * invSpan))) * 255) * 3;
+            const li = depthLutOffset(dist, clipNear, clipFar);
             cr = lut[li]!;
             cg = lut[li + 1]!;
             cb = lut[li + 2]!;
           }
         } else {
-          const li = Math.round((1 - Math.max(0, Math.min(1, (dist - minM) * invSpan))) * 255) * 3;
+          const li = depthLutOffset(dist, clipNear, clipFar);
           cr = lut[li]!;
           cg = lut[li + 1]!;
           cb = lut[li + 2]!;
@@ -904,11 +988,29 @@
       }
     }
 
+    // Optional board-published triangle mesh (`depth.mesh`: { vertices: number[], indices: number[] })
+    const dMesh = d.mesh as Record<string, unknown> | undefined;
+    if (dMesh && Array.isArray(dMesh.vertices) && Array.isArray(dMesh.indices) && dMesh.indices.length >= 3) {
+      const tris = meshAcc.ingestBoardMesh(
+        dMesh.vertices as number[],
+        dMesh.indices as number[],
+        frameKind,
+        overlayColormap,
+        nearClipM,
+        farClipM,
+      );
+      meshTriCount = tris;
+      uploadMeshFn?.(tris);
+    }
+
     lastFramePoints = count;
     if (count > 0) {
       if (!hasGridStream) {
         latestGrid = synthesizeGridFromPoints(scratchFramePos, scratchFrameDist, count, minM, maxM);
         if (active) renderDepthOverlayCanvas();
+      }
+      if (voxelGrowMode) {
+        voxelAcc.ingest(scratchFramePos, scratchFrameCol, scratchFrameDist, count, nearClipM, farClipM);
       }
       pushFrameToRing(count, minM, maxM);
       rebuildAccumulatedCloud();
@@ -961,6 +1063,21 @@
     keyframeCount = kfOut;
     uploadTrajFn?.(kfOut);
 
+    // Optional board-published reconstructed mesh (`map.mesh`: { vertices: number[], indices: number[] })
+    const mMesh = m.mesh as Record<string, unknown> | undefined;
+    if (mMesh && Array.isArray(mMesh.vertices) && Array.isArray(mMesh.indices) && mMesh.indices.length >= 3) {
+      const tris = meshAcc.ingestBoardMesh(
+        mMesh.vertices as number[],
+        mMesh.indices as number[],
+        frameKind,
+        overlayColormap,
+        nearClipM,
+        farClipM,
+      );
+      meshTriCount = tris;
+      uploadMeshFn?.(tris);
+    }
+
     const mp = m.pose as Record<string, unknown> | undefined;
     if (mp && typeof mp === "object" && mp.valid !== false) {
       const tr = extractVec3(mp.translation ?? mp);
@@ -977,6 +1094,23 @@
         updateSensorPoseFn?.(pos, quat);
       }
     }
+
+    // Build active SLAM feature sightlines from current camera pose to tracked 3D landmarks
+    const camOrigin = lastSensorPose?.pos ?? [0, 0, 0];
+    const rayStep = count > MAX_FEATURE_RAYS ? Math.ceil(count / MAX_FEATURE_RAYS) : 1;
+    let rOut = 0;
+    for (let i = 0; i < count && rOut < MAX_FEATURE_RAYS; i += rayStep) {
+      const sb = i * 3;
+      const rb = rOut * 6;
+      stageRayPos[rb] = camOrigin[0];
+      stageRayPos[rb + 1] = camOrigin[1];
+      stageRayPos[rb + 2] = camOrigin[2];
+      stageRayPos[rb + 3] = rawMapCoords[sb]!;
+      stageRayPos[rb + 4] = rawMapCoords[sb + 1]!;
+      stageRayPos[rb + 5] = rawMapCoords[sb + 2]!;
+      rOut++;
+    }
+    uploadFeatureRaysFn?.(rOut);
     markDirtyFn?.();
   }
 
@@ -984,6 +1118,9 @@
     ringSlices = [];
     ringWriteCursor = 0;
     ringTotalPts = 0;
+    voxelAcc.clear();
+    meshAcc.clear();
+    meshTriCount = 0;
     rawMapCount = 0;
     latestGrid = null;
     hasGridStream = false;
@@ -1000,6 +1137,8 @@
     uploadCloudFn?.(0);
     uploadMapFn?.(0);
     uploadTrajFn?.(0);
+    uploadMeshFn?.(0);
+    uploadFeatureRaysFn?.(0);
     updateSensorPoseFn?.([0, 0, 0], [0, 0, 0, 1]);
     markDirtyFn?.();
   }
@@ -1055,6 +1194,25 @@
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     showNotice("ok", `Exported ${offset.toLocaleString()} 3D points to ${safeName}-depth-3d-map.ply.`);
+  }
+
+  function exportObj() {
+    if (meshTriCount <= 0) {
+      showNotice("info", "No reconstructed 3D surface mesh triangles to export yet.");
+      return;
+    }
+    const obj = exportMeshObj(meshAcc.pos, meshTriCount);
+    const blob = new Blob([obj], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const safeName = (boardName || "raze").replace(/[^a-zA-Z0-9_-]+/g, "-").toLowerCase();
+    a.href = url;
+    a.download = `${safeName}-surface-mesh.obj`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showNotice("ok", `Exported ${meshTriCount.toLocaleString()} mesh triangles to ${safeName}-surface-mesh.obj.`);
   }
 
   // Re-apply color mode, colormap, clip bounds, or history depth live (even when paused!)
@@ -1246,8 +1404,10 @@
         controls.maxDistance = 16;
 
         const applyDefaultCamera = () => {
-          camera.position.set(1.25, 0.85, 1.35);
-          controls.target.set(0, -0.05, -1.5);
+          // Start directly behind & slightly above the camera frustum looking forward down -Z so
+          // Left in 2D Depth Overlay = Left in 3D Space, Right = Right, Up = Up!
+          camera.position.set(0.0, 0.42, 1.35);
+          controls.target.set(0.0, -0.02, -1.55);
           controls.update();
         };
         applyDefaultCamera();
@@ -1255,30 +1415,86 @@
         const originAxes = new THREE.AxesHelper(0.28);
         scene.add(originAxes);
 
-        // Live sensor camera wireframe frustum (points cleanly along -Z forward)
+        // Live sensor camera wireframe frustum (points cleanly along -Z forward; updates from live fx/fy/cx/cy)
         const sensorGroup = new THREE.Group();
-        const fz = -0.42;
-        const fx = 0.28;
-        const fy = 0.19;
-        const frustumVerts = new Float32Array([
-          0, 0, 0, -fx, -fy, fz,
-          0, 0, 0, fx, -fy, fz,
-          0, 0, 0, fx, fy, fz,
-          0, 0, 0, -fx, fy, fz,
-          -fx, -fy, fz, fx, -fy, fz,
-          fx, -fy, fz, fx, fy, fz,
-          fx, fy, fz, -fx, fy, fz,
-          -fx, fy, fz, -fx, -fy, fz,
-        ]);
+        const fz = -0.45;
+        const frustumVerts = new Float32Array(16 * 3);
+        const setFrustumShape = (fxL: number, fxR: number, fyB: number, fyT: number) => {
+          const v = [
+            0, 0, 0, fxL, fyB, fz,
+            0, 0, 0, fxR, fyB, fz,
+            0, 0, 0, fxR, fyT, fz,
+            0, 0, 0, fxL, fyT, fz,
+            fxL, fyB, fz, fxR, fyB, fz,
+            fxR, fyB, fz, fxR, fyT, fz,
+            fxR, fyT, fz, fxL, fyT, fz,
+            fxL, fyT, fz, fxL, fyB, fz,
+          ];
+          frustumVerts.set(v);
+        };
+        setFrustumShape(-0.30, 0.30, -0.20, 0.20);
         const frustumGeo = new THREE.BufferGeometry();
-        frustumGeo.setAttribute("position", new THREE.BufferAttribute(frustumVerts, 3));
+        const frustumPosAttr = new THREE.BufferAttribute(frustumVerts, 3);
+        frustumGeo.setAttribute("position", frustumPosAttr);
         const frustumLines = new THREE.LineSegments(
           frustumGeo,
-          new THREE.LineBasicMaterial({ color: 0xe5484d, transparent: true, opacity: 0.9 }),
+          new THREE.LineBasicMaterial({ color: 0xe5484d, transparent: true, opacity: 0.92 }),
         );
         const sensorAxes = new THREE.AxesHelper(0.16);
         sensorGroup.add(frustumLines, sensorAxes);
         scene.add(sensorGroup);
+
+        updateFrustumIntrinsicsFn = (wPx, hPx, fxVal, fyVal, cxVal, cyVal) => {
+          if (wPx <= 0 || hPx <= 0 || fxVal <= 0 || fyVal <= 0) return;
+          const d = Math.abs(fz);
+          const xL = ((0 - cxVal) / fxVal) * d;
+          const xR = ((wPx - cxVal) / fxVal) * d;
+          const yT = -((0 - cyVal) / fyVal) * d;
+          const yB = -((hPx - cyVal) / fyVal) * d;
+          setFrustumShape(xL, xR, yB, yT);
+          frustumPosAttr.needsUpdate = true;
+        };
+
+        // Pre-allocated Live Progressive Surface Mesh GPU buffer (Solid + Wireframe overlays)
+        const meshGeo = new THREE.BufferGeometry();
+        const meshPosAttr = new THREE.BufferAttribute(meshAcc.pos, 3);
+        const meshColAttr = new THREE.BufferAttribute(meshAcc.col, 3);
+        meshGeo.setAttribute("position", meshPosAttr);
+        meshGeo.setAttribute("color", meshColAttr);
+        meshGeo.setDrawRange(0, 0);
+        const meshSolidObj = new THREE.Mesh(
+          meshGeo,
+          new THREE.MeshBasicMaterial({
+            vertexColors: true,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 0.78,
+          }),
+        );
+        meshSolidObj.frustumCulled = false;
+        const meshWireObj = new THREE.Mesh(
+          meshGeo,
+          new THREE.MeshBasicMaterial({
+            vertexColors: true,
+            wireframe: true,
+            transparent: true,
+            opacity: 0.72,
+          }),
+        );
+        meshWireObj.frustumCulled = false;
+        scene.add(meshSolidObj, meshWireObj);
+
+        // Pre-allocated Live SLAM Feature Tracking Sightlines
+        const rayGeo = new THREE.BufferGeometry();
+        const rayPosAttr = new THREE.BufferAttribute(stageRayPos, 3);
+        rayGeo.setAttribute("position", rayPosAttr);
+        rayGeo.setDrawRange(0, 0);
+        const featureRaysObj = new THREE.LineSegments(
+          rayGeo,
+          new THREE.LineBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.24 }),
+        );
+        featureRaysObj.frustumCulled = false;
+        scene.add(featureRaysObj);
 
         // Pre-allocated 150,000-point Depth Cloud GPU buffer (directly backed by stageCloudPos/Col, zero per-frame allocs!)
         const cloudGeo = new THREE.BufferGeometry();
@@ -1348,6 +1564,7 @@
         const tmpFloor = new THREE.Vector3();
         let downX = 0;
         let downY = 0;
+        let lastMeasureClient: { x: number; y: number } | null = null;
 
         const pickDepthAnchor = (clientX: number, clientY: number): MeasureAnchor | null => {
           const rect = renderer.domElement.getBoundingClientRect();
@@ -1358,60 +1575,79 @@
           pointerNdc.y = -(sy / rect.height) * 2 + 1;
           raycaster.setFromCamera(pointerNdc, camera);
 
-          // Priority 1: Snap to Camera Optical Origin / live sensor pose (<= 22 px)
-          tmpWorld.copy(sensorGroup.position);
-          tmpProj.copy(tmpWorld).project(camera);
-          if (tmpProj.z >= -1 && tmpProj.z <= 1) {
-            const ox = (tmpProj.x * 0.5 + 0.5) * rect.width;
-            const oy = (-tmpProj.y * 0.5 + 0.5) * rect.height;
-            if (Math.hypot(ox - sx, oy - sy) <= 22) {
-              return { x: tmpWorld.x, y: tmpWorld.y, z: tmpWorld.z, label: "Camera Origin", kind: "origin" };
-            }
-          }
-
-          // Priority 2: Nearest 3D depth point or SLAM landmark to the cursor ray
+          const doSnap = snapEnabled && !shiftHeld;
           const ro = raycaster.ray.origin;
           const rd = raycaster.ray.direction;
-          let bestDistSq = Infinity;
-          let bestPt: MeasureAnchor | null = null;
-          const scanBuffer = (buf: Float32Array, count: number, label: string, maxRayDist: number) => {
-            if (count <= 0) return;
-            const step = count > 24000 ? Math.ceil(count / 24000) : 1;
-            const threshSq = maxRayDist * maxRayDist;
-            for (let i = 0; i < count; i += step) {
-              const b = i * 3;
-              const px = buf[b]!;
-              const py = buf[b + 1]!;
-              const pz = buf[b + 2]!;
-              const vx = px - ro.x;
-              const vy = py - ro.y;
-              const vz = pz - ro.z;
-              const t = vx * rd.x + vy * rd.y + vz * rd.z;
-              if (t <= 0.05) continue;
-              const cx = ro.x + rd.x * t - px;
-              const cy = ro.y + rd.y * t - py;
-              const cz = ro.z + rd.z * t - pz;
-              const perpSq = cx * cx + cy * cy + cz * cz;
-              const tolSq = threshSq * Math.max(0.5, t * 0.55);
-              if (perpSq < tolSq && t * t < bestDistSq) {
-                bestDistSq = t * t;
-                bestPt = { x: px, y: py, z: pz, label, kind: "cloud" };
+
+          if (doSnap) {
+            // Priority 1: Snap to Camera Optical Origin / live sensor pose (<= 22 px)
+            tmpWorld.copy(sensorGroup.position);
+            tmpProj.copy(tmpWorld).project(camera);
+            if (tmpProj.z >= -1 && tmpProj.z <= 1) {
+              const ox = (tmpProj.x * 0.5 + 0.5) * rect.width;
+              const oy = (-tmpProj.y * 0.5 + 0.5) * rect.height;
+              if (Math.hypot(ox - sx, oy - sy) <= 22) {
+                return { x: tmpWorld.x, y: tmpWorld.y, z: tmpWorld.z, label: "Camera Origin", kind: "origin" };
               }
             }
-          };
-          if (showDepthCloud && gpuCloudCount > 0) scanBuffer(stageCloudPos, gpuCloudCount, "Depth Pt", 0.09);
-          if (showMapLandmarks && gpuMapCount > 0) scanBuffer(stageMapPos, gpuMapCount, "Landmark", 0.11);
-          if (bestPt) return bestPt;
 
-          // Priority 3: Studio floor plane y = -0.6
+            // Priority 2: Nearest 3D depth point or SLAM landmark to the cursor ray
+            let bestDistSq = Infinity;
+            let bestPt: MeasureAnchor | null = null;
+            const scanBuffer = (buf: Float32Array, count: number, label: string, maxRayDist: number) => {
+              if (count <= 0) return;
+              const step = count > 24000 ? Math.ceil(count / 24000) : 1;
+              const threshSq = maxRayDist * maxRayDist;
+              for (let i = 0; i < count; i += step) {
+                const b = i * 3;
+                const px = buf[b]!;
+                const py = buf[b + 1]!;
+                const pz = buf[b + 2]!;
+                const vx = px - ro.x;
+                const vy = py - ro.y;
+                const vz = pz - ro.z;
+                const t = vx * rd.x + vy * rd.y + vz * rd.z;
+                if (t <= 0.05) continue;
+                const cx = ro.x + rd.x * t - px;
+                const cy = ro.y + rd.y * t - py;
+                const cz = ro.z + rd.z * t - pz;
+                const perpSq = cx * cx + cy * cy + cz * cz;
+                const tolSq = threshSq * Math.max(0.5, t * 0.55);
+                if (perpSq < tolSq && t * t < bestDistSq) {
+                  bestDistSq = t * t;
+                  bestPt = { x: px, y: py, z: pz, label, kind: "cloud" };
+                }
+              }
+            };
+            if (showDepthCloud && gpuCloudCount > 0) scanBuffer(stageCloudPos, gpuCloudCount, "Depth Pt", 0.09);
+            if (showMapLandmarks && gpuMapCount > 0) scanBuffer(stageMapPos, gpuMapCount, "Landmark", 0.11);
+            if (bestPt) return bestPt;
+          }
+
+          // Floor / freehand plane projection
+          const planeY = doSnap ? -0.6 : controls.target.y;
           if (Math.abs(rd.y) > 1e-4) {
-            const tHit = (-0.6 - ro.y) / rd.y;
+            const tHit = (planeY - ro.y) / rd.y;
             if (tHit > 0.05 && tHit < 30) {
               tmpFloor.copy(ro).addScaledVector(rd, tHit);
-              return { x: tmpFloor.x, y: -0.6, z: tmpFloor.z, label: "Floor", kind: "floor" };
+              return doSnap
+                ? { x: tmpFloor.x, y: planeY, z: tmpFloor.z, label: "Floor", kind: "floor" }
+                : { x: tmpFloor.x, y: planeY, z: tmpFloor.z, label: shiftHeld ? "Freehand (Shift)" : "Freehand", kind: "freehand" };
             }
           }
+          if (!doSnap) {
+            // View-plane fallback at orbit target distance so freehand works at any pitch angle
+            const dist = Math.max(0.4, camera.position.distanceTo(controls.target));
+            tmpFloor.copy(ro).addScaledVector(rd, dist);
+            return { x: tmpFloor.x, y: tmpFloor.y, z: tmpFloor.z, label: shiftHeld ? "Freehand (Shift)" : "Freehand", kind: "freehand" };
+          }
           return null;
+        };
+
+        refreshMeasureHoverFn = () => {
+          if (!measureMode || viewMode === "overlay" || !lastMeasureClient) return;
+          measureHover = pickDepthAnchor(lastMeasureClient.x, lastMeasureClient.y);
+          invalidate();
         };
 
         const onDomDown = (ev: PointerEvent) => {
@@ -1419,11 +1655,15 @@
           downY = ev.clientY;
         };
         const onDomMove = (ev: PointerEvent) => {
-          if (!measureMode || viewMode === "overlay" || ev.buttons !== 0) return;
+          if (!measureMode || viewMode === "overlay") return;
+          lastMeasureClient = { x: ev.clientX, y: ev.clientY };
+          if (ev.shiftKey !== shiftHeld) shiftHeld = ev.shiftKey;
+          if (ev.buttons !== 0) return;
           measureHover = pickDepthAnchor(ev.clientX, ev.clientY);
           invalidate();
         };
         const onDomLeave = () => {
+          lastMeasureClient = null;
           if (measureHover) {
             measureHover = null;
             invalidate();
@@ -1432,6 +1672,7 @@
         const onDomUp = (ev: PointerEvent) => {
           if (!measureMode || viewMode === "overlay" || ev.button !== 0) return;
           if (Math.hypot(ev.clientX - downX, ev.clientY - downY) > 5) return;
+          if (ev.shiftKey !== shiftHeld) shiftHeld = ev.shiftKey;
           const anchor = pickDepthAnchor(ev.clientX, ev.clientY);
           if (!anchor) return;
           if (!measurePendingA) {
@@ -1451,6 +1692,11 @@
 
         const onKeyDown = (ev: KeyboardEvent) => {
           if (!active || viewMode === "overlay") return;
+          if (ev.key === "Shift" && measureMode && !shiftHeld) {
+            shiftHeld = true;
+            refreshMeasureHoverFn?.();
+            return;
+          }
           const target = ev.target as HTMLElement | null;
           if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")) return;
           if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
@@ -1463,15 +1709,32 @@
             else {
               measureMode = false;
               measureHover = null;
+              shiftHeld = false;
             }
             invalidate();
           }
         };
+        const onKeyUp = (ev: KeyboardEvent) => {
+          if (ev.key === "Shift" && shiftHeld) {
+            shiftHeld = false;
+            if (measureMode) refreshMeasureHoverFn?.();
+          }
+        };
+        const onWindowBlur = () => {
+          if (shiftHeld) {
+            shiftHeld = false;
+            if (measureMode) refreshMeasureHoverFn?.();
+          }
+        };
         window.addEventListener("keydown", onKeyDown);
+        window.addEventListener("keyup", onKeyUp);
+        window.addEventListener("blur", onWindowBlur);
 
         let gpuCloudCount = 0;
         let gpuMapCount = 0;
         let gpuTrajCount = 0;
+        let gpuMeshTris = 0;
+        let gpuRayCount = 0;
         let dirty = true;
         let isOrbiting = false;
         let dampingActive = false;
@@ -1551,6 +1814,25 @@
           invalidate();
         };
 
+        uploadMeshFn = (tris) => {
+          const n = Math.max(0, Math.min(meshAcc.maxTris, tris));
+          if (n > 0) {
+            meshPosAttr.needsUpdate = true;
+            meshColAttr.needsUpdate = true;
+          }
+          meshGeo.setDrawRange(0, n * 3);
+          gpuMeshTris = n;
+          invalidate();
+        };
+
+        uploadFeatureRaysFn = (rays) => {
+          const n = Math.max(0, Math.min(MAX_FEATURE_RAYS, rays));
+          if (n > 0) rayPosAttr.needsUpdate = true;
+          rayGeo.setDrawRange(0, n * 2);
+          gpuRayCount = n;
+          invalidate();
+        };
+
         updateSensorPoseFn = (pos, quat) => {
           sensorGroup.position.set(pos[0], pos[1], pos[2]);
           sensorGroup.quaternion.set(quat[0], quat[1], quat[2], quat[3]);
@@ -1604,6 +1886,9 @@
 
           cloudObj.visible = showDepthCloud && gpuCloudCount > 0;
           mapObj.visible = showMapLandmarks && gpuMapCount > 0;
+          featureRaysObj.visible = showMapLandmarks && showCamFrustum && gpuRayCount > 0;
+          meshSolidObj.visible = meshMode === "solid" && gpuMeshTris > 0;
+          meshWireObj.visible = meshMode === "wire" && gpuMeshTris > 0;
           sensorGroup.visible = showCamFrustum;
           trajLine.visible = showTrajectory && gpuTrajCount >= 2;
           kfDots.visible = showTrajectory && gpuTrajCount > 0;
@@ -1663,15 +1948,21 @@
           io.disconnect();
           document.removeEventListener("visibilitychange", syncRun);
           window.removeEventListener("keydown", onKeyDown);
+          window.removeEventListener("keyup", onKeyUp);
+          window.removeEventListener("blur", onWindowBlur);
           renderer.domElement.removeEventListener("pointerdown", onDomDown);
           renderer.domElement.removeEventListener("pointermove", onDomMove);
           renderer.domElement.removeEventListener("pointerleave", onDomLeave);
           renderer.domElement.removeEventListener("pointerup", onDomUp);
           syncMeasureLockedFn = null;
+          refreshMeasureHoverFn = null;
           measureOverlay.dispose();
           uploadCloudFn = null;
           uploadMapFn = null;
           uploadTrajFn = null;
+          uploadMeshFn = null;
+          uploadFeatureRaysFn = null;
+          updateFrustumIntrinsicsFn = null;
           updateSensorPoseFn = null;
           resetViewFn = null;
           resizeThreeFn = null;
@@ -1697,7 +1988,7 @@
   });
 </script>
 
-<section class="panel fill depth-ws" class:embedded style="min-height:0;overflow:hidden" data-workspace="depth3d" data-depth-view-active={viewMode}>
+<section class="panel fill depth-ws" class:embedded style="min-height:0;overflow:hidden" data-workspace="depth3d" data-depth-view-active={viewMode} data-mesh-tris={meshTriCount}>
   <div class="ph depth-ph">
     {#if depthPointCount > 0 || mapLandmarkCount > 0 || hasGridStream}
       <span class="chip ok mono" data-depth-status="live">
@@ -1780,6 +2071,10 @@
 
     <button type="button" class="btn sm pri" data-depth-export-ply title="Download reconstructed 3D point cloud as ASCII .PLY" onclick={exportPly}>
       <Icon name="download" />Export .ply
+    </button>
+
+    <button type="button" class="btn sm quiet" data-depth-export-obj title="Download reconstructed 3D surface mesh as Wavefront .OBJ" onclick={exportObj}>
+      <Icon name="download" />.obj
     </button>
 
     {#if !embedded}
@@ -1924,10 +2219,12 @@
                 {#if lbl.kind === "hover"}
                   <div
                     class="m-hover-chip mono"
+                    class:is-freehand={lbl.snapKind === "freehand"}
                     style="left:{lbl.xPx.toFixed(1)}px;top:{lbl.yPx.toFixed(1)}px"
                     data-measure-hover
+                    data-snap-kind={lbl.snapKind ?? "cloud"}
                   >
-                    <span class="m-dot" style="background:{snapColorCss(lbl.snapKind ?? 'cloud')}"></span>
+                    <span class="m-glyph" style="color:{snapColorCss(lbl.snapKind ?? 'cloud')}">{lbl.glyph ?? snapGlyph(lbl.snapKind ?? "cloud")}</span>
                     {lbl.text}
                   </div>
                 {:else}
@@ -1952,13 +2249,24 @@
               <div class="md-head">
                 <Icon name="ruler" />
                 <b>3D MEASURE</b>
-                <span class="md-hint">
-                  {#if measureMode}
-                    {measurePendingA ? `From ${measurePendingA.label} → click Point B` : "Click Depth Pt, Camera Origin or Floor"}
-                  {:else}
-                    {measurements.length} ruler{measurements.length === 1 ? "" : "s"}
-                  {/if}
-                </span>
+                {#if measureMode}
+                  <button
+                    type="button"
+                    class="md-snap-pill"
+                    class:is-on={effectiveSnap}
+                    class:is-shift={shiftHeld}
+                    data-depth-measure-snap-toggle
+                    data-snap-active={effectiveSnap ? "1" : "0"}
+                    title="Toggle depth point / origin snapping (or hold Shift for temporary freehand)"
+                    onclick={toggleMeasureSnap}
+                  >
+                    {#if shiftHeld}
+                      Freehand (Shift)
+                    {:else}
+                      Snap: {snapEnabled ? "On" : "Off"}
+                    {/if}
+                  </button>
+                {/if}
                 <span class="sp"></span>
                 {#if measurements.length > 0}
                   <button type="button" class="md-act" data-depth-measure-clear onclick={clearMeasurements}>Clear</button>
@@ -1967,6 +2275,13 @@
                   <button type="button" class="md-act" onclick={toggleMeasureMode} title="Exit Measure mode (Esc)">Done</button>
                 {/if}
               </div>
+              {#if measureMode}
+                <div class="md-sub-hint">
+                  {measurePendingA
+                    ? `From ${measurePendingA.label} → click Point B · Hold Shift for freehand`
+                    : "Snap to ◎ Camera Origin or Depth Pt · Hold Shift for freehand"}
+                </div>
+              {/if}
               {#if measurements.length > 0}
                 <div class="md-list">
                   {#each measurements as entry (entry.id)}
@@ -2018,7 +2333,7 @@
               <b>{boardName}</b> · 3D CLOUD · Frame: <b>{detectedFrame.toUpperCase()}</b>{paused ? " · PAUSED" : ""}
             </div>
             <div class="faint">
-              Depth: {depthPointCount.toLocaleString()} pts ({bufferFrameCount}f) · Landmarks: {mapLandmarkCount.toLocaleString()} · Rings: 0.5 / 1 / 2 / 3 m
+              Mesh: {meshTriCount.toLocaleString()} tris · Map: {depthPointCount.toLocaleString()} pts ({voxelGrowMode ? "Grow 150k" : `${bufferFrameCount}f`}) · Features: {mapLandmarkCount.toLocaleString()} · KFs: {keyframeCount}
             </div>
           </div>
 
@@ -2126,15 +2441,26 @@
 
         <div class="dd-field">
           <div class="dd-row">
-            <span>Accumulation Buffer</span>
-            <span class="mono">{historyFrames === 1 ? "Live (1f)" : `${historyFrames} frames`}</span>
+            <span>Surface Mesh</span>
+            <span class="mono">{meshMode === "off" ? "Off" : `${meshMode} · ${meshTriCount.toLocaleString()} tris`}</span>
+          </div>
+          <div class="seg" role="radiogroup" aria-label="Progressive surface mesh mode" data-depth-mesh-mode>
+            <button type="button" class:on={meshMode === "solid"} onclick={() => { meshMode = "solid"; markDirtyFn?.(); }}>Solid</button>
+            <button type="button" class:on={meshMode === "wire"} onclick={() => { meshMode = "wire"; markDirtyFn?.(); }}>Wire</button>
+            <button type="button" class:on={meshMode === "off"} onclick={() => { meshMode = "off"; markDirtyFn?.(); }}>Off</button>
+          </div>
+        </div>
+
+        <div class="dd-field">
+          <div class="dd-row">
+            <span>Map Accumulation</span>
+            <span class="mono">{voxelGrowMode ? "Grow (150k)" : historyFrames === 1 ? "Live (1f)" : `${historyFrames} frames`}</span>
           </div>
           <div class="seg" role="radiogroup" aria-label="Accumulation frames" data-depth-history>
-            {#each [1, 10, 25, 60] as n (n)}
-              <button type="button" class:on={historyFrames === n} onclick={() => (historyFrames = n as 1 | 10 | 25 | 60)}>
-                {n === 1 ? "Live" : `${n}f`}
-              </button>
-            {/each}
+            <button type="button" class:on={!voxelGrowMode && historyFrames === 1} onclick={() => { voxelGrowMode = false; historyFrames = 1; rebuildAccumulatedCloud(); }}>Live</button>
+            <button type="button" class:on={!voxelGrowMode && historyFrames === 25} onclick={() => { voxelGrowMode = false; historyFrames = 25; rebuildAccumulatedCloud(); }}>25f</button>
+            <button type="button" class:on={!voxelGrowMode && historyFrames === 60} onclick={() => { voxelGrowMode = false; historyFrames = 60; rebuildAccumulatedCloud(); }}>60f</button>
+            <button type="button" class:on={voxelGrowMode} data-depth-grow onclick={() => { voxelGrowMode = true; rebuildAccumulatedCloud(); }}>Grow</button>
           </div>
         </div>
 
@@ -2188,6 +2514,7 @@
           </span>
         </div>
         <div class="dd-kv mono">
+          <span>Surface Mesh</span><b data-depth-stat-mesh>{meshTriCount.toLocaleString()} tris</b>
           <span>Depth Cloud</span><b data-depth-stat-pts>{depthPointCount.toLocaleString()}</b>
           <span>Last Frame</span><b>{lastFramePoints.toLocaleString()}</b>
           <span>Map Landmarks</span><b data-depth-stat-map>{mapLandmarkCount.toLocaleString()}</b>
@@ -2660,12 +2987,47 @@
     gap: 5px;
     white-space: nowrap;
   }
+  .m-hover-chip.is-freehand {
+    border-color: rgba(148, 163, 184, 0.35);
+    color: #94a3b8;
+  }
+  .m-glyph {
+    font-size: 11px;
+    line-height: 1;
+    font-weight: 700;
+  }
   .m-dot {
     width: 6px;
     height: 6px;
     border-radius: 999px;
     flex-shrink: 0;
     display: inline-block;
+  }
+  .md-snap-pill {
+    border: 1px solid rgba(148, 163, 184, 0.38);
+    background: rgba(15, 23, 42, 0.65);
+    color: #94a3b8;
+    border-radius: 999px;
+    padding: 1px 7px;
+    font-size: 9.5px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .md-snap-pill.is-on {
+    border-color: rgba(16, 185, 129, 0.72);
+    background: rgba(16, 185, 129, 0.16);
+    color: #6ee7b7;
+  }
+  .md-snap-pill.is-shift {
+    border-color: rgba(148, 163, 184, 0.65);
+    background: rgba(148, 163, 184, 0.18);
+    color: #cbd5e1;
+  }
+  .md-sub-hint {
+    font-size: 9.5px;
+    color: var(--fg-muted);
+    line-height: 1.25;
   }
   .measure-drawer {
     position: absolute;
@@ -2689,13 +3051,6 @@
     align-items: center;
     gap: 6px;
     color: var(--fg);
-  }
-  .md-hint {
-    color: var(--fg-muted);
-    font-size: 10px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   .md-act {
     border: 1px solid var(--border);
