@@ -5,9 +5,8 @@
 // import what they need from "three" directly.
 export {
   ArrowHelper, AxesHelper, BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, Color, ConeGeometry,
-  CylinderGeometry, DoubleSide, EdgesGeometry, ExtrudeGeometry, Group, InstancedMesh, Line, LineBasicMaterial,
-  LineSegments, Material, Matrix4, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, NearestFilter,
-  Object3D, PerspectiveCamera, PlaneGeometry, Points, PointsMaterial, Quaternion, Raycaster, RepeatWrapping,
-  RingGeometry, SRGBColorSpace, Scene, Shape, SphereGeometry, Sprite, SpriteMaterial, TextureLoader, TorusGeometry,
-  Vector2, Vector3, WebGLRenderer,
+  CylinderGeometry, DoubleSide, EdgesGeometry, Group, InstancedMesh, Line, LineBasicMaterial, LineSegments, Material,
+  Matrix4, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, NearestFilter, Object3D,
+  PerspectiveCamera, PlaneGeometry, Points, PointsMaterial, Quaternion, Raycaster, RepeatWrapping, RingGeometry,
+  SRGBColorSpace, Scene, SphereGeometry, Sprite, SpriteMaterial, TextureLoader, Vector2, Vector3, WebGLRenderer,
 } from "three";

@@ -1986,6 +1986,35 @@ export async function loadSystemcoreMesh(opts: SystemcoreMeshOptions = {}): Prom
 }
 
 // ---------------------------------------------------------------------------
+// 3c. Cached Official FIRST FRC 2026 REBUILT™ Field CAD Loader (`/models/frc2026-rebuilt.glb`)
+// ---------------------------------------------------------------------------
+
+/**
+ * Loads the official FIRST FRC 2026 REBUILT™ Block-CAD arena mesh (`/models/frc2026-rebuilt.glb`,
+ * 16.541 x 8.069 m, 12 material-grouped draw calls, meshopt-compressed lossless) aligned to
+ * sub-millimeter precision with WPILib Blue-origin Three.js Field Space (`X=[0..16.541]`,
+ * `Y=Z_up`, `Z=FIELD_W-Y_wpi`). Cached at module level for instant zero-lag workspace switching.
+ */
+export async function loadFrc2026RebuiltFieldMesh(): Promise<THREE.Group | null> {
+  const tpl = await getCachedGlbTemplate("/models/frc2026-rebuilt.glb");
+  if (!tpl) return null;
+  const instance = tpl.clone(true);
+  instance.traverse((node) => {
+    const mesh = node as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const isApron = /carpet/i.test(mesh.name || "");
+    mesh.castShadow = !isApron;
+    mesh.receiveShadow = true;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const m of mats) {
+      if (m) markShared(m);
+    }
+    if (mesh.geometry) markShared(mesh.geometry);
+  });
+  return instance;
+}
+
+// ---------------------------------------------------------------------------
 // 4. Clean GPU Resource Disposal Helper
 // ---------------------------------------------------------------------------
 

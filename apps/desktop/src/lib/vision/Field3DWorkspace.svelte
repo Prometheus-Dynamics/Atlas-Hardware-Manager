@@ -2145,6 +2145,7 @@
           createStudioLighting,
           createStudioRobotMesh,
           disposeStudioObject,
+          loadFrc2026RebuiltFieldMesh,
           loadRazeCameraMesh,
           loadSystemcoreMesh,
         } = await loadStudioScene();
@@ -2268,6 +2269,10 @@
         carpet.receiveShadow = true;
         fieldGroup.add(carpet);
 
+        // Official FIRST FRC 2026 REBUILT™ Block-CAD Arena (`/models/frc2026-rebuilt.glb`, 12 draw calls, cached)
+        const officialFieldCadGroup = new THREE.Group();
+        fieldGroup.add(officialFieldCadGroup);
+
         // Custom Field GLB group (child of fieldGroup so it also hides in Robot/Tag spaces)
         const customFieldGroup = new THREE.Group();
         fieldGroup.add(customFieldGroup);
@@ -2280,312 +2285,16 @@
           const loader = new GLTFLoader();
           const gltf = await loader.parseAsync(buf, "");
           customFieldGroup.add(gltf.scene);
+          officialFieldCadGroup.visible = false;
           markDirty(true);
         };
 
-        // Authentic FRC Driver Station Walls (Diamond-plate kickplate + polycarbonate bays + anodized mullions + alliance LEDs)
-        const makeDiamondPlateTex = () => {
-          const c = document.createElement("canvas");
-          c.width = 128;
-          c.height = 128;
-          const ctx = c.getContext("2d")!;
-          ctx.fillStyle = "#3f4c5e";
-          ctx.fillRect(0, 0, 128, 128);
-          ctx.fillStyle = "#9fb0c7";
-          for (let y = 8; y < 128; y += 16) {
-            for (let x = 8; x < 128; x += 16) {
-              ctx.save();
-              ctx.translate(x, y);
-              ctx.rotate(((x + y) % 32 === 0 ? 1 : -1) * (Math.PI / 4));
-              ctx.fillRect(-5, -1.5, 10, 3);
-              ctx.restore();
-            }
-          }
-          const t = new THREE.CanvasTexture(c);
-          t.wrapS = THREE.RepeatWrapping;
-          t.wrapT = THREE.RepeatWrapping;
-          t.repeat.set(16, 1);
-          return t;
-        };
-        const diamondTex = makeDiamondPlateTex();
-        const kickMat = new THREE.MeshStandardMaterial({ map: diamondTex, roughness: 0.34, metalness: 0.82 });
-        const mullionMat = new THREE.MeshStandardMaterial({ color: 0xd8e1ed, roughness: 0.24, metalness: 0.9 });
-        const darkAnodizedMat = new THREE.MeshPhysicalMaterial({
-          color: 0x1e293b,
-          roughness: 0.3,
-          metalness: 0.82,
-          clearcoat: 0.24,
-          clearcoatRoughness: 0.32,
+        void loadFrc2026RebuiltFieldMesh().then((cadMesh) => {
+          if (gone || !cadMesh) return;
+          officialFieldCadGroup.add(cadMesh);
+          if (customFieldGroup.children.length > 0) officialFieldCadGroup.visible = false;
+          markDirty(true);
         });
-        const glassMat = new THREE.MeshPhysicalMaterial({
-          color: 0xdbeafe,
-          transparent: true,
-          opacity: 0.2,
-          roughness: 0.06,
-          metalness: 0.05,
-          clearcoat: 0.9,
-          clearcoatRoughness: 0.08,
-        });
-
-        // Shared wall geometries (reused across Blue & Red walls)
-        const kickGeo = new THREE.BoxGeometry(0.08, 0.46, FIELD_W);
-        const shelfGeo = new THREE.BoxGeometry(0.14, 0.1, FIELD_W);
-        const shieldGeo = new THREE.BoxGeometry(0.03, 1.42, FIELD_W);
-        const topRailGeo = new THREE.BoxGeometry(0.09, 0.08, FIELD_W);
-        const ledStripGeo = new THREE.BoxGeometry(0.05, 0.04, FIELD_W - 0.2);
-        const postGeo = new THREE.BoxGeometry(0.09, 2.06, 0.07);
-
-        const buildDriverStationWall = (xPos: number, allianceColor: number) => {
-          const grp = new THREE.Group();
-          grp.position.set(xPos, 0, FIELD_W / 2);
-          const kick = new THREE.Mesh(kickGeo, kickMat);
-          kick.position.y = 0.23;
-          kick.castShadow = true;
-          kick.receiveShadow = true;
-          grp.add(kick);
-
-          const shelf = new THREE.Mesh(
-            shelfGeo,
-            new THREE.MeshStandardMaterial({
-              color: allianceColor,
-              emissive: allianceColor,
-              emissiveIntensity: 0.42,
-              roughness: 0.28,
-              metalness: 0.25,
-            }),
-          );
-          shelf.position.y = 0.51;
-          grp.add(shelf);
-
-          const shield = new THREE.Mesh(shieldGeo, glassMat);
-          shield.position.y = 1.27;
-          grp.add(shield);
-
-          const topRail = new THREE.Mesh(topRailGeo, mullionMat);
-          topRail.position.y = 2.02;
-          grp.add(topRail);
-
-          const ledStrip = new THREE.Mesh(ledStripGeo, new THREE.MeshBasicMaterial({ color: allianceColor }));
-          ledStrip.position.y = 1.96;
-          grp.add(ledStrip);
-
-          for (let i = 0; i <= 3; i++) {
-            const zOff = -FIELD_W / 2 + (i / 3) * FIELD_W;
-            const post = new THREE.Mesh(postGeo, mullionMat);
-            post.position.set(0, 1.03, zOff);
-            post.castShadow = true;
-            grp.add(post);
-          }
-          return grp;
-        };
-
-        fieldGroup.add(buildDriverStationWall(-0.06, 0x2563eb));
-        fieldGroup.add(buildDriverStationWall(FIELD_L + 0.06, 0xdc2626));
-
-        // Side guardrails (shared geometries)
-        const railBaseGeo = new THREE.BoxGeometry(FIELD_L, 0.3, 0.06);
-        const railPolyGeo = new THREE.BoxGeometry(FIELD_L, 0.24, 0.025);
-        const railCapGeo = new THREE.BoxGeometry(FIELD_L, 0.04, 0.07);
-        const buildSideRail = (zPos: number) => {
-          const g = new THREE.Group();
-          g.position.set(FIELD_L / 2, 0, zPos);
-          const base = new THREE.Mesh(railBaseGeo, darkAnodizedMat);
-          base.position.y = 0.15;
-          base.castShadow = true;
-          base.receiveShadow = true;
-          const poly = new THREE.Mesh(railPolyGeo, glassMat);
-          poly.position.y = 0.42;
-          const cap = new THREE.Mesh(railCapGeo, mullionMat);
-          cap.position.y = 0.56;
-          g.add(base, poly, cap);
-          return g;
-        };
-        fieldGroup.add(buildSideRail(-0.03), buildSideRail(FIELD_W + 0.03));
-
-        // Authentic FRC 2026 REBUILT™ 3D Arena Structures (Hubs, Sloped Bumps, Trenches, Towers, Depots, Outposts, FUEL)
-        const blueAllianceMat = new THREE.MeshStandardMaterial({
-          color: 0x2563eb,
-          roughness: 0.36,
-          metalness: 0.22,
-        });
-        const redAllianceMat = new THREE.MeshStandardMaterial({
-          color: 0xdc2626,
-          roughness: 0.36,
-          metalness: 0.22,
-        });
-        const hubSteelMat = new THREE.MeshStandardMaterial({
-          color: 0x334155,
-          roughness: 0.38,
-          metalness: 0.72,
-        });
-        const hubFunnelMat = new THREE.MeshStandardMaterial({
-          color: 0x94a3b8,
-          roughness: 0.28,
-          metalness: 0.64,
-          side: THREE.DoubleSide,
-        });
-        const hubBaseGeo = new THREE.BoxGeometry(1.192, 1.22, 1.192);
-        const hubCollarGeo = new THREE.CylinderGeometry(0.58, 0.44, 0.58, 6, 1, true);
-        const hubRimGeo = new THREE.TorusGeometry(0.58, 0.028, 8, 6);
-        const hubPostGeo = new THREE.BoxGeometry(0.055, 1.80, 0.055);
-
-        const buildHub = (xM: number, yM: number, allianceHex: number) => {
-          const g = new THREE.Group();
-          g.position.set(xM, 0, FIELD_W - yM);
-
-          const base = new THREE.Mesh(hubBaseGeo, hubSteelMat);
-          base.position.y = 0.61;
-          base.castShadow = true;
-          base.receiveShadow = true;
-          g.add(base);
-
-          // Hexagonal scoring funnel rising above the base (z = 1.22m -> 1.80m)
-          const funnel = new THREE.Mesh(hubCollarGeo, hubFunnelMat);
-          funnel.position.y = 1.51;
-          funnel.rotation.y = Math.PI / 6;
-          funnel.castShadow = true;
-          g.add(funnel);
-
-          // Glowing alliance LED rim around funnel opening
-          const rimMat = new THREE.MeshStandardMaterial({
-            color: allianceHex,
-            emissive: allianceHex,
-            emissiveIntensity: 0.75,
-            roughness: 0.22,
-            metalness: 0.15,
-          });
-          const rim = new THREE.Mesh(hubRimGeo, rimMat);
-          rim.rotation.x = Math.PI / 2;
-          rim.rotation.z = Math.PI / 6;
-          rim.position.y = 1.80;
-          g.add(rim);
-
-          // 4 anodized steel corner uprights
-          for (const sx of [-0.58, 0.58]) {
-            for (const sz of [-0.58, 0.58]) {
-              const p = new THREE.Mesh(hubPostGeo, mullionMat);
-              p.position.set(sx, 0.90, sz);
-              p.castShadow = true;
-              g.add(p);
-            }
-          }
-          return g;
-        };
-        fieldGroup.add(buildHub(4.6256, 4.0346, 0x3b82f6));
-        fieldGroup.add(buildHub(11.9154, 4.0346, 0xef4444));
-
-        // Sloped Bumps flanking each Hub (0.165 m / 6.5 in tall, 1.12 m deep along X, 1.854 m / 73 in wide along Y)
-        const bumpShape = new THREE.Shape();
-        bumpShape.moveTo(-0.56, 0);
-        bumpShape.lineTo(0.56, 0);
-        bumpShape.lineTo(0.18, 0.165);
-        bumpShape.lineTo(-0.18, 0.165);
-        bumpShape.closePath();
-        const bumpGeo = new THREE.ExtrudeGeometry(bumpShape, { depth: 1.854, bevelEnabled: false });
-        bumpGeo.translate(0, 0, -1.854 * 0.5);
-
-        const buildBump = (xM: number, yM: number, mat: InstanceType<typeof THREE.Material>) => {
-          const m = new THREE.Mesh(bumpGeo, mat);
-          m.position.set(xM, 0, FIELD_W - yM);
-          m.castShadow = true;
-          m.receiveShadow = true;
-          return m;
-        };
-        fieldGroup.add(
-          buildBump(4.6256, 2.504, blueAllianceMat),
-          buildBump(4.6256, 5.565, blueAllianceMat),
-          buildBump(11.9154, 2.504, redAllianceMat),
-          buildBump(11.9154, 5.565, redAllianceMat),
-        );
-
-        // Outer Trenches spanning from Bumps to side walls (1.022 m top height, 0.068 m thick overhead beam)
-        const trenchSpan = 1.56;
-        const trenchBeamGeo = new THREE.BoxGeometry(0.068, 0.26, trenchSpan);
-        const trenchPostGeo = new THREE.BoxGeometry(0.14, 1.022, 0.14);
-        const trenchLedGeo = new THREE.BoxGeometry(0.074, 0.032, trenchSpan - 0.12);
-        const buildTrench = (xM: number, yCenterM: number, innerSideSign: number, allianceHex: number) => {
-          const g = new THREE.Group();
-          g.position.set(xM, 0, FIELD_W - yCenterM);
-          const beam = new THREE.Mesh(trenchBeamGeo, darkAnodizedMat);
-          beam.position.y = 0.892;
-          beam.castShadow = true;
-          beam.receiveShadow = true;
-          g.add(beam);
-
-          const strip = new THREE.Mesh(
-            trenchLedGeo,
-            new THREE.MeshBasicMaterial({ color: allianceHex }),
-          );
-          strip.position.y = 1.015;
-          g.add(strip);
-
-          // Support pillar adjacent to the Bump
-          const post = new THREE.Mesh(trenchPostGeo, allianceHex === 0x3b82f6 ? blueAllianceMat : redAllianceMat);
-          post.position.set(0, 0.511, innerSideSign * (trenchSpan * 0.5 - 0.07));
-          post.castShadow = true;
-          g.add(post);
-          return g;
-        };
-        fieldGroup.add(
-          buildTrench(4.6256, 0.785, -1, 0x3b82f6),
-          buildTrench(4.6256, FIELD_W - 0.785, 1, 0x3b82f6),
-          buildTrench(11.9154, 0.785, -1, 0xef4444),
-          buildTrench(11.9154, FIELD_W - 0.785, 1, 0xef4444),
-        );
-
-        // Alliance Wall Towers (3-rung climbers at 27 / 45 / 63 in = 0.686 / 1.143 / 1.600 m, 0.82 m wide)
-        const towerPostGeo = new THREE.BoxGeometry(0.065, 1.72, 0.065);
-        const towerRungGeo = new THREE.CylinderGeometry(0.022, 0.022, 0.82, 10);
-        towerRungGeo.rotateX(Math.PI / 2);
-        const towerBaseGeo = new THREE.BoxGeometry(0.62, 0.05, 0.90);
-        const buildTower = (xWall: number, dirIn: number, yM: number, mat: InstanceType<typeof THREE.Material>) => {
-          const g = new THREE.Group();
-          g.position.set(xWall + dirIn * 0.34, 0, FIELD_W - yM);
-          const pad = new THREE.Mesh(towerBaseGeo, darkAnodizedMat);
-          pad.position.y = 0.025;
-          pad.receiveShadow = true;
-          g.add(pad);
-          for (const sz of [-0.41, 0.41]) {
-            const up = new THREE.Mesh(towerPostGeo, mat);
-            up.position.set(dirIn * 0.24, 0.86, sz);
-            up.castShadow = true;
-            g.add(up);
-          }
-          for (const h of [0.686, 1.143, 1.60]) {
-            const rung = new THREE.Mesh(towerRungGeo, mullionMat);
-            rung.position.set(dirIn * 0.24, h, 0);
-            rung.castShadow = true;
-            g.add(rung);
-          }
-          return g;
-        };
-        fieldGroup.add(
-          buildTower(0, 1, 3.962, blueAllianceMat),
-          buildTower(FIELD_L, -1, 4.108, redAllianceMat),
-        );
-
-        // Depots (floor corrals) & Outposts (HP chutes)
-        const buildDepotCorral = (xM: number, yM: number, mat: InstanceType<typeof THREE.Material>) => {
-          const g = new THREE.Group();
-          g.position.set(xM, 0, FIELD_W - yM);
-          const railX = new THREE.BoxGeometry(0.70, 0.06, 0.04);
-          const railZ = new THREE.BoxGeometry(0.04, 0.06, 1.08);
-          for (const sz of [-0.52, 0.52]) {
-            const m = new THREE.Mesh(railX, mat);
-            m.position.set(0, 0.03, sz);
-            g.add(m);
-          }
-          for (const sx of [-0.33, 0.33]) {
-            const m = new THREE.Mesh(railZ, mat);
-            m.position.set(sx, 0.03, 0);
-            g.add(m);
-          }
-          return g;
-        };
-        fieldGroup.add(
-          buildDepotCorral(0.38, 6.01, blueAllianceMat),
-          buildDepotCorral(FIELD_L - 0.38, 2.06, redAllianceMat),
-        );
 
         // Center Neutral Zone & Depot Yellow FUEL Balls (0.150 m diameter spheres in ONE InstancedMesh draw call!)
         const fuelPositions: [number, number, number][] = [];
@@ -4133,7 +3842,6 @@
           controls.dispose();
           studio.dispose();
           floorTex.dispose();
-          diamondTex.dispose();
           lowCarpetMat.dispose();
           selFrameMat.dispose();
           innerRingGeo.dispose();

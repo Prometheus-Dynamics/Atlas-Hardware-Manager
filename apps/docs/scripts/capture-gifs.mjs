@@ -738,8 +738,10 @@ async function waitAppReady(page) {
 
 async function mountSimCamera(page, simBundleJs, mode) {
   await page.addScriptTag({ content: simBundleJs });
-  await page.evaluate((m) => window.__pdFrcSim?.mount(m), mode);
-  await page.waitForTimeout(120);
+  await page.evaluate(async (m) => {
+    await window.__pdFrcSim?.mount(m);
+  }, mode);
+  await page.waitForTimeout(150);
 }
 
 // ---------------------------------------------------------------------------
@@ -812,7 +814,7 @@ const SCENARIOS = [
       await mountSimCamera(page, simBundleJs, "apriltag");
       await dir.begin(660, 380);
 
-      dir.beat(1, 2, "Live 2026 REBUILT Blue Hub AprilTag pipeline (ID 19 / 20 / 17)");
+      dir.beat(1, 2, "Live 2026 REBUILT Blue Hub AprilTag pipeline (ID 19 / 20 / 18)");
       await dir.holdFrames(48, { motion: true });
 
       dir.beat(2, 2, "Click Activate to switch live to FUEL & Robot detection");
@@ -953,17 +955,17 @@ const SCENARIOS = [
   {
     name: "demo-graph-heatmap",
     badge: "PIPELINES · MICROSECOND HEATMAP PROFILER",
-    hasRealTimeAnim: true,
-    run: async (page, dir, baseUrl) => {
+    simMode: "apriltag",
+    run: async (page, dir, baseUrl, simBundleJs) => {
       await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=pipelines`);
       await page.waitForSelector('[data-pipe-mode="graph"]', { timeout: 15000 });
       await page.locator('[data-pipe-mode="graph"]').click();
       await page.waitForSelector('[data-workspace="pipelines"] button:has-text("Heat")', { timeout: 12000 });
-      await page.waitForTimeout(300);
+      await mountSimCamera(page, simBundleJs, "apriltag");
       await dir.begin(640, 360);
 
       dir.beat(1, 2, "Inspect the compiled vision DAG inside Graph Editor");
-      await dir.holdFrames(42);
+      await dir.holdFrames(42, { motion: true });
 
       dir.beat(2, 2, "Enable Heatmap to highlight per-node µs timing budgets");
       const heatBtn = page.locator('[data-workspace="pipelines"] button', { hasText: /^Heat$/ }).first();
@@ -1010,7 +1012,7 @@ const SCENARIOS = [
     run: async (page, dir, baseUrl) => {
       await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=results`);
       await page.waitForSelector('[data-results-pane="field"] canvas', { timeout: 15000 });
-      await page.waitForTimeout(700);
+      await page.waitForTimeout(1150);
       await dir.begin(640, 390);
 
       dir.beat(1, 1, "Orbit the official 2026 FRC REBUILT field — 32 tags, Hubs, Bumps & FUEL");
@@ -1028,7 +1030,7 @@ const SCENARIOS = [
     run: async (page, dir, baseUrl) => {
       await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=results`);
       await page.waitForSelector('[data-results-pane="field"] canvas', { timeout: 15000 });
-      await page.waitForTimeout(700);
+      await page.waitForTimeout(1150);
       await dir.begin(660, 360);
 
       dir.beat(1, 2, "Switch from 2026 REBUILT Field to Robot Space & Hub Tag #20");
