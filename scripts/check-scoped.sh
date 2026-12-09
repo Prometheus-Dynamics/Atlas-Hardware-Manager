@@ -3,7 +3,7 @@
 # changed crates. The full gate (scripts/gate.sh) is the whole check.
 #
 # Usage:
-#   scripts/check-scoped.sh            the changes against origin/next (committed, staged, unstaged and untracked)
+#   scripts/check-scoped.sh            the changes against origin/dev (committed, staged, unstaged and untracked)
 #   scripts/check-scoped.sh BASE       the changes against BASE instead
 #   scripts/check-scoped.sh --dry-run  print what would run, run nothing
 #
@@ -21,7 +21,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-dry=0 base=origin/next
+dry=0 base=origin/dev
 for a in "$@"; do
   case $a in
     --dry-run) dry=1 ;;

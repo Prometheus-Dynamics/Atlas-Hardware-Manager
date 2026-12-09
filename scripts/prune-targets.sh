@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Frees the cargo target dirs of worktrees whose work has landed. A target dir is a cache: removing one costs a rebuild,
 # never work. What must never happen is removing one in use, so a target is removed only when ALL of these hold:
-#   - its worktree's HEAD is already in origin/next (merged), or the worktree its .atlas-worktree names is gone;
+#   - its worktree's HEAD is already in origin/dev (merged), or the worktree its .atlas-worktree names is gone;
 #   - cargo's own build lock in it (debug/.cargo-lock, release/.cargo-lock) can be taken right now (no cargo is running
 #     in it), and is held while the directory is renamed away;
 #   - no process has its working directory inside the target or its worktree (read from /proc, no signals sent).
@@ -28,7 +28,7 @@ while [[ $# -gt 0 ]]; do
 done
 [[ ${#targets[@]} -gt 0 ]] || { echo "prune-targets: name the target dirs to consider" >&2; exit 2; }
 
-git fetch -q origin next 2>/dev/null || echo "prune-targets: could not fetch origin/next; using the local ref" >&2
+git fetch -q origin dev 2>/dev/null || echo "prune-targets: could not fetch origin/dev; using the local ref" >&2
 mapfile -t worktrees < <(git worktree list --porcelain | sed -n 's/^worktree //p')
 
 owner_of() {  # <target> -> the worktree path it belongs to
@@ -65,10 +65,10 @@ for t in "${targets[@]}"; do
   for x in "${worktrees[@]}"; do [[ $x == "$w" ]] && listed=1; done
   if [[ $listed -eq 1 ]]; then
     head=$(git -C "$w" rev-parse HEAD 2>/dev/null) || { echo "keep  $t: cannot read $w's HEAD"; continue; }
-    if git merge-base --is-ancestor "$head" origin/next; then
-      why="its worktree's HEAD ${head:0:8} is in origin/next"
+    if git merge-base --is-ancestor "$head" origin/dev; then
+      why="its worktree's HEAD ${head:0:8} is in origin/dev"
     else
-      echo "keep  $t: $w has work not in origin/next"; continue
+      echo "keep  $t: $w has work not in origin/dev"; continue
     fi
   elif [[ -f $t/.atlas-worktree ]]; then
     why="no worktree of this repository is at $w any more (named by its .atlas-worktree)"
