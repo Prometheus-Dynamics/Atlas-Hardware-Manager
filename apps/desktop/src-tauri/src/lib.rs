@@ -27,6 +27,7 @@ pub mod controller;
 pub mod core;
 pub mod drivers;
 pub mod esp;
+pub mod exit;
 pub mod flash;
 pub mod helios;
 pub mod local_server;

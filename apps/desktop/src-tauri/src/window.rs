@@ -89,6 +89,11 @@ pub fn run() {
             )));
             open_main(app)?;
             app.manage(core);
+            #[cfg(unix)]
+            {
+                let handle = app.handle().clone();
+                crate::exit::on_signals(move |code| handle.exit(code));
+            }
             Ok(())
         })
         .on_page_load(|webview, payload| {
@@ -109,7 +114,8 @@ pub fn run() {
     let app = match app {
         Ok(app) => app,
         Err(error) => {
-            eprintln!("atlas: the window could not be opened: {error}");
+            crate::exit::note(format!("the window could not be opened: {error}"));
+            crate::exit::say("the window could not be opened");
             std::process::exit(1);
         }
     };
@@ -122,10 +128,23 @@ pub fn run() {
             let _ = main.unminimize();
             let _ = main.set_focus();
         }
-        if let RunEvent::Exit = event
-            && let Some(core) = handle.try_state::<Core>()
-        {
-            tauri::async_runtime::block_on(core.save_now());
+        match &event {
+            RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::CloseRequested { .. },
+                ..
+            } if label == MAIN => crate::exit::note("the window was closed"),
+            RunEvent::ExitRequested { code, .. } => crate::exit::note(code.map_or_else(
+                || "the last window closed".to_owned(),
+                |code| format!("asked to exit with code {code}"),
+            )),
+            _ => {}
+        }
+        if let RunEvent::Exit = event {
+            if let Some(core) = handle.try_state::<Core>() {
+                tauri::async_runtime::block_on(core.save_now());
+            }
+            crate::exit::say("the event loop ended");
         }
     });
 }

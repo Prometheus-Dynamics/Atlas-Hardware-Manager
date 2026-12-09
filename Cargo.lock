@@ -432,6 +432,7 @@ dependencies = [
  "atlas-controller-info",
  "atlas-controller-products",
  "atlas-controller-reach",
+ "atlas-espressif",
  "atlas-files",
  "atlas-first-flash",
  "atlas-flash-flow",
@@ -451,6 +452,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tar",
+ "tempfile",
  "tokio",
  "ureq",
 ]

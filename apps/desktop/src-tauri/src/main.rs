@@ -5,5 +5,6 @@
 
 fn main() {
     atlas_app::started();
+    atlas_app::exit::on_panic();
     atlas_app::window::run();
 }

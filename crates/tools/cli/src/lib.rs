@@ -9,6 +9,7 @@ pub mod boot_rom;
 pub mod controller;
 #[cfg(target_os = "linux")]
 pub mod doctor;
+pub mod esp;
 #[cfg(target_os = "linux")]
 pub mod flash;
 pub mod flash_choice;

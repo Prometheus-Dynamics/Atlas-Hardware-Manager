@@ -37,6 +37,10 @@ mod linux {
                                                             manage a SystemCore controller and boards behind its gateway
   atlas gateway [--port <9210>] [--lan] [--bind <ip:port>] [--json]
                                                             host USB-attached serial boards over Orion (default 127.0.0.1:9210)
+  atlas esp flash --image <helios-esp32-*.image> [--port <path | by-id | usb serial>] [--chip <chip>] [--json]
+                                                            write an MCU image at 0x0 through the app's flash_bin: checked
+                                                            against its manifest first; the board's nvs settings kept, or
+                                                            erased with the reason said
   atlas gateway status [--json]                             show the active local Orion/USB gateway (from gateway.json)
   atlas tunnel <remote-orion-addr> [--port <9210>] [--lan] [--listen <ip:port>] [--json]
                                                             tunnel a remote Orion/USB gateway to a local port
@@ -736,6 +740,30 @@ options:
         ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(1))
     }
 
+    /// `atlas esp ...`: this computer's ports and espflash; a gateway whose owner is gone is no gateway.
+    fn esp_main(args: &[String]) -> ExitCode {
+        let parsed = match atlas_cli::esp::parse(args) {
+            Ok(parsed) => parsed,
+            Err(why) => {
+                eprintln!("atlas: {why}");
+                return ExitCode::from(2);
+            }
+        };
+        let gateway = atlas_usb_gateway::discovery::default_discovery_path()
+            .as_deref()
+            .and_then(atlas_usb_gateway::discovery::discover_live);
+        let mut stdout = std::io::stdout().lock();
+        let code = atlas_cli::esp::run(
+            &parsed,
+            &atlas_espressif::SysfsPortSource::new(),
+            &atlas_espressif::SubprocessRunner::new(),
+            gateway.as_ref(),
+            &mut stdout,
+        );
+        let _ = std::io::Write::flush(&mut stdout);
+        ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(1))
+    }
+
     pub fn main() -> ExitCode {
         let args: Vec<String> = std::env::args().skip(1).collect();
         if args.first().map(String::as_str) == Some("console") {
@@ -749,6 +777,9 @@ options:
         }
         if args.first().map(String::as_str) == Some("gateway") {
             return gateway_main(&args[1..]);
+        }
+        if args.first().map(String::as_str) == Some("esp") {
+            return esp_main(&args[1..]);
         }
         if args.first().map(String::as_str) == Some("tunnel") {
             return tunnel_main(&args[1..]);
