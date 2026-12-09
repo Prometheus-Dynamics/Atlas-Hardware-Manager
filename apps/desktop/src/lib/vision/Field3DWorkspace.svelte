@@ -169,7 +169,9 @@
   let povLiveFps = $state<number>(0);
   let camFovs = $state<Record<string, number>>({});
   let isolatedCamId = $state<string | null>(null);
-  let selectedTagKey = $state<TagKey | null>("36h11:20");
+  // Nothing is selected until the user picks a tag; a click on anything else, or Escape, clears it. The Tag viewpoint
+  // frames `focusedTagKey`, which is not a selection.
+  let selectedTagKey = $state<TagKey | null>(null);
   let focusedTagKey = $state<TagKey>("36h11:20");
   let newTagFamily = $state<TagFamily>("36h11");
   let detections = $state<DetectionRow[]>([]);
@@ -347,12 +349,8 @@
     pushUndo();
     tags = preset.tags.map((t) => ({ ...t }));
     activeLayoutName = preset.label;
-    selectedTagKey = tags.some((t) => tagKeyOf(t) === "36h11:20")
-      ? "36h11:20"
-      : tags[0]
-        ? tagKeyOf(tags[0])
-        : null;
-    focusedTagKey = selectedTagKey ?? "36h11:1";
+    selectedTagKey = null;
+    if (!tags.some((t) => tagKeyOf(t) === focusedTagKey)) focusedTagKey = tags[0] ? tagKeyOf(tags[0]) : "36h11:1";
     rebuildTagsFn?.(tags);
     markDirtyFn?.(true);
     showNotice("ok", `Loaded ${preset.label} (${tags.length} tags, ${preset.length.toFixed(3)} × ${preset.width.toFixed(3)} m).`);
@@ -1521,9 +1519,7 @@
       measurePendingA = null;
       measureHover = null;
       if (camView === "cam0" || camView === "cam1") camView = "orbit";
-      if (selectedTagKey === null || !tags.some((t) => tagKeyOf(t) === selectedTagKey)) {
-        selectedTagKey = tags[0] ? tagKeyOf(tags[0]) : null;
-      }
+      if (selectedTagKey !== null && !tags.some((t) => tagKeyOf(t) === selectedTagKey)) selectedTagKey = null;
     }
     markDirtyFn?.(true);
   }
@@ -2058,7 +2054,7 @@
       pushUndo();
       tags = parsed;
       const firstKey = parsed[0] ? tagKeyOf(parsed[0]) : null;
-      selectedTagKey = firstKey;
+      selectedTagKey = null;
       focusedTagKey = firstKey ?? "36h11:1";
       activeLayoutName = file.name.replace(/\.json$/i, "");
       rebuildTagsFn?.(parsed);
@@ -2193,6 +2189,12 @@
             measureHover = null;
             shiftHeld = false;
           }
+          markDirtyFn?.(false);
+          return;
+        }
+        if (ev.key === "Escape" && selectedTagKey !== null) {
+          ev.preventDefault();
+          selectedTagKey = null;
           markDirtyFn?.(false);
           return;
         }
@@ -3500,9 +3502,12 @@
           markDirty(false);
         };
 
+        // A click is a press and release on the canvas that moved at most 6 px: a drag to orbit or pan is not one.
+        let downOnCanvas = false;
         const onDomDown = (ev: PointerEvent) => {
           downX = ev.clientX;
           downY = ev.clientY;
+          downOnCanvas = true;
         };
         const onDomMove = (ev: PointerEvent) => {
           if (!measureMode || workspaceMode !== "live") return;
@@ -3520,6 +3525,8 @@
           }
         };
         const onDomUp = (ev: PointerEvent) => {
+          const pressedHere = downOnCanvas;
+          downOnCanvas = false;
           if (gizmoDragging || performance.now() - gizmoDragEndedAt < 140) return;
           const dragDist = Math.hypot(ev.clientX - downX, ev.clientY - downY);
           if (measureMode && workspaceMode === "live") {
@@ -3538,7 +3545,7 @@
             markDirty(false);
             return;
           }
-          if (dragDist > 6) return;
+          if (dragDist > 6 || !pressedHere || ev.button !== 0) return;
           const rect = renderer.domElement.getBoundingClientRect();
           if (rect.width <= 0 || rect.height <= 0) return;
           pointerNdc.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
@@ -3567,7 +3574,13 @@
                 reframeTagSpaceFn?.();
               }
               markDirty(false);
+              return;
             }
+          }
+          // A click on anything that is not a tag (the floor, the field, empty space) clears the selection.
+          if (selectedTagKey !== null) {
+            selectedTagKey = null;
+            markDirty(false);
           }
         };
         renderer.domElement.addEventListener("pointerdown", onDomDown);
@@ -4016,6 +4029,28 @@
             let shown = 0;
             if (tagsGroup.visible && worldRoot.visible) for (const meta of tagMeta.values()) if (meta.node.visible) shown++;
             if (hostEl && hostEl.dataset.tagsShown !== String(shown)) hostEl.dataset.tagsShown = String(shown);
+            // The tag this frame draws as selected ("" for none), for tests.
+            const sel = selectedTagKey ?? "";
+            if (hostEl && hostEl.dataset.selectedTag !== sel) hostEl.dataset.selectedTag = sel;
+            // Where each drawn field tag's centre is on the canvas ("key@x,y" in CSS px), so a test clicks a tag
+            // with the pointer rather than guessing where one is.
+            if (hostEl) {
+              const pts: string[] = [];
+              if (tagsGroup.visible && worldRoot.visible) {
+                camera.updateMatrixWorld();
+                const cw = renderer.domElement.clientWidth;
+                const ch = renderer.domElement.clientHeight;
+                for (const [k, meta] of tagMeta) {
+                  if (!meta.node.visible) continue;
+                  meta.node.getWorldPosition(tmpTagPos).project(camera);
+                  if (Math.abs(tmpTagPos.x) < 1 && Math.abs(tmpTagPos.y) < 1 && tmpTagPos.z < 1) {
+                    pts.push(`${k}@${Math.round(((tmpTagPos.x + 1) / 2) * cw)},${Math.round(((1 - tmpTagPos.y) / 2) * ch)}`);
+                  }
+                }
+              }
+              const at = pts.join(" ");
+              if (hostEl.dataset.tagsAt !== at) hostEl.dataset.tagsAt = at;
+            }
           }
 
           if (ringMeta) {
