@@ -19,6 +19,14 @@ export const NODE_PAGES: DocPage[] = [
   <li><strong>Atomic Hot-Swap:</strong> Deploying an edited graph compiles the new DAG in the background and swaps frame ownership cleanly on the next shutter boundary with zero dropped Orion/NT4 sessions.</li>
   <li><strong>Timestamp Preservation:</strong> Every camera frame carries its hardware capture timestamp (<code>capture_ns</code>) through every downstream filter, detector, and pose solver so PDLib receives exact latency-compensated timestamps.</li>
 </ul>`,
+        media: [
+          {
+            file: "demo-pipeline-graph.gif",
+            alt: "Animated walkthrough of Daedalus visual DAG Graph Editor, typed wires, per-node Heatmap profiler, and inline preview",
+            caption: "Walkthrough — Switch Simple → Graph in Atlas to inspect typed DAG wires, enable per-node microsecond Heatmaps, and preview live output.",
+            badge: "Walkthrough · Graph Editor",
+          },
+        ],
       },
       {
         id: "naming-conventions",
@@ -638,6 +646,14 @@ if piece_locked.refresh().as_bool(False):
     </tbody>
   </table>
 </div>`,
+        media: [
+          {
+            file: "demo-results-depth3d.gif",
+            alt: "Animated walkthrough of Results 3D Depth dense colorized stereo point cloud and Split view",
+            caption: "Walkthrough — Explore dense colorized stereo 3D point clouds, adjust quality tiers, and inspect Split view in Atlas Results → 3D Depth.",
+            badge: "Walkthrough · 3D Depth",
+          },
+        ],
         visual: {
           id: "stereoSlam",
           caption: "Figure 12 — Side-by-side stereo splitting, epipolar rectification, SGBM metric disparity, and 3D map fusion.",
@@ -1553,6 +1569,14 @@ bumper_blue`,
     </tbody>
   </table>
 </div>`,
+        media: [
+          {
+            file: "demo-ai-models.gif",
+            alt: "Animated walkthrough of on-device AI Model Manager, 1-click Run on Camera, and H2D/Invoke/D2H timing",
+            caption: "Walkthrough — Open /data/models Manager, select quantized INT8 TFLite models, deploy with 1-click Run on Camera, and monitor live stage timing.",
+            badge: "Walkthrough · AI Models",
+          },
+        ],
       },
       {
         id: "ml-pdlib-consumption",

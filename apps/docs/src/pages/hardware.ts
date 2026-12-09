@@ -409,6 +409,14 @@ export const HARDWARE_PAGES: DocPage[] = [
   <li><strong>Layer 4 — <code>locate</code>:</strong> Highest priority. Click the inline <strong>Locate</strong> button directly on any online board row in the left sidebar (or in <strong>Overview</strong> Quick Actions / <strong>System ▾ → Maintenance</strong>) to override every active animation with an unmistakable 250 ms white blink so you can identify <code>raze-front</code> vs <code>raze-rear</code> instantly.</li>
 </ul>
 <p><strong>Atlas UI Controls:</strong> Open your board under <strong>Boards &amp; Sensors</strong> → open <strong>System ▾ → Hardware</strong> to adjust the LED ring brightness ceiling or preview patterns in Pro LED Studio, or trigger <strong>Locate</strong> directly from the sidebar row or <strong>Overview</strong> Quick Actions.</p>`,
+        media: [
+          {
+            file: "demo-led-studio.gif",
+            alt: "Animated walkthrough of LED Studio 16-LED ring authoring and live Apply",
+            caption: "Walkthrough — Author 16-LED ring patterns (Rainbow Wave, Comet, Alliance Split, Timeline) in LED Studio and Apply live to Raze.",
+            badge: "Walkthrough · LED Studio",
+          },
+        ],
         code: {
           title: "CLI Equivalent — temporarily hold the LED ring dark during calibration or bench tests",
           tabs: [
@@ -720,6 +728,12 @@ $ atlas flash --image helios-raze-2026.2.0.img.xz \\
   <li><strong>Instant 1-Click Rollback:</strong> If anything looks off during pit testing, click <strong>Roll back</strong> (or <strong>Set as default</strong> on the known-good slot) in <strong>System ▾ → Updates &amp; Slots</strong> to return immediately.</li>
 </ol>`,
         media: [
+          {
+            file: "demo-system-ota-slots.gif",
+            alt: "Animated walkthrough of System menu Updates & Slots, atomic A/B OS slot controls, and Network & NT4 settings",
+            caption: "Walkthrough — Open System ▾ → Updates & Slots to inspect A/B OS slots, OTA installation, and switch to Network & NT4 team settings.",
+            badge: "Walkthrough · OTA Slots & NT4",
+          },
           {
             file: "ui-slots-flash.webp",
             alt: "Atlas Updates and A/B Slots screen",

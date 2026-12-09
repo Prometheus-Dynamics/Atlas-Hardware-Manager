@@ -49,6 +49,13 @@ export const START_PAGES: DocPage[] = [
       <div class="pd-showcase-sub">FIRST / WPILib's 2027 controller — first-class Atlas management, local Orion SHM zero-copy transport, and PDLib.</div>
     </div>
   </a>
+  <a class="pd-showcase-card" href="#visual-walkthroughs" data-nav-page="visual-walkthroughs">
+    <img data-media="demo-fleet-overview.gif" alt="Atlas animated software walkthroughs gallery" />
+    <div class="pd-showcase-body">
+      <div class="pd-showcase-title"><span>Visual Walkthroughs</span><span class="pd-tag">12 Animated GIFs</span></div>
+      <div class="pd-showcase-sub">Step-by-step animated studio walkthroughs for fleet bring-up, pipeline graphs, AI models, 3D localization, depth, calibration, LEDs, OTA slots &amp; diagnostics.</div>
+    </div>
+  </a>
 </div>
 <div class="pd-callout info">
   <div class="pd-callout-title">Built for Zero-Internet Competition Pits</div>
@@ -175,10 +182,16 @@ export const START_PAGES: DocPage[] = [
 </ol>`,
         media: [
           {
-            file: "ui-localization-field.webp",
-            alt: "Atlas 3D Localization Field Space",
-            caption: "Confirm smooth 6-DOF robot tracking and AprilTag sightlines in Atlas 3D Localization before driving.",
-            badge: "3D Localization",
+            file: "demo-fleet-overview.gif",
+            alt: "Animated walkthrough of Atlas fleet discovery, Raze overview vitals, 3D IMU orbit, Locate, and Ctrl+K Quick Jump",
+            caption: "Walkthrough — Discover Raze in the fleet sidebar, inspect live vitals & 3D Orientation, pulse Locate, and jump anywhere with Ctrl+K.",
+            badge: "Walkthrough · Fleet & Overview",
+          },
+          {
+            file: "demo-results-localization.gif",
+            alt: "Animated walkthrough of Atlas Results 3D Field and Localization presets",
+            caption: "Walkthrough — Verify live 6-DOF robot pose, AprilTag rays, Robot Space, Tag Space, and Camera POV alignment before driving.",
+            badge: "Walkthrough · 3D Localization",
           },
         ],
       },
@@ -249,6 +262,139 @@ next: run \`atlas flash --image <file.img.xz>\` to flash this board`,
     </tbody>
   </table>
 </div>`,
+      },
+    ],
+  },
+  {
+    id: "visual-walkthroughs",
+    section: "start",
+    title: "Visual Walkthroughs (Animated Guides)",
+    lead: "Interactive visual reference for every major Atlas workflow — 12 step-by-step animated studio walkthroughs covering fleet bring-up, cameras, visual DAG pipelines, on-device AI models, 3D localization, stereo depth, ChArUco calibration, robot rig extrinsics, telemetry, LEDs, OTA slots, and diagnostics.",
+    keywords: [
+      "walkthrough",
+      "gif",
+      "video",
+      "visual",
+      "demo",
+      "tutorial",
+      "how to",
+      "gallery",
+      "reference",
+      "atlas",
+      "pipelines",
+      "calibration",
+      "localization",
+      "depth",
+      "models",
+      "led",
+      "ota",
+      "logs",
+    ],
+    sections: [
+      {
+        id: "walkthrough-vision-ai",
+        heading: "1. Fleet Discovery, Cameras, Pipelines & On-Device AI",
+        html: `<p>Click any walkthrough card to inspect it full-size in the studio lightbox, or jump straight to the matching engineering guide for complete CLI commands, parameters, and troubleshooting:</p>`,
+        media: [
+          {
+            file: "demo-fleet-overview.gif",
+            alt: "Fleet discovery, Raze Overview vitals, 3D Orientation orbit, Locate, and Ctrl+K Quick Jump",
+            caption: "01 · Fleet Discovery, Overview Live Vitals, 3D IMU Orbit, Locate & Ctrl+K Quick Jump",
+            badge: "Walkthrough · 01",
+            guidePage: "atlas-cockpit",
+          },
+          {
+            file: "demo-cameras-controls.gif",
+            alt: "Cameras & Pipelines Simple View, Overlay toggle, camera & pipeline controls, and switching active pipelines",
+            caption: "02 · Cameras & Pipelines (Simple View): Live Video, Overlay, Controls & Pipeline Switching",
+            badge: "Walkthrough · 02",
+            guidePage: "atlas-cameras",
+          },
+          {
+            file: "demo-pipeline-graph.gif",
+            alt: "Simple to Graph View toggle, visual DAG nodes, typed wires, per-node Heatmap profiler, and inline preview",
+            caption: "03 · Pipeline Graph Editor: Visual DAG, Typed Wires, Microsecond Heatmap & Inline Preview",
+            badge: "Walkthrough · 03",
+            guidePage: "atlas-pipelines",
+          },
+          {
+            file: "demo-ai-models.gif",
+            alt: "On-device AI Model Manager, selecting TFLite models, 1-click Run on Camera, and H2D/Invoke/D2H metrics",
+            caption: "04 · On-Device AI Models: /data/models Manager, 1-Click Run on Camera & Stage Timing",
+            badge: "Walkthrough · 04",
+            guidePage: "nodes-ai-ml",
+          },
+        ],
+      },
+      {
+        id: "walkthrough-3d-calibration",
+        heading: "2. 3D Localization, Stereo Depth, Calibration & Robot Rig",
+        html: `<p>Verify 6-DOF field localization, explore dense colorized stereo depth clouds, run ChArUco intrinsic calibration, and tune WPILib FLU mount extrinsics interactively in 3D:</p>`,
+        media: [
+          {
+            file: "demo-results-localization.gif",
+            alt: "Results 3D Field & Localization orbit and Field, Robot, Tag, Camera POV preset cycling",
+            caption: "05 · Results — 3D Field & Localization: Orbit, Field / Robot / Tag & Camera POV Presets",
+            badge: "Walkthrough · 05",
+            guidePage: "atlas-localization",
+          },
+          {
+            file: "demo-results-depth3d.gif",
+            alt: "Results 3D Depth dense point cloud orbit, quality selector, Detections table, and Split view",
+            caption: "06 · Results — 3D Depth & Split View: Dense Point Cloud Orbit, Quality & Detections Table",
+            badge: "Walkthrough · 06",
+            guidePage: "atlas-localization",
+          },
+          {
+            file: "demo-calibration-charuco.gif",
+            alt: "ChArUco Camera Calibration studio board setup, coverage grid capture, and reprojection RMS verify",
+            caption: "07 · Calibration Studio: ChArUco Target, Coverage Grid Capture & Reprojection RMS",
+            badge: "Walkthrough · 07",
+            guidePage: "atlas-calibration",
+          },
+          {
+            file: "demo-robot-rig-mount.gif",
+            alt: "3D Robot Rig and WPILib FLU camera mount extrinsics editor with live frustum update",
+            caption: "08 · 3D Robot Rig & Mount Extrinsics: Live WPILib FLU Frustum & Save to Board",
+            badge: "Walkthrough · 08",
+            guidePage: "atlas-mounting-solve",
+          },
+        ],
+      },
+      {
+        id: "walkthrough-telemetry-ops",
+        heading: "3. Telemetry Grid, LED Studio, A/B OTA Slots & Diagnostics",
+        html: `<p>Monitor multi-channel FRC telemetry and hardware vitals, author 16-LED ring feedback patterns, manage atomic A/B OS updates and NT4 settings, and triage issues with live logs and terminal access:</p>`,
+        media: [
+          {
+            file: "demo-telemetry-grid.gif",
+            alt: "Telemetry Grid Drive and Vision dashboards, Topics drawer, and live high-rate hardware charts",
+            caption: "09 · Telemetry Grid & Hardware Charts: Drive/Vision Pages, Topics & Hover Inspection",
+            badge: "Walkthrough · 09",
+            guidePage: "atlas-dashboards",
+          },
+          {
+            file: "demo-led-studio.gif",
+            alt: "LED Studio 16-LED ring authoring with Rainbow Wave, Comet, Alliance Split, Timeline, and Apply",
+            caption: "10 · Pro LED Studio: 16-LED Ring Shaders, Alliance Split, Timeline & Live Apply",
+            badge: "Walkthrough · 10",
+            guidePage: "atlas-led-studio",
+          },
+          {
+            file: "demo-system-ota-slots.gif",
+            alt: "System menu Updates & Slots A/B slot inspection, OTA uploader, and Network & NT4 settings",
+            caption: "11 · System ▾ Updates, Atomic A/B Slots & Network / NT4 Team Configuration",
+            badge: "Walkthrough · 11",
+            guidePage: "raze-ota-slots",
+          },
+          {
+            file: "demo-diagnostics-logs.gif",
+            alt: "System menu Logs filtering by systemd unit, 1-click Diagnostics Bundle export, and Terminal",
+            caption: "12 · System ▾ Live Logs Filtering, 1-Click Diagnostics (.zip) & Orion Terminal",
+            badge: "Walkthrough · 12",
+            guidePage: "atlas-diagnostics",
+          },
+        ],
       },
     ],
   },
@@ -464,6 +610,14 @@ next: run \`atlas flash --image <file.img.xz>\` to flash this board`,
     </tbody>
   </table>
 </div>`,
+        media: [
+          {
+            file: "demo-robot-rig-mount.gif",
+            alt: "Animated walkthrough of 3D Robot Rig WPILib FLU mount extrinsics",
+            caption: "Walkthrough — Adjust WPILib FLU X/Y/Z and Roll/Pitch/Yaw in Calibration → Mount and watch the 3D camera frustum update in real time.",
+            badge: "Walkthrough · FLU Mount",
+          },
+        ],
       },
       {
         id: "flu-wpilib-parity",

@@ -218,15 +218,24 @@ test("Tools -> Docs mounts directly with 1 hierarchical collapsible tree (6 sect
   await expect(docs.locator("[data-domain-tab]")).toHaveCount(0);
   await expect(docs.locator("[data-sec-hdr]")).toHaveCount(6);
 
-  // Expand all 6 sections and verify exact 64-page count
+  // Expand all 6 sections and verify exact 65-page count (including Visual Walkthroughs)
   for (const secId of ["start", "hardware", "controllers", "atlas", "nodes", "pdlib"]) {
     await ensureSectionOpen(docs, secId);
   }
-  await expect(docs.locator(".pd-sidebar .pd-nav-item")).toHaveCount(64);
+  await expect(docs.locator(".pd-sidebar .pd-nav-item")).toHaveCount(65);
 
-  // Start -> Overview renders all 3 real WebP visuals (raze-hero, ui-devices, systemcore-hero)
+  // Start -> Overview renders all 4 real visuals (raze-hero, ui-devices, systemcore-hero, demo-fleet-overview.gif)
   await expect(docs.locator(".pd-article h1")).toHaveText("Welcome & Ecosystem Overview");
   await expectAllImagesLoaded(docs.locator(".pd-article"));
+
+  // Start -> Visual Walkthroughs renders all 12 studio GIF cards and opens the GIF lightbox cleanly
+  await docs.locator('.pd-sidebar [data-nav-page="visual-walkthroughs"]').click();
+  await expect(docs.locator(".pd-article h1")).toContainText("Visual Walkthroughs");
+  await expect(docs.locator("figure.pd-media-card.is-gif")).toHaveCount(12);
+  await docs.locator("figure.pd-media-card.is-gif [data-zoom-src]").first().click();
+  await expect(docs.locator(".pd-lightbox.is-gif")).toBeVisible();
+  await docs.locator("[data-lb-close]").click();
+  await expect(docs.locator("[data-pd-lightbox]")).toBeHidden();
 
   // Start -> Vision Benchmarks Catalog defaults to verified bare-metal Prometheus Raze and switches cleanly to x86_64 Reference
   await docs.locator('.pd-sidebar [data-nav-page="benchmarks"]').click();

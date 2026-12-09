@@ -56,6 +56,8 @@ export type DocMediaFigure = {
   caption: string;
   badge?: string;
   callouts?: MediaCallout[];
+  /** Optional target docs page ID for "Open guide →" navigation (used on walkthrough gallery cards). */
+  guidePage?: string;
 };
 
 export type DocSection = {

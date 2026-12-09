@@ -117,6 +117,14 @@ export const ATLAS_PAGES: DocPage[] = [
   <li><strong>No Confirmation on Reversible Actions:</strong> Switching cameras, toggling pipeline overlays, changing colormaps, or adjusting exposure sliders executes immediately without modal nag dialogs. Destructive actions (such as wipe flashing or deleting a saved pipeline) remain explicitly guarded.</li>
   <li><strong>Persistent Failure Recovery:</strong> If a board loses power mid-session during pit wiring, Atlas never gives up or auto-disconnects permanently — it enters bounded exponential retry (capped at 5–10 s) and automatically restores live video, heatmap, and topic subscriptions the moment the board comes back online.</li>
 </ul>`,
+        media: [
+          {
+            file: "demo-fleet-overview.gif",
+            alt: "Animated walkthrough of Atlas fleet discovery, Raze overview vitals, 3D IMU orbit, Locate, and Ctrl+K Quick Jump",
+            caption: "Walkthrough — Fleet discovery, opening Raze Overview vitals, orbiting live 3D Orientation, triggering Locate, and Ctrl+K Quick Jump.",
+            badge: "Walkthrough · Fleet & Overview",
+          },
+        ],
       },
     ],
   },
@@ -161,6 +169,14 @@ export const ATLAS_PAGES: DocPage[] = [
   <li><strong>Inspect Unobstructed Video &amp; Pop-Out Windows:</strong> Watch the unobstructed video canvas with its single top-right <strong>FPS / resolution / latency</strong> pill and optional active pipeline vector overlays, pause/snapshot a frame, or click <strong>Pop Out</strong> to float a resizable Stream Window while tuning another workspace.</li>
   <li><strong>Capture Synchronized MCAP Recordings:</strong> Start synchronized MCAP recording to save raw camera frames, calibration metadata, IMU samples, and Daedalus detections to <code>/data/recordings/</code>, then pull recordings from <strong>System ▾ → Files &amp; Models</strong> for deterministic offline replay.</li>
 </ol>`,
+        media: [
+          {
+            file: "demo-cameras-controls.gif",
+            alt: "Animated walkthrough of Cameras & Pipelines Simple View, Overlay toggle, camera & pipeline controls, and switching active pipelines",
+            caption: "Walkthrough — Unified Cameras & Pipelines Simple View: live feed, Overlay toggle, Camera & Pipeline Controls, and 1-click pipeline switching.",
+            badge: "Walkthrough · Cameras & Controls",
+          },
+        ],
       },
       {
         id: "blur-budget",
@@ -377,6 +393,14 @@ styx-record replay \\
   <li><strong>Fill All 9 Heatmap Zones + Extreme Corners:</strong> Watch the live Coverage Heatmap turn green across the center, all 4 edges, and all 4 extreme image corners while capturing <strong>25–40 frames</strong>. Vary tilt (<strong>±25°–40°</strong> pitch and yaw) and depth (<code>0.5 m, 1.0 m, 1.8 m</code>) so perspective foreshortening locks <code>fx</code> and <code>fy</code> tightly and constrains <code>k2, k3</code> out to <code>r_max</code>.</li>
   <li><strong>Prune Outliers, Solve &amp; Push to Board:</strong> Inspect the per-frame reprojection error bars in the capture strip, discard any 1–2 frames with hand-shake spikes (&gt;0.6 px), and click <strong>Solve &amp; Push to Board</strong>. Styx persists the calibration JSON under <code>/data/calibration/</code> and hot-reloads every running Daedalus pipeline immediately.</li>
 </ol>`,
+        media: [
+          {
+            file: "demo-calibration-charuco.gif",
+            alt: "Animated walkthrough of ChArUco calibration studio setup, coverage capture, and reprojection RMS verification",
+            caption: "Walkthrough — Configure ChArUco target geometry, capture views across the coverage grid, and verify camera intrinsics & reprojection RMS.",
+            badge: "Walkthrough · ChArUco Calibration",
+          },
+        ],
         visual: {
           id: "calibrationCoverage",
           caption: "Figure 7 — Recommended ChArUco spatial coverage grid and target tilt angles across the sensor frame.",
@@ -531,6 +555,14 @@ styx-record replay \\
   <br/><code>T_robot_cam = T_robot_tag × (T_cam_tag)⁻¹</code>
   <br/>This automatically absorbs real-world bracket mounting tolerances and optical alignment offsets.</li>
 </ul>`,
+        media: [
+          {
+            file: "demo-robot-rig-mount.gif",
+            alt: "Animated walkthrough of 3D Robot Rig and live WPILib FLU camera mount extrinsics editor",
+            caption: "Walkthrough — Orbit the 3D Robot Rig, switch alliance bumpers, rotate/tune WPILib FLU mount extrinsics with live frustum updates, and save to Raze.",
+            badge: "Walkthrough · 3D Robot Rig",
+          },
+        ],
         code: {
           title: "Persisted Robot-to-Camera Extrinsic Transform (WPILib FLU)",
           tabs: [
@@ -641,6 +673,14 @@ styx-record replay \\
   </li>
   <li><strong>1-Click Toggle to <code>Graph</code> View:</strong> Click <strong>Graph</strong> in the <code>40 px</code> header whenever you want full visual DAG authoring. Drag operators from the live board catalog (queried dynamically via <code>board.pipeline.catalog</code>), wire color-coded typed ports (<code>Frame</code>, <code>Gray</code>, <code>Mask</code>, <code>Detections</code>, <code>Pose</code>, <code>DepthGrid</code>, <code>Scalar</code>, <code>Bool</code> — incompatible wires are rejected before deploy and compatible format adapters are inserted automatically), and click <strong>Deploy / Activate</strong> to atomically hot-swap the active plan without rebooting.</li>
 </ol>`,
+        media: [
+          {
+            file: "demo-cameras-controls.gif",
+            alt: "Animated walkthrough of Cameras & Pipelines Simple view",
+            caption: "Walkthrough — Simple view: live video canvas, Overlay toggle, Pipeline & Camera Controls, and switching active pipelines.",
+            badge: "Walkthrough · Simple View",
+          },
+        ],
       },
       {
         id: "graphdoc-anatomy",
@@ -783,6 +823,14 @@ styx-record replay \\
   <li><strong>Enable Tracked Fiducials:</strong> Use <code>eidos:detectors.aruco_tracked</code> to track confirmed tags inside local predicted search windows instead of scanning all 1280×800 pixels every tick.</li>
   <li><strong>Decimate Cleanly for Long-Range vs. Speed:</strong> Setting <code>pyramid_level = 1</code> (2× decimation) slashes AprilTag compute by ~3.2× while still refining quad corners on the full-resolution gradient image.</li>
 </ul>`,
+        media: [
+          {
+            file: "demo-pipeline-graph.gif",
+            alt: "Animated walkthrough of Pipeline Graph Editor, auto-arrange, node inspector, microsecond Heatmap, and inline preview",
+            caption: "Walkthrough — Toggle Simple → Graph, inspect typed DAG nodes & wires, enable per-node microsecond Heatmaps, and preview live output.",
+            badge: "Walkthrough · Graph & Heatmap",
+          },
+        ],
       },
       {
         id: "ai-models-manager",
@@ -816,6 +864,14 @@ styx-record replay \\
   <li><strong>ARM NEON Multi-Threaded SIMD (Built-in on Raze):</strong> Uses XNNPACK INT8/FP16 NEON kernels across Raze's quad-core 64-bit ARM cores with zero external hardware — achieving <strong>104 FPS</strong> on quantized <code>MobileNetV1 INT8 (224×224)</code> (~9.6 ms end-to-end) and real-time <strong>25–45 FPS</strong> on <code>YOLOv8n INT8 (320×320)</code> while leaving cores free for concurrent AprilTag tracking.</li>
   <li><strong>Coral Edge TPU Accelerator (USB / M.2):</strong> Plugging in a Coral Edge TPU switches the HUD badge to <code>CORAL TPU</code> automatically for <code>*_edgetpu.tflite</code> compiled graphs. Always inspect <code>edgetpu_compiler</code> logs during export to ensure <strong>&gt;95% of ops map to the TPU</strong> — a single unsupported op early in the graph splits execution into multiple <code>H2D / D2H</code> round trips that run slower than pure NEON.</li>
 </ul>`,
+        media: [
+          {
+            file: "demo-ai-models.gif",
+            alt: "Animated walkthrough of on-device AI Model Manager, 1-click Run on Camera, and live inference metrics",
+            caption: "Walkthrough — Open /data/models Manager, browse INT8 TFLite models & labels, deploy YOLOv8n with 1-click Run on Camera, and inspect live timing.",
+            badge: "Walkthrough · AI Models",
+          },
+        ],
         code: {
           title: "CLI & Export Equivalent: Full-Integer INT8 TFLite Export & HTTP Model Upload",
           tabs: [
@@ -943,6 +999,12 @@ curl -s http://raze-front.local:5800/api/models | jq .`,
   </table>
 </div>`,
         media: [
+          {
+            file: "demo-results-localization.gif",
+            alt: "Animated walkthrough of Results 3D Field & Localization orbit and Field, Robot, Tag, Camera POV presets",
+            badge: "Walkthrough · 3D Field & Localization",
+            caption: "Walkthrough — Orbit the live 2026 FRC field, inspect robot pose & AprilTag sightlines, and cycle Field / Robot / Tag / Camera POV presets.",
+          },
           {
             file: "ui-localization-robot.webp",
             alt: "Atlas 3D Localization Robot Space view showing camera frustums and local coordinate frame",
@@ -1139,6 +1201,12 @@ public final class VisionFusion {
 </ul>`,
         media: [
           {
+            file: "demo-results-depth3d.gif",
+            alt: "Animated walkthrough of Results 3D Depth dense point cloud orbit, quality selector, Detections table, and Split mode",
+            badge: "Walkthrough · 3D Depth & Split",
+            caption: "Walkthrough — Orbit the dense colorized stereo 3D point cloud, switch quality tiers, inspect Detections telemetry, and compare in Split view.",
+          },
+          {
             file: "ui-depth3d.webp",
             alt: "Atlas Results 3D Depth mode showing Depth Overlay default mode, colormap selector, blend slider, and telemetry",
             badge: "Results → 3D Depth",
@@ -1214,6 +1282,14 @@ end_header
   <div class="pd-callout-title">Inspection &amp; Reflection Tip</div>
   Running Raze's 16-LED ring at 100% white brightness in front of glossy polycarbonate bumpers can cause internal glare back into wide-angle lenses. Keep match brightness at <code>25% – 50%</code> (plenty visible from the driver station) or toggle <strong>Dark</strong> in Pro LED Studio during dark-field lens calibration.
 </div>`,
+        media: [
+          {
+            file: "demo-led-studio.gif",
+            alt: "Animated walkthrough of Pro LED Studio 16-LED ring patterns, Alliance Split, Timeline, and live Apply",
+            badge: "Walkthrough · LED Studio",
+            caption: "Walkthrough — Preview Rainbow Wave, Comet, and Alliance Split shaders on the 16-LED ring, inspect Timeline sequencing, and Apply live to hardware.",
+          },
+        ],
         code: {
           title: "PDLib Robot Code & CLI Equivalent for LED Ring Control",
           tabs: [
@@ -1289,6 +1365,14 @@ atlas leds raze-front dark`,
     </tbody>
   </table>
 </div>`,
+        media: [
+          {
+            file: "demo-telemetry-grid.gif",
+            alt: "Animated walkthrough of Telemetry Grid Drive and Vision dashboards, Topics drawer, and live hardware charts",
+            badge: "Walkthrough · Telemetry Grid",
+            caption: "Walkthrough — Monitor Drive & Vision dashboards in Telemetry Grid, add live topics/widgets, and inspect high-rate hardware charts with crosshair hover.",
+          },
+        ],
         visual: {
           id: "elasticCameraPublisher",
           caption: "Figure 8 — Automatic /CameraPublisher stream announcement and FMS-safe bandwidth throttling to Elastic, Glass, and AdvantageScope.",
@@ -1368,6 +1452,14 @@ atlas leds raze-front dark`,
     </tbody>
   </table>
 </div>`,
+        media: [
+          {
+            file: "demo-diagnostics-logs.gif",
+            alt: "Animated walkthrough of System Logs unit filtering, Diagnostics Bundle export, and interactive Terminal",
+            badge: "Walkthrough · Logs & Diagnostics",
+            caption: "Walkthrough — Open System ▾ → Logs, filter by systemd unit, export a 1-click Diagnostics (.zip) bundle, and launch interactive Orion Terminal.",
+          },
+        ],
         visual: {
           id: "diagnosticsFlow",
           caption: "Figure 9 — Diagnostics collection flow across Lemnos, Styx, Daedalus, Orion, and kernel pstore.",

@@ -188,20 +188,31 @@ export function mountPrometheusDocs(root: HTMLElement, opts: DocsMountOptions = 
 
   function renderMediaCards(figures: DocMediaFigure[]): string {
     const single = figures.length === 1 ? " single" : "";
-    return `<div class="pd-media-grid${single}">
+    const isGallery = figures.length > 2 && figures.every((f) => /\.gif$/i.test(f.file));
+    return `<div class="pd-media-grid${single}${isGallery ? " walkthrough-grid" : ""}">
       ${figures
         .map((fig) => {
+          const isGif = /\.gif$/i.test(fig.file);
           const src = escapeHtml(mediaUrl(fig.file));
-          const badge = fig.badge ? `<span class="pd-media-badge">${escapeHtml(fig.badge)}</span>` : "";
+          const badgeText = fig.badge ?? (isGif ? "Walkthrough · GIF" : "");
+          const topBadge = !isGif && badgeText ? `<span class="pd-media-badge">${escapeHtml(badgeText)}</span>` : "";
+          const gifCapBadge =
+            isGif && badgeText
+              ? `<span class="pd-gif-cap-badge"><span class="pd-gif-dot" aria-hidden="true"></span>${escapeHtml(badgeText)}</span>`
+              : "";
           const overlay = renderCalloutOverlay(fig);
-          return `<figure class="pd-media-card">
-            <button type="button" class="pd-media-btn" data-zoom-src="${src}" data-zoom-cap="${escapeHtml(fig.caption)}" aria-label="Zoom image: ${escapeHtml(fig.alt)}">
-              ${badge}
-              <img class="pd-media-img" src="${src}" alt="${escapeHtml(fig.alt)}" loading="eager" />
+          const zoomLabel = isGif ? "Expand walkthrough" : "Click to zoom";
+          const guideLink = fig.guidePage
+            ? `<a class="pd-media-guide-link" href="#${escapeHtml(fig.guidePage)}" data-nav-page="${escapeHtml(fig.guidePage)}">Open guide →</a>`
+            : "";
+          return `<figure class="pd-media-card${isGif ? " is-gif" : ""}">
+            <button type="button" class="pd-media-btn" data-zoom-src="${src}" data-zoom-cap="${escapeHtml(fig.caption)}" data-zoom-gif="${isGif ? "1" : ""}" aria-label="${zoomLabel}: ${escapeHtml(fig.alt)}">
+              ${topBadge}
+              <img class="pd-media-img" src="${src}" alt="${escapeHtml(fig.alt)}" loading="${isGif ? "lazy" : "eager"}" />
               ${overlay}
-              <span class="pd-media-zoom">Click to zoom</span>
+              <span class="pd-media-zoom">${zoomLabel}</span>
             </button>
-            <figcaption class="pd-media-cap">${escapeHtml(fig.caption)}</figcaption>
+            <figcaption class="pd-media-cap${guideLink || gifCapBadge ? " has-guide" : ""}"><span class="pd-media-cap-main">${gifCapBadge}<span>${escapeHtml(fig.caption)}</span></span>${guideLink}</figcaption>
           </figure>`;
         })
         .join("")}
@@ -223,7 +234,7 @@ export function mountPrometheusDocs(root: HTMLElement, opts: DocsMountOptions = 
     <div class="pd-shell">
       <div class="pd-rail-col">
         <div class="pd-rail-search">
-          ${searchBoxHtml("pd-rail-search-input", "pd-rail-search-results", "Search 64 docs pages…")}
+          ${searchBoxHtml("pd-rail-search-input", "pd-rail-search-results", `Search ${DOC_PAGES.length} docs pages…`)}
         </div>
         <nav class="pd-sidebar" data-pd-sidebar aria-label="Documentation tree"></nav>
       </div>
@@ -296,11 +307,12 @@ export function mountPrometheusDocs(root: HTMLElement, opts: DocsMountOptions = 
     nav.innerHTML = html;
   }
 
-  function openLightbox(src: string, caption: string) {
+  function openLightbox(src: string, caption: string, isGif = false) {
     const lb = root.querySelector<HTMLElement>("[data-pd-lightbox]");
     const img = root.querySelector<HTMLImageElement>("[data-lb-img]");
     const cap = root.querySelector<HTMLElement>("[data-lb-caption]");
     if (!lb || !img || !cap) return;
+    lb.classList.toggle("is-gif", isGif);
     img.src = src;
     img.alt = caption;
     cap.textContent = caption;
@@ -522,7 +534,7 @@ export function mountPrometheusDocs(root: HTMLElement, opts: DocsMountOptions = 
 
     const zoomBtn = target.closest<HTMLElement>("[data-zoom-src]");
     if (zoomBtn) {
-      openLightbox(zoomBtn.dataset.zoomSrc!, zoomBtn.dataset.zoomCap ?? "");
+      openLightbox(zoomBtn.dataset.zoomSrc!, zoomBtn.dataset.zoomCap ?? "", zoomBtn.dataset.zoomGif === "1");
       return;
     }
 

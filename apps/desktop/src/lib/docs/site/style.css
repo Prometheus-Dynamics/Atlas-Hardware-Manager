@@ -568,6 +568,127 @@
   overflow-wrap: break-word;
 }
 
+.pd-docs-app .pd-media-cap.has-guide {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pd-docs-app .pd-media-cap-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.pd-docs-app .pd-gif-cap-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(225, 29, 72, 0.14);
+  border: 1px solid rgba(225, 29, 72, 0.42);
+  color: #fecdd3;
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 9.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+
+.pd-docs-app .pd-media-guide-link {
+  flex-shrink: 0;
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #fb7185;
+  text-decoration: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(225, 29, 72, 0.32);
+  background: rgba(225, 29, 72, 0.1);
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.pd-docs-app .pd-media-guide-link:hover {
+  background: rgba(225, 29, 72, 0.22);
+  border-color: rgba(251, 113, 133, 0.65);
+  color: #fff;
+}
+
+.pd-docs-app .pd-media-grid.walkthrough-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr));
+  gap: 14px;
+}
+
+/* Studio Animated Walkthrough GIF Cards */
+.pd-docs-app .pd-media-card.is-gif {
+  border-color: rgba(225, 29, 72, 0.28);
+  background: #0b0e14;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  transition: border-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+}
+
+.pd-docs-app .pd-media-card.is-gif:hover {
+  border-color: rgba(251, 113, 133, 0.56);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(225, 29, 72, 0.28);
+}
+
+.pd-docs-app .pd-media-card.is-gif .pd-media-btn {
+  background: #090c12;
+}
+
+.pd-docs-app .pd-media-card.is-gif .pd-media-img {
+  object-fit: contain;
+  background: #090c12;
+}
+
+.pd-docs-app .pd-media-card.is-gif .pd-media-btn:hover .pd-media-img {
+  transform: scale(1.008);
+}
+
+.pd-docs-app .pd-media-badge.is-gif {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(9, 12, 18, 0.84);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(225, 29, 72, 0.55);
+  color: #fecdd3;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+}
+
+.pd-docs-app .pd-gif-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #e11d48;
+  box-shadow: 0 0 8px rgba(225, 29, 72, 0.95);
+  animation: pdGifPulse 2s ease-in-out infinite;
+}
+
+@keyframes pdGifPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.82); }
+}
+
+.pd-docs-app .pd-lightbox.is-gif .pd-lightbox-box {
+  border-color: rgba(225, 29, 72, 0.45);
+  background: #090c12;
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.78), 0 0 36px rgba(225, 29, 72, 0.16);
+}
+
+.pd-docs-app .pd-lightbox.is-gif .pd-lightbox-img {
+  background: #090c12;
+}
+
 /* Hero Showcase Grid (Overview & Hardware Lineup) */
 .pd-docs-app .pd-showcase-grid {
   display: grid;
