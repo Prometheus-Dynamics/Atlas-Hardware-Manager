@@ -94,8 +94,8 @@ export const FRC_SWATCHES: readonly { name: string; color: RgbaPixel; hex: strin
   { name: "Gold", color: [234, 179, 8, 0], hex: "#eab308" },
   { name: "Emerald", color: [16, 185, 129, 0], hex: "#10b981" },
   { name: "Purple", color: [147, 51, 234, 0], hex: "#9333ea" },
-  { name: "Coral", color: [249, 115, 22, 0], hex: "#f97316" },
-  { name: "Algae", color: [20, 184, 166, 0], hex: "#14b8a6" },
+  { name: "Orange", color: [249, 115, 22, 0], hex: "#f97316" },
+  { name: "Teal", color: [20, 184, 166, 0], hex: "#14b8a6" },
   { name: "White (RGBW)", color: [255, 255, 255, 255], hex: "#ffffff" },
 ];
 

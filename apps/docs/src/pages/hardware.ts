@@ -411,7 +411,7 @@ export const HARDWARE_PAGES: DocPage[] = [
 <p><strong>Atlas UI Controls:</strong> Open your board under <strong>Boards &amp; Sensors</strong> → open <strong>System ▾ → Hardware</strong> to adjust the LED ring brightness ceiling or preview patterns in Pro LED Studio, or trigger <strong>Locate</strong> directly from the sidebar row or <strong>Overview</strong> Quick Actions.</p>`,
         media: [
           {
-            file: "demo-led-studio.mp4",
+            file: "demo-led-studio.gif",
             alt: "Animated walkthrough of LED Studio 16-LED ring authoring and live Apply",
             caption: "Walkthrough — Author 16-LED ring patterns (Rainbow Wave, Comet, Alliance Split, Timeline) in LED Studio and Apply live to Raze.",
             badge: "Walkthrough · LED Studio",
@@ -729,7 +729,7 @@ $ atlas flash --image helios-raze-2026.2.0.img.xz \\
 </ol>`,
         media: [
           {
-            file: "demo-ota-slots.mp4",
+            file: "demo-ota-slots.gif",
             alt: "Open System menu Updates & Slots to inspect atomic A/B OS slots and open the OTA uploader",
             caption: "Walkthrough — Open System ▾ → Updates & Slots to inspect active/standby A/B OS slots and launch the atomic OTA uploader.",
             badge: "Walkthrough · A/B OTA Slots",

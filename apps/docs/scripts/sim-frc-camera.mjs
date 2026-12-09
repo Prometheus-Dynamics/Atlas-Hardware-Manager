@@ -30,6 +30,17 @@ async function loadOfficialFieldCad() {
   return tpl.clone(true);
 }
 
+/** The 3D Depth page's Near / Far clip (its sliders), or the page's defaults when the dock isn't shown. */
+function pageDepthClip() {
+  const val = (sel, fallback) => {
+    const v = Number(document.querySelector(sel)?.value);
+    return Number.isFinite(v) && v > 0 ? v : fallback;
+  };
+  const near = val("[data-depth-near]", 0.2);
+  const far = Math.max(near + 0.1, val("[data-depth-far]", 6.0));
+  return { near, far };
+}
+
 // Official AprilRobotics `tag36h11` 36-bit codes (IDs 0..35, covering all 32 FRC 2026 REBUILT tags)
 const TAG36H11_CODES = [
   0x021a146babn, 0x092d18fe9bn, 0x07089014bbn, 0x0193979e27n, 0x044153d3d7n, 0x035cd5b8cfn,
@@ -423,11 +434,13 @@ function createUnifiedCameraScene(cadField, initialOverlayMode = "apriltag") {
     update(t) {
       // ONE continuous realistic swerve camera framing the real CAD Blue Hub (ID 18/19/20),
       // yellow FUEL balls in foreground-left/center, and 4201 swerve robot in foreground-right!
-      const cx = 7.95 + Math.cos(t * 0.42) * 0.14;
-      const cy = 0.96 + Math.sin(t * 0.65) * 0.03;
-      const cz = 5.20 + Math.sin(t * 0.44) * 0.20;
+      // The camera is on a parked robot, so it holds still: what moves is the field in front of it (the other
+      // robot, FUEL). A drifting camera repaints every pixel of every frame, which a GIF pays for in size.
+      const cx = 7.95 + 0.14;
+      const cy = 0.96;
+      const cz = 5.20;
       camera.position.set(cx, cy, cz);
-      camera.lookAt(5.20, 0.68, 4.18 + Math.sin(t * 0.30) * 0.06);
+      camera.lookAt(5.20, 0.68, 4.18);
       camera.updateMatrixWorld();
 
       fuelA.position.set(6.58, 0.075 + Math.abs(Math.sin(t * 1.4)) * 0.008, 4.92 + Math.sin(t * 0.75) * 0.03);
@@ -621,7 +634,7 @@ function createUnifiedCameraScene(cadField, initialOverlayMode = "apriltag") {
  *    point cloud captured from that exact stereo camera (72 deg HFOV, 176x110 grid, ~0.022 m
  *    coherent spacing, zero X-ray back-faces, zero 8.5 cm polka-dot floor gaps, 100% aspect-true!).
  */
-function createDepth3DScene(cadField, renderer) {
+function createDepth3DScene(cadField, renderer, clip = { near: 0.2, far: 6.0 }) {
   // --- 1. Local optical-frame RGB arena scene (Blue Hub East face at z ~ -0.60, centered x = 0) ---
   const rgbScene = new THREE.Scene();
   rgbScene.background = new THREE.Color("#111622");
@@ -691,9 +704,10 @@ function createDepth3DScene(cadField, renderer) {
   const DEPTH_NEAR = 0.20;
   const DEPTH_FAR = 6.00;
   // One near/far clip for the 2D overlay and the 3D cloud, as Atlas's own views share one (depthMath.depthClip):
-  // a surface shows in one exactly when it shows in the other, in the same colour (near warm, far cool).
-  const CLIP_NEAR = 0.30;
-  const CLIP_FAR = 4.00;
+  // a surface shows in one exactly when it shows in the other, in the same colour (near warm, far cool). It is
+  // the page's own Near / Far setting, so the feed, its legend and Atlas's legend name one range.
+  const CLIP_NEAR = clip.near;
+  const CLIP_FAR = clip.far;
   const depthPackMat = new THREE.ShaderMaterial({
     vertexShader: `
       varying float vViewZ;
@@ -878,12 +892,12 @@ function createDepth3DScene(cadField, renderer) {
     update(t, st) {
       if (st.depthView === "overlay") {
         // Locked to stereoCam's exact viewpoint (gentle micro-breathing only) so 2D -> 3D is 1:1!
-        overlayCam.position.set(Math.sin(t * 0.45) * 0.03, 0.62, 2.38);
+        overlayCam.position.set(0, 0.62, 2.38);
         overlayCam.lookAt(0.0, 0.50, -0.45);
         overlayCam.updateMatrixWorld();
       } else {
-        const yaw = st.orbitYaw + Math.sin(t * 0.65) * 0.025;
-        const pitch = st.orbitPitch + Math.cos(t * 0.5) * 0.010;
+        const yaw = st.orbitYaw;
+        const pitch = st.orbitPitch;
         const aspect = cloudCam.aspect || 1.5;
         // Frame directly behind stereoCam looking along the same sightline (wider distance in Split view)
         const dist = aspect < 1.15 ? 4.25 : 3.55;
@@ -896,39 +910,60 @@ function createDepth3DScene(cadField, renderer) {
         cloudCam.updateMatrixWorld();
       }
     },
+    renderOverlay(glRenderer, aspect, t, st) {
+      overlayCam.aspect = aspect;
+      overlayCam.updateProjectionMatrix();
+      this.update(t, { ...st, depthView: "overlay" });
+      // Pass 1: lit RGB camera view of the FIRST CAD Blue Hub, tags, bump, FUEL & robot
+      glRenderer.render(rgbScene, overlayCam);
+      // Pass 2: translucent pixel-exact Turbo depth heatmap over it
+      const prevAuto = glRenderer.autoClear;
+      const prevBg = rgbScene.background;
+      const prevFog = rgbScene.fog;
+      glRenderer.autoClear = false;
+      rgbScene.background = null;
+      rgbScene.fog = null;
+      rgbScene.overrideMaterial = turboOverlayMat;
+      glRenderer.render(rgbScene, overlayCam);
+      rgbScene.overrideMaterial = null;
+      rgbScene.background = prevBg;
+      rgbScene.fog = prevFog;
+      glRenderer.autoClear = prevAuto;
+    },
+    renderCloud(glRenderer, aspect, t, st) {
+      cloudCam.aspect = aspect;
+      cloudCam.updateProjectionMatrix();
+      this.update(t, { ...st, depthView: "cloud" });
+      glRenderer.render(cloudScene, cloudCam);
+    },
     render(glRenderer, w, h, t, st) {
-      const aspect = Math.max(0.2, w / Math.max(1, h));
-      if (st.depthView === "overlay") {
-        overlayCam.aspect = aspect;
-        overlayCam.updateProjectionMatrix();
-        this.update(t, st);
-        // Pass 1: Real lit PBR RGB camera view of the FIRST CAD Blue Hub, Tags, Bump, FUEL & Robot
-        glRenderer.autoClear = true;
-        glRenderer.render(rgbScene, overlayCam);
-        // Pass 2: Crisp 52% translucent pixel-exact Turbo depth heatmap overlay
-        const prevAuto = glRenderer.autoClear;
-        const prevBg = rgbScene.background;
-        const prevFog = rgbScene.fog;
-        glRenderer.autoClear = false;
-        rgbScene.background = null;
-        rgbScene.fog = null;
-        rgbScene.overrideMaterial = turboOverlayMat;
-        glRenderer.render(rgbScene, overlayCam);
-        rgbScene.overrideMaterial = null;
-        rgbScene.background = prevBg;
-        rgbScene.fog = prevFog;
-        glRenderer.autoClear = prevAuto;
+      glRenderer.autoClear = true;
+      if (st.depthView === "split") {
+        // The page's Split View: the depth image on the left, its 3D point cloud on the right, one frame.
+        const half = Math.floor(w / 2);
+        glRenderer.setScissorTest(true);
+        glRenderer.setViewport(0, 0, half, h);
+        glRenderer.setScissor(0, 0, half, h);
+        this.renderOverlay(glRenderer, half / Math.max(1, h), t, st);
+        glRenderer.setViewport(half, 0, w - half, h);
+        glRenderer.setScissor(half, 0, w - half, h);
+        this.renderCloud(glRenderer, (w - half) / Math.max(1, h), t, st);
+        glRenderer.setScissorTest(false);
+        glRenderer.setViewport(0, 0, w, h);
+      } else if (st.depthView === "overlay") {
+        this.renderOverlay(glRenderer, Math.max(0.2, w / Math.max(1, h)), t, st);
       } else {
-        cloudCam.aspect = aspect;
-        cloudCam.updateProjectionMatrix();
-        this.update(t, st);
-        glRenderer.autoClear = true;
-        glRenderer.render(cloudScene, cloudCam);
+        this.renderCloud(glRenderer, Math.max(0.2, w / Math.max(1, h)), t, st);
       }
     },
     drawHud(ctx, w, h, _t, _showOverlay, st) {
       ctx.clearRect(0, 0, w, h);
       if (st.depthView === "overlay") return;
+      if (st.depthView === "split") {
+        const half = Math.floor(w / 2);
+        ctx.fillStyle = "rgba(9, 12, 18, 0.95)";
+        ctx.fillRect(half - 1, 0, 2, h);
+      }
       const lx = w - 190;
       const ly = h - 28;
       ctx.fillStyle = "rgba(9, 12, 18, 0.88)";
@@ -1123,7 +1158,7 @@ class FrcSimController {
     if (mode === "apriltag" || mode === "ai-models") {
       this.sceneObj = createUnifiedCameraScene(cadField, mode);
     } else if (mode === "depth3d") {
-      this.sceneObj = createDepth3DScene(cadField, renderer);
+      this.sceneObj = createDepth3DScene(cadField, renderer, pageDepthClip());
     } else if (mode === "charuco") {
       this.sceneObj = createCharucoScene();
     }
@@ -1143,7 +1178,7 @@ class FrcSimController {
     if (newMode === "apriltag" || newMode === "ai-models") {
       this.sceneObj = createUnifiedCameraScene(cadClone, newMode);
     } else if (newMode === "depth3d") {
-      this.sceneObj = createDepth3DScene(cadClone, renderer);
+      this.sceneObj = createDepth3DScene(cadClone, renderer, pageDepthClip());
     } else if (newMode === "charuco") {
       this.sceneObj = createCharucoScene();
     }
@@ -1268,6 +1303,17 @@ class FrcSimController {
         const c = this.ensureCompositeCanvas(canvasTarget, `pipe-${idx}`, 2);
         this.paintInto(c, t, showOverlay);
       });
+
+      // Telemetry Grid camera tiles show the same simulated camera instead of waiting on a stream.
+      document.querySelectorAll(".w-cam").forEach((cam, idx) => {
+        const rect = cam.getBoundingClientRect();
+        if (rect.width < 80 || rect.height < 60) return;
+        cam.querySelectorAll("span").forEach((el) => {
+          if (/Connecting to camera/i.test(el.textContent || "")) el.style.opacity = "0";
+        });
+        const c = this.ensureCompositeCanvas(cam, `dash-${idx}`, 2);
+        this.paintInto(c, t, showOverlay);
+      });
     } else if (this.mode === "depth3d") {
       document.querySelectorAll('[data-workspace="depth3d"]').forEach((ws, idx) => {
         ws.querySelectorAll("[data-depth-standby]").forEach((el) => {
@@ -1284,6 +1330,7 @@ class FrcSimController {
         if (activeBtn) {
           const label = activeBtn.textContent || "";
           if (/3D Point Cloud/i.test(label)) this.state.depthView = "cloud";
+          else if (/Split View/i.test(label)) this.state.depthView = "split";
           else if (/Depth Overlay/i.test(label)) this.state.depthView = "overlay";
         }
         const stage = ws.querySelector(".depth-stage, .depth-canvas-wrap, .stage, canvas")?.parentElement;

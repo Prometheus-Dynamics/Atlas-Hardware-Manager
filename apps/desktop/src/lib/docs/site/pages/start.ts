@@ -50,10 +50,10 @@ export const START_PAGES: DocPage[] = [
     </div>
   </a>
   <a class="pd-showcase-card" href="#visual-walkthroughs" data-nav-page="visual-walkthroughs">
-    <video data-media="demo-device-overview.mp4" data-walkthrough-video autoplay loop muted playsinline preload="metadata" aria-label="Atlas studio video walkthroughs gallery"></video>
+    <img data-media="demo-device-overview.gif" alt="Atlas walkthrough: open a board and orbit its live 3D IMU" loading="lazy" />
     <div class="pd-showcase-body">
-      <div class="pd-showcase-title"><span>Visual Walkthroughs</span><span class="pd-tag">18 Studio Videos</span></div>
-      <div class="pd-showcase-sub">18 focused single-purpose 30 FPS studio walkthroughs on the official FRC 2026 REBUILT™ field covering fleet bring-up, cameras, DAG pipelines, AI FUEL detection, 3D field &amp; depth, calibration, LEDs, OTA slots &amp; diagnostics.</div>
+      <div class="pd-showcase-title"><span>Visual Walkthroughs</span><span class="pd-tag">19 Walkthroughs</span></div>
+      <div class="pd-showcase-sub">19 focused, single-purpose walkthroughs on the official FRC 2026 REBUILT™ field covering fleet bring-up, cameras, DAG pipelines, AI FUEL detection, 3D field &amp; depth, calibration, LEDs, OTA slots &amp; diagnostics.</div>
     </div>
   </a>
 </div>
@@ -182,13 +182,13 @@ export const START_PAGES: DocPage[] = [
 </ol>`,
         media: [
           {
-            file: "demo-device-overview.mp4",
+            file: "demo-device-overview.gif",
             alt: "Open Raze from the Atlas fleet sidebar, inspect live vitals sparklines, and orbit the 3D IMU",
             caption: "Walkthrough — Open Raze from the fleet sidebar, inspect live vitals, and orbit the 3D IMU pose.",
             badge: "Walkthrough · Board Overview",
           },
           {
-            file: "demo-field-orbit.mp4",
+            file: "demo-field-orbit.gif",
             alt: "Orbit the official 3D FRC 2026 REBUILT field with 32 official AprilTags, Hubs, Bumps, Trenches, and yellow FUEL balls",
             caption: "Walkthrough — Orbit the official 3D FRC 2026 REBUILT™ field (16.541 × 8.069 m, 32 AprilTags) and verify robot localization.",
             badge: "Walkthrough · 2026 REBUILT 3D Field",
@@ -268,8 +268,8 @@ next: run \`atlas flash --image <file.img.xz>\` to flash this board`,
   {
     id: "visual-walkthroughs",
     section: "start",
-    title: "Visual Walkthroughs (Studio Videos)",
-    lead: "18 focused, single-purpose 30 FPS studio walkthroughs — one clear, visually obvious Atlas action per clip on the official FRC 2026 REBUILT™ field (32 AprilTags, Hubs, Bumps, Trenches, and yellow FUEL game pieces).",
+    title: "Visual Walkthroughs",
+    lead: "19 focused, single-purpose walkthroughs — one clear, visually obvious Atlas action per clip on the official FRC 2026 REBUILT™ field (32 AprilTags, Hubs, Bumps, Trenches, and yellow FUEL game pieces).",
     keywords: [
       "walkthrough",
       "gif",
@@ -296,17 +296,17 @@ next: run \`atlas flash --image <file.img.xz>\` to flash this board`,
       {
         id: "walkthrough-fleet-nav",
         heading: "1. Getting Started & Fleet Navigation",
-        html: `<p>Click any walkthrough card to inspect it full-size in the studio video lightbox, or jump straight to the matching engineering guide for complete CLI commands, parameters, and troubleshooting:</p>`,
+        html: `<p>Click any walkthrough card to inspect it full-size, or jump straight to the matching engineering guide for complete CLI commands, parameters, and troubleshooting:</p>`,
         media: [
           {
-            file: "demo-device-overview.mp4",
+            file: "demo-device-overview.gif",
             alt: "Select bench-a from the fleet sidebar, view live vitals sparklines, and orbit the 3D Raze IMU",
             caption: "01 · Open a Board & Orbit Live 3D IMU",
             badge: "Walkthrough · 01",
             guidePage: "atlas-cockpit",
           },
           {
-            file: "demo-quick-jump.mp4",
+            file: "demo-quick-jump.gif",
             alt: "Open Ctrl+K Quick Jump command palette, type led, and jump directly to LED Studio",
             caption: "02 · Instant Navigation with Ctrl+K Quick Jump",
             badge: "Walkthrough · 02",
@@ -320,35 +320,35 @@ next: run \`atlas flash --image <file.img.xz>\` to flash this board`,
         html: `<p>Switch active vision pipelines live, tune manual camera exposure with real-time visual feedback, inspect typed DAG graphs and microsecond timing heatmaps, and deploy quantized TFLite models for yellow FUEL &amp; robot detection:</p>`,
         media: [
           {
-            file: "demo-switch-pipeline.mp4",
+            file: "demo-switch-pipeline.gif",
             alt: "Switch live from 2026 REBUILT Blue Hub AprilTag tracking to FUEL and Robot detection with 1 click",
             caption: "03 · Switch Active Vision Pipelines Live (AprilTag → FUEL & Robot)",
             badge: "Walkthrough · 03",
             guidePage: "atlas-pipelines",
           },
           {
-            file: "demo-camera-exposure.mp4",
+            file: "demo-camera-exposure.gif",
             alt: "Tune exposure and gain controls live on the 2026 REBUILT Blue Hub camera feed",
             caption: "04 · Tune Live Camera Exposure & Pipeline Controls",
             badge: "Walkthrough · 04",
             guidePage: "atlas-cameras",
           },
           {
-            file: "demo-graph-editor.mp4",
+            file: "demo-graph-editor.gif",
             alt: "Switch from Simple View to the visual DAG Graph Editor and inspect typed nodes and wires",
             caption: "05 · Open the Visual DAG Graph Editor",
             badge: "Walkthrough · 05",
             guidePage: "atlas-pipelines",
           },
           {
-            file: "demo-graph-heatmap.mp4",
+            file: "demo-graph-heatmap.gif",
             alt: "Enable Microsecond Heatmap profiler inside Graph Editor to inspect per-node timing budgets",
             caption: "06 · Profile Per-Node Latency with Microsecond Heatmap",
             badge: "Walkthrough · 06",
             guidePage: "atlas-pipelines",
           },
           {
-            file: "demo-ai-deploy-model.mp4",
+            file: "demo-ai-deploy-model.gif",
             alt: "Open /data/models AI Model Manager and deploy YOLOv8n INT8 for live yellow FUEL and robot detection",
             caption: "07 · Deploy an On-Device TFLite Model (FUEL & Robot)",
             badge: "Walkthrough · 07",
@@ -362,35 +362,35 @@ next: run \`atlas flash --image <file.img.xz>\` to flash this board`,
         html: `<p>Orbit the official 16.541 × 8.069 m FRC 2026 REBUILT™ field with all 32 official AprilTags (Welded &amp; AndyMark layouts), switch localization viewpoints, explore dense metric 3D point clouds, and compare Field + Depth side-by-side:</p>`,
         media: [
           {
-            file: "demo-field-orbit.mp4",
+            file: "demo-field-orbit.gif",
             alt: "Orbit the official 3D FRC 2026 REBUILT field with 32 tags, Hubs, Bumps, Trenches, Towers, Depots, and yellow FUEL balls",
             caption: "08 · Live 3D Localization on the Official 2026 REBUILT Field",
             badge: "Walkthrough · 08",
             guidePage: "atlas-localization",
           },
           {
-            file: "demo-field-viewpoints.mp4",
+            file: "demo-field-viewpoints.gif",
             alt: "Cycle between FRC 2026 REBUILT Field, Robot Space, Hub Tag #20 Space, and Camera POV",
             caption: "09 · Switch Localization Viewpoints (Field → Robot → Tag #20 → POV)",
             badge: "Walkthrough · 09",
             guidePage: "atlas-localization",
           },
           {
-            file: "demo-depth-pointcloud.mp4",
-            alt: "Switch from metric Turbo Depth Overlay to 3D Point Cloud and orbit the REBUILT Hub, Bump, and swerve robot",
-            caption: "10 · Switch from Metric Depth Overlay to 3D Point Cloud",
+            file: "demo-depth-split.gif",
+            alt: "Open 3D Depth on a live stereo depth run, switch to Split View to see the depth image beside its 3D point cloud, and orbit the cloud of the REBUILT Hub, bump and robot",
+            caption: "10 · See Depth in 2D and 3D Together (Split View)",
             badge: "Walkthrough · 10",
             guidePage: "atlas-localization",
           },
           {
-            file: "demo-results-split.mp4",
+            file: "demo-results-split.gif",
             alt: "Switch Results into Split mode comparing 2026 REBUILT 3D Field and 3D Depth side-by-side",
             caption: "11 · Compare 3D Field & 3D Depth Side-by-Side (Split Mode)",
             badge: "Walkthrough · 11",
             guidePage: "atlas-localization",
           },
           {
-            file: "demo-3d-measure.mp4",
+            file: "demo-3d-measure.gif",
             alt: "Use the interactive 3D Tape Measure tool (M) on the 2026 REBUILT field for live 3D, 2D, and ΔXYZ distances",
             caption: "12 · Measure 3D Distances on the 2026 REBUILT Field (M)",
             badge: "Walkthrough · 12",
@@ -404,24 +404,24 @@ next: run \`atlas flash --image <file.img.xz>\` to flash this board`,
         html: `<p>Print a 100%-scale ChArUco target board, fill all 9 spatial coverage zones for sub-0.25 px RMS intrinsics, and tune WPILib FLU camera mount extrinsics interactively on the 3D robot rig:</p>`,
         media: [
           {
-            file: "demo-charuco-print.mp4",
+            file: "demo-charuco-print.gif",
             alt: "Open Board & Resolution in Calibration Studio to preview, export SVG, or print 100%-scale ChArUco target",
-            caption: "12 · Configure & Print a 100%-Scale ChArUco Target",
-            badge: "Walkthrough · 12",
-            guidePage: "atlas-calibration",
-          },
-          {
-            file: "demo-charuco-capture.mp4",
-            alt: "Tilt 3D ChArUco board with 40/40 emerald saddle corners and fill all 9 spatial coverage zones",
-            caption: "13 · Capture Live ChArUco Poses & Fill 9-Zone Coverage",
+            caption: "13 · Configure & Print a 100%-Scale ChArUco Target",
             badge: "Walkthrough · 13",
             guidePage: "atlas-calibration",
           },
           {
-            file: "demo-robot-mount.mp4",
-            alt: "Adjust WPILib FLU camera pitch on the 3D swerve robot rig, watch the frustum tilt live, and save to Raze",
-            caption: "14 · Adjust 3D Camera Mount Extrinsics (WPILib FLU) & Save",
+            file: "demo-charuco-capture.gif",
+            alt: "Tilt 3D ChArUco board with 40/40 emerald saddle corners and fill all 9 spatial coverage zones",
+            caption: "14 · Capture Live ChArUco Poses & Fill 9-Zone Coverage",
             badge: "Walkthrough · 14",
+            guidePage: "atlas-calibration",
+          },
+          {
+            file: "demo-robot-mount.gif",
+            alt: "Adjust WPILib FLU camera pitch on the 3D swerve robot rig, watch the frustum tilt live, and save to Raze",
+            caption: "15 · Adjust 3D Camera Mount Extrinsics (WPILib FLU) & Save",
+            badge: "Walkthrough · 15",
             guidePage: "atlas-mounting-solve",
           },
         ],
@@ -432,31 +432,31 @@ next: run \`atlas flash --image <file.img.xz>\` to flash this board`,
         html: `<p>Switch live Telemetry Grid dashboard pages, author 16-LED ring patterns, inspect atomic A/B OS slots and OTA updates, and export 1-click offline Diagnostics Bundles:</p>`,
         media: [
           {
-            file: "demo-telemetry-grid.mp4",
+            file: "demo-telemetry-grid.gif",
             alt: "Switch Telemetry Grid cleanly from Drive dashboard to Vision dashboard live charts and gauges",
-            caption: "15 · Switch Telemetry Grid Dashboards & Inspect Live Charts",
-            badge: "Walkthrough · 15",
+            caption: "16 · Switch Telemetry Grid Dashboards & Inspect Live Charts",
+            badge: "Walkthrough · 16",
             guidePage: "atlas-dashboards",
           },
           {
-            file: "demo-led-studio.mp4",
+            file: "demo-led-studio.gif",
             alt: "Preview Rainbow Wave and Alliance Split shaders on the 16-LED ring and Apply live to Raze",
-            caption: "16 · Author & Apply 16-LED Ring Shaders",
-            badge: "Walkthrough · 16",
+            caption: "17 · Author & Apply 16-LED Ring Shaders",
+            badge: "Walkthrough · 17",
             guidePage: "atlas-led-studio",
           },
           {
-            file: "demo-ota-slots.mp4",
+            file: "demo-ota-slots.gif",
             alt: "Open System menu Updates & Slots to inspect atomic A/B OS slots and open the OTA uploader",
-            caption: "17 · Inspect Atomic A/B OS Slots & Open OTA Uploader",
-            badge: "Walkthrough · 17",
+            caption: "18 · Inspect Atomic A/B OS Slots & Open OTA Uploader",
+            badge: "Walkthrough · 18",
             guidePage: "raze-ota-slots",
           },
           {
-            file: "demo-diagnostics-bundle.mp4",
+            file: "demo-diagnostics-bundle.gif",
             alt: "Open System menu Logs to inspect live systemd unit logs and export a 1-click Diagnostics Bundle (.zip)",
-            caption: "18 · Filter Live Board Logs & Export Diagnostics Bundle (.zip)",
-            badge: "Walkthrough · 18",
+            caption: "19 · Filter Live Board Logs & Export Diagnostics Bundle (.zip)",
+            badge: "Walkthrough · 19",
             guidePage: "atlas-diagnostics",
           },
         ],
@@ -677,7 +677,7 @@ next: run \`atlas flash --image <file.img.xz>\` to flash this board`,
 </div>`,
         media: [
           {
-            file: "demo-robot-mount.mp4",
+            file: "demo-robot-mount.gif",
             alt: "Animated walkthrough of 3D Robot Rig WPILib FLU mount extrinsics",
             caption: "Walkthrough — Adjust WPILib FLU X/Y/Z and Roll/Pitch/Yaw in Calibration → Mount and watch the 3D camera frustum update in real time.",
             badge: "Walkthrough · FLU Mount",

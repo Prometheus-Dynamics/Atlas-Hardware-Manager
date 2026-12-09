@@ -1,18 +1,14 @@
 #!/usr/bin/env python3
-"""Cinema-grade 30.00 FPS Screen-Studio compositor & dual encoder (H.264 MP4 + Animated WebP).
+"""Studio compositor and GIF encoder for the docs walkthroughs.
 
-Takes deterministic lossless PNG frames captured at exact 30.00 FPS on hardware GPU
-along with exact per-frame virtual camera targets (zoom, fx, fy, beatIdx, motionActive):
-  - Studio canvas: 1120 x 672 (exact 5:3 HD, divisible by 16 for H.264 yuv420p)
-  - Atlas rounded window card: 1080 x 608 at (20, 16) with 28 px header + 1080 x 580 viewport
-  - Dedicated 38 px bottom studio footer (y=628..666) BELOW the card — zero UI overlap!
-  - ZERO pixel-freeze ghosting (pure true 24-bit RGB compositing, zero temporal diff hacks)
-  - ZERO nearest-neighbor resampling or frame dropping (exact 1:1 locked 30.00 FPS)
-  - Built-in frame-continuity gate verifying zero multi-frame stalls during active motion
-  - Outputs:
-      1. Primary docs MP4: 1120x672 @ 30.00 FPS, libx264 CRF 17, yuv420p, +faststart
-      2. Companion WebP:   960x576  @ 30.00 FPS, libwebp_anim q=82, loop=0
-      3. Full 1:1 native-resolution PNG inspection frames + 4x2 contact sheet
+Takes the lossless PNG frames capture-gifs.mjs captured (one per GIF frame, at the spec's fps) with each
+frame's virtual camera target (zoom, fx, fy), step index and motion flag, and composes each into the studio
+frame:
+  - Studio canvas 1120 x 672; the Atlas card 1080 x 608 at (20, 16), 28 px header + 1080 x 580 viewport
+  - A 38 px footer below the card naming the current step, cross-faded between steps
+  - A smoothed virtual camera (critically damped) that follows the cursor's zoom target
+Then encodes them with gifski (palette per frame, dithered) at exactly the capture rate, loops forever, and
+reads the GIF back to check every frame delay is the same and to cut inspection sheets from what it holds.
 """
 
 from __future__ import annotations
@@ -37,7 +33,14 @@ VP_X = CARD_X
 VP_Y = CARD_Y + HDR_H  # 44
 VP_W = CARD_W  # 1080
 VP_H = CARD_H - HDR_H  # 580
-FPS = 30
+FPS = 25  # replaced by the spec's fps
+GIF_QUALITY = int(os.environ.get("GIF_QUALITY", "60"))
+# gifski's lossy LZW and motion smoothing (1-100, lower = smaller; empty turns them off).
+GIF_LOSSY = os.environ.get("GIF_LOSSY", "30") or None
+# The GIF is scaled from the 1120 px studio frame to this width. Measured on demo-field-viewpoints (595 frames):
+# 1120 q70/50 9.68 MB, 1120 q65/35 8.49 MB, 960 q60/30 6.28 MB; at 960 the UI text still reads in the docs card,
+# which shows it at about that width anyway.
+GIF_WIDTH = int(os.environ.get("GIF_WIDTH", "960"))
 
 
 def load_rgba(path: str) -> tuple[np.ndarray, np.ndarray]:
@@ -121,15 +124,16 @@ def main() -> None:
         sys.exit(2)
 
     spec = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    global FPS
+    FPS = int(spec.get("fps", FPS))
     frames_dir = Path(spec["framesDir"])
     frame_meta = spec["frameMeta"]
     bg_png = spec["bgPng"]
     rim_png = spec["rimPng"]
     pills_meta = spec["pills"]
-    out_mp4 = spec["outMp4"]
-    out_webp = spec.get("outWebp")
+    out_gif = spec["outGif"]
+    gifski = spec.get("gifski") or "gifski"
     inspect_dir = spec.get("inspectDir")
-    sheet_path = spec.get("sheetPath")
     name = spec["name"]
 
     n_frames = len(frame_meta)
@@ -145,41 +149,8 @@ def main() -> None:
     rim_rgb, rim_a = load_rgba(rim_png)
     pills = [load_rgba(pm["path"]) for pm in pills_meta]
 
-    # Stream true 24-bit RGB24 directly into libx264 H.264 MP4 (ZERO intermediate loss!)
-    os.makedirs(os.path.dirname(out_mp4), exist_ok=True)
-    mp4_proc = subprocess.Popen(
-        [
-            "ffmpeg",
-            "-y",
-            "-v",
-            "error",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgb24",
-            "-s",
-            f"{STUDIO_W}x{STUDIO_H}",
-            "-r",
-            str(FPS),
-            "-i",
-            "pipe:0",
-            "-c:v",
-            "libx264",
-            "-profile:v",
-            "high",
-            "-pix_fmt",
-            "yuv420p",
-            "-crf",
-            "24",
-            "-preset",
-            "slow",
-            "-movflags",
-            "+faststart",
-            out_mp4,
-        ],
-        stdin=subprocess.PIPE,
-    )
-    assert mp4_proc.stdin is not None
+    gif_frames = frames_dir.parent / "composed"
+    gif_frames.mkdir(parents=True, exist_ok=True)
 
     prog_y = CARD_Y + CARD_H - 3
     grad_x = np.linspace(0.0, 1.0, CARD_W, dtype=np.float32)
@@ -191,15 +162,6 @@ def main() -> None:
     cur_pill = beats[0] if beats else 0
     prev_pill = cur_pill
     fade_age = 12
-
-    # Native 1:1 inspection frame indices (early, mid-zoom/spotlight, late-beat3)
-    inspect_idxs = {
-        int(round(n_frames * 0.14)): "early",
-        int(round(n_frames * 0.48)): "mid",
-        int(round(n_frames * 0.86)): "late",
-    }
-    if inspect_dir:
-        os.makedirs(inspect_dir, exist_ok=True)
 
     # Frame-continuity verification metrics
     prev_vp: np.ndarray | None = None
@@ -264,68 +226,43 @@ def main() -> None:
             canvas = alpha_blend(canvas, pills[cur_pill][0], pills[cur_pill][1], 1.0)
 
         out_u8 = np.clip(canvas, 0, 255).astype(np.uint8)
-        mp4_proc.stdin.write(out_u8.tobytes())
+        cv2.imwrite(str(gif_frames / f"c_{i:05d}.png"), cv2.cvtColor(out_u8, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_PNG_COMPRESSION, 1])
 
-        if inspect_dir and i in inspect_idxs:
-            tag = inspect_idxs[i]
-            out_png = os.path.join(inspect_dir, f"{name}_{tag}_f{i:03d}.png")
-            cv2.imwrite(out_png, cv2.cvtColor(out_u8, cv2.COLOR_RGB2BGR))
+    os.makedirs(os.path.dirname(out_gif), exist_ok=True)
+    pngs = sorted(str(p) for p in gif_frames.glob("c_*.png"))
+    subprocess.check_call(
+        [gifski, "--quiet", "--fps", str(FPS), "--quality", str(GIF_QUALITY), "--repeat", "0",
+         "--width", str(GIF_WIDTH),
+         *(["--lossy-quality", GIF_LOSSY, "--motion-quality", GIF_LOSSY] if GIF_LOSSY else []),
+         "-o", out_gif, *pngs]
+    )
+    gif_bytes = os.path.getsize(out_gif)
 
-    mp4_proc.stdin.close()
-    rc = mp4_proc.wait()
-    if rc != 0:
-        raise RuntimeError(f"ffmpeg libx264 encode failed with code {rc}")
+    # Read the GIF back: gifski merges identical neighbouring frames into one longer frame, so every delay must
+    # be a whole number of frame times and the delays must add up to the captured length (nothing dropped).
+    from PIL import Image
 
-    mp4_bytes = os.path.getsize(out_mp4)
-
-    # Companion true 24-bit 30 FPS animated WebP (800x480) for ultra-snappy Markdown artifact embeds
-    webp_bytes = 0
-    if out_webp:
-        os.makedirs(os.path.dirname(out_webp), exist_ok=True)
-        subprocess.check_call(
-            [
-                "ffmpeg",
-                "-y",
-                "-v",
-                "error",
-                "-i",
-                out_mp4,
-                "-vf",
-                "scale=800:480:flags=lanczos",
-                "-c:v",
-                "libwebp_anim",
-                "-lossless",
-                "0",
-                "-q:v",
-                "82",
-                "-loop",
-                "0",
-                "-preset",
-                "default",
-                out_webp,
-            ]
+    with Image.open(out_gif) as im:
+        delays = []
+        for k in range(im.n_frames):
+            im.seek(k)
+            delays.append(im.info.get("duration"))
+        gif_size = im.size
+    want_ms = round(1000 / FPS)
+    uneven = sorted({d for d in delays if not d or d % want_ms})
+    if sum(delays) != n_frames * want_ms or uneven or gif_size != (GIF_WIDTH, round(STUDIO_H * GIF_WIDTH / STUDIO_W)):
+        raise RuntimeError(
+            f"{name}.gif: plays {sum(delays)} ms of {n_frames * want_ms}, delays not a multiple of {want_ms} ms: "
+            f"{uneven}, size {gif_size}"
         )
-        webp_bytes = os.path.getsize(out_webp)
 
-    # Extract 8-frame (4x2) contact sheet from the ACTUAL encoded MP4
-    if sheet_path:
-        os.makedirs(os.path.dirname(sheet_path), exist_ok=True)
-        idxs = [min(n_frames - 1, int(round(k * (n_frames - 1) / 7.0))) for k in range(8)]
-        sel_expr = "+".join(f"eq(n\\,{idx})" for idx in idxs)
+    # Inspection sheets cut from the GIF itself: every 6th frame (0.24 s at 25 fps), 4 x 4 tiles per sheet.
+    if inspect_dir:
+        os.makedirs(inspect_dir, exist_ok=True)
         subprocess.check_call(
-            [
-                "ffmpeg",
-                "-y",
-                "-v",
-                "error",
-                "-i",
-                out_mp4,
-                "-vf",
-                f"select='{sel_expr}',scale=560:336:flags=lanczos,tile=4x2",
-                "-frames:v",
-                "1",
-                sheet_path,
-            ]
+            ["ffmpeg", "-y", "-v", "error", "-i", out_gif, "-vf",
+             "select='not(mod(n\\,6))',scale=560:336:flags=lanczos,tile=4x4",
+             "-fps_mode", "passthrough", os.path.join(inspect_dir, f"{name}-sheet-%02d.png")]
         )
 
     eff_motion_fps = round(FPS * (1.0 - (motion_dups / motion_total)), 2) if motion_total > 0 else float(FPS)
@@ -333,13 +270,12 @@ def main() -> None:
     print(
         json.dumps(
             {
-                "width": STUDIO_W,
-                "height": STUDIO_H,
+                "width": gif_size[0],
+                "height": gif_size[1],
                 "frames": n_frames,
                 "fps": FPS,
                 "durationSec": round(n_frames / FPS, 2),
-                "mp4Bytes": mp4_bytes,
-                "webpBytes": webp_bytes,
+                "gifBytes": gif_bytes,
                 "motionFrames": motion_total,
                 "motionDups": motion_dups,
                 "maxConsecDupMotion": max_consec_dup_motion,

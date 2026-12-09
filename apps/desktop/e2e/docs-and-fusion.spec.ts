@@ -7,7 +7,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Locator } from "@playwright/test";
-import { DEMO, demoSettled, expect, expectNoOverflow, test } from "./bridge";
+import { DEMO, SETTLE, demoSettled, expect, expectNoOverflow, test } from "./bridge";
 import { buildCollapsedLabels, deviceIcon } from "../src/lib/shell/sidebarLabels";
 import type { Device } from "../src/lib/api/types";
 import { productBadge } from "../src/lib/devices/kinds";
@@ -239,18 +239,21 @@ test("Tools -> Docs mounts directly with 1 hierarchical collapsible tree (6 sect
   }
   await expect(docs.locator(".pd-sidebar .pd-nav-item")).toHaveCount(65);
 
-  // Start -> Overview renders all 4 real visuals (raze-hero, ui-devices, systemcore-hero, demo-fleet-overview.mp4)
+  // Start -> Overview renders all 4 real visuals (raze-hero, ui-devices, systemcore-hero, the demo-device-overview.gif walkthrough)
   await expect(docs.locator(".pd-article h1")).toHaveText("Welcome & Ecosystem Overview");
   await expectAllImagesLoaded(docs.locator(".pd-article"));
 
-  // Start -> Visual Walkthroughs renders all 19 focused studio 30 FPS MP4 cards and opens the video lightbox cleanly
+  // Start -> Visual Walkthroughs plays all 19 walkthroughs as GIFs (no video element left) and opens one full-size
   await docs.locator('.pd-sidebar [data-nav-page="visual-walkthroughs"]').click();
   await expect(docs.locator(".pd-article h1")).toContainText("Visual Walkthroughs");
-  await expect(docs.locator("figure.pd-media-card.is-video")).toHaveCount(19);
-  await expect(docs.locator('figure.pd-media-card.is-video video[src$=".mp4"]')).toHaveCount(19);
-  await docs.locator("figure.pd-media-card.is-video [data-zoom-src]").first().click();
-  await expect(docs.locator(".pd-lightbox.is-video")).toBeVisible();
-  await expect(docs.locator("[data-lb-video]")).toBeVisible();
+  await expect(docs.locator("figure.pd-media-card.is-gif")).toHaveCount(19);
+  await expect(docs.locator('figure.pd-media-card.is-gif img[src$=".gif"]')).toHaveCount(19);
+  await expect(docs.locator(".pd-article video")).toHaveCount(0);
+  const firstGif = docs.locator("figure.pd-media-card.is-gif img").first();
+  await expect.poll(() => firstGif.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth), SETTLE).toBe(960);
+  await docs.locator("figure.pd-media-card.is-gif [data-zoom-src]").first().click();
+  await expect(docs.locator(".pd-lightbox.is-gif")).toBeVisible();
+  await expect(docs.locator("[data-lb-img]")).toHaveAttribute("src", /demo-device-overview\.gif$/);
   await docs.locator("[data-lb-close]").click();
   await expect(docs.locator("[data-pd-lightbox]")).toBeHidden();
 

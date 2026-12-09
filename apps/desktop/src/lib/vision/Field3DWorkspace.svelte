@@ -4011,6 +4011,12 @@
           if (directTagSpace && liveFocusTagNode.visible) {
             ringMeta = { node: liveFocusTagNode };
           }
+          // How many field tags this frame draws, on the host for tests (written only when it changes).
+          {
+            let shown = 0;
+            if (tagsGroup.visible && worldRoot.visible) for (const meta of tagMeta.values()) if (meta.node.visible) shown++;
+            if (hostEl && hostEl.dataset.tagsShown !== String(shown)) hostEl.dataset.tagsShown = String(shown);
+          }
 
           if (ringMeta) {
             focusRingGroup.visible = true;

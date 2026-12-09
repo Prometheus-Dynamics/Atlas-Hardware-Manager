@@ -540,7 +540,10 @@ impl Journal {
             "detections": [{
                 "id": TAG_ID, "family": active.family, "hamming": 0, "decision_margin": 61.5, "corners": corners,
             }],
-            "poses": [{ "id": TAG_ID, "pose": { "translation": [r(0.25 * phase.sin()), -0.05, 1.5] } }],
+            // The camera-to-tag pose as Eidos's AprilTag export writes it: translation and `quat` [w, x, y, z] in the
+            // tag's own axes (+x right, +y down, +z into the tag). The simulated tag faces the camera head-on, so the
+            // rotation is the identity; without one Atlas cannot place the robot on the field.
+            "poses": [{ "id": TAG_ID, "pose": { "translation": [r(0.25 * phase.sin()), -0.05, 1.5], "quat": [1.0, 0.0, 0.0, 0.0] } }],
         });
         if self.active_runs.len() > 1 {
             let runs: Vec<Value> = self
@@ -570,8 +573,8 @@ impl Journal {
                 "height": height,
                 "timing_us": { "prep": 92, "h2d": 70, "infer": 9090, "d2h": 1, "post": 6 },
                 "classes": [
-                    { "class_id": 0, "label": "coral", "confidence": 0.91 },
-                    { "class_id": 1, "label": "algae", "confidence": 0.07 }
+                    { "class_id": 0, "label": "fuel", "confidence": 0.91 },
+                    { "class_id": 1, "label": "robot", "confidence": 0.07 }
                 ]
             });
         }

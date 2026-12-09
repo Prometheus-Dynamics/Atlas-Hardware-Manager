@@ -56,6 +56,36 @@ function pngBufferToWebp(pngBuf, webpPath, quality = 86) {
   }
 }
 
+async function bridgeCall(baseUrl, name, args) {
+  const reply = await (
+    await fetch(`${baseUrl}/call`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: baseUrl },
+      body: JSON.stringify({ name, args: args ?? null }),
+    })
+  ).json();
+  if (reply.error !== undefined) throw new Error(`${name}: ${reply.error}`);
+  return reply.ok;
+}
+
+/** Gives the demo board its vision catalog and starts its stored AprilTag pipeline. */
+async function startLiveTags(page, baseUrl, boardId) {
+  const id = decodeURIComponent(boardId);
+  await bridgeCall(baseUrl, "sim.node", { helios_catalog: 3, styx: false });
+  let offered = false;
+  for (let i = 0; i < 100 && !offered; i++) {
+    const offers = await bridgeCall(baseUrl, "board.helios.offers", { id }).catch(() => null);
+    offered = Boolean(offers?.calls?.includes("board.pipeline.activate"));
+    if (!offered) await new Promise((r) => setTimeout(r, 150));
+  }
+  if (!offered) throw new Error("the demo board never offered board.pipeline.activate");
+  await page.goto(`${baseUrl}/#/board/${boardId}?tab=pipelines`);
+  const row = page.locator('[data-workspace="pipelines"] .pipe-list .pipe-wrap', { hasText: "sim-apriltag" });
+  await row.locator(".pipe-item").click({ timeout: 15000 });
+  await row.getByRole("button", { name: "Activate" }).click();
+  await row.locator(".state-pill.running").waitFor({ state: "visible", timeout: 15000 });
+}
+
 async function startBridge(dataDir) {
   const bin = findBridgeBin();
   const distDir = join(desktopRoot, "dist");
@@ -146,14 +176,18 @@ async function captureAtlasScreenshots(browser) {
 
   try {
     console.log("Capturing 9 real Atlas UI screenshots...");
+    // The board's stored AprilTag pipeline runs from the start, so Pipelines shows a live run and the field shots
+    // show a seen tag and a localized robot rather than empty states.
+    await startLiveTags(page, bridge.url, boardId);
     await page.goto(`${bridge.url}/#/devices`);
     await waitSettled(page);
     await page.waitForTimeout(350);
     pngBufferToWebp(await page.screenshot(), join(outDir, "ui-devices.webp"));
 
     // Cameras
+    // Cameras live under Cameras & Pipelines now (its Cameras mode).
     await page.goto(`${bridge.url}/#/board/${boardId}?tab=cameras`);
-    await page.waitForSelector('[data-workspace="cameras"]', { timeout: 15000 });
+    await page.waitForSelector('[data-workspace="cameras"], [data-workspace="pipelines"]', { timeout: 15000 });
     await page.waitForTimeout(600);
     pngBufferToWebp(await page.screenshot(), join(outDir, "ui-cameras.webp"));
 
@@ -173,10 +207,11 @@ async function captureAtlasScreenshots(browser) {
     await page.waitForTimeout(550);
     pngBufferToWebp(await page.screenshot(), join(outDir, "ui-pipelines.webp"));
 
-    // Localization — Field Space
-    await page.goto(`${bridge.url}/#/board/${boardId}?tab=field`);
+    // Localization — Field Space: the official REBUILT field with the seen tag and the robot placed from it.
+    await page.goto(`${bridge.url}/#/board/${boardId}?tab=results`);
     await page.waitForSelector('[data-workspace="field"] canvas', { timeout: 15000 });
-    await page.waitForTimeout(900);
+    await page.locator('[data-workspace="field"]').getByText(/^X \d/).first().waitFor({ state: "visible", timeout: 15000 });
+    await page.waitForTimeout(2500);
     pngBufferToWebp(await page.screenshot(), join(outDir, "ui-localization-field.webp"));
 
     // Localization — Robot Space
@@ -186,7 +221,7 @@ async function captureAtlasScreenshots(browser) {
     pngBufferToWebp(await page.screenshot(), join(outDir, "ui-localization-robot.webp"));
 
     // Depth & 3D Map Studio
-    await page.goto(`${bridge.url}/#/board/${boardId}?tab=depth3d`);
+    await page.locator('[data-results-mode="depth"]').click();
     await page.waitForSelector('[data-workspace="depth3d"]', { timeout: 15000 });
     await page.waitForTimeout(900);
     pngBufferToWebp(await page.screenshot(), join(outDir, "ui-depth3d.webp"));

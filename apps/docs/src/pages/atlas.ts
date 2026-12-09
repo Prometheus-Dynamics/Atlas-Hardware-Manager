@@ -119,13 +119,13 @@ export const ATLAS_PAGES: DocPage[] = [
 </ul>`,
         media: [
           {
-            file: "demo-device-overview.mp4",
+            file: "demo-device-overview.gif",
             alt: "Open Raze from the fleet sidebar, inspect live vitals sparklines, and orbit the 3D IMU",
             caption: "Walkthrough — Open Raze from the fleet sidebar, inspect live vitals, and orbit the 3D IMU pose.",
             badge: "Walkthrough · Board Overview",
           },
           {
-            file: "demo-quick-jump.mp4",
+            file: "demo-quick-jump.gif",
             alt: "Open Ctrl+K Quick Jump command palette, type led, and jump straight to LED Studio",
             caption: "Walkthrough — Press Ctrl+K from anywhere in Atlas to jump instantly to any device, workspace, or tool.",
             badge: "Walkthrough · Quick Jump",
@@ -177,7 +177,7 @@ export const ATLAS_PAGES: DocPage[] = [
 </ol>`,
         media: [
           {
-            file: "demo-camera-exposure.mp4",
+            file: "demo-camera-exposure.gif",
             alt: "Tune exposure and gain controls live on the 2026 REBUILT Blue Hub camera feed",
             caption: "Walkthrough — Tune manual exposure & pipeline controls live on the FRC 2026 REBUILT™ Blue Hub camera feed.",
             badge: "Walkthrough · Exposure & Controls",
@@ -401,13 +401,13 @@ styx-record replay \\
 </ol>`,
         media: [
           {
-            file: "demo-charuco-print.mp4",
+            file: "demo-charuco-print.gif",
             alt: "Open Board & Resolution in Calibration Studio to preview, export SVG, or print a 100%-scale ChArUco target",
             caption: "Walkthrough — Configure & print a 100%-scale PD-CH-9×6 ChArUco calibration target directly from Atlas.",
             badge: "Walkthrough · ChArUco Target",
           },
           {
-            file: "demo-charuco-capture.mp4",
+            file: "demo-charuco-capture.gif",
             alt: "Tilt 3D ChArUco board with 40/40 emerald saddle corners and fill all 9 spatial coverage zones",
             caption: "Walkthrough — Sweep 3D-tilted ChArUco poses across all 9 spatial coverage zones for sub-0.25 px RMS intrinsics.",
             badge: "Walkthrough · 9-Zone Capture",
@@ -569,7 +569,7 @@ styx-record replay \\
 </ul>`,
         media: [
           {
-            file: "demo-robot-mount.mp4",
+            file: "demo-robot-mount.gif",
             alt: "Adjust WPILib FLU camera pitch on the 3D swerve robot rig, watch the frustum tilt live, and save to Raze",
             caption: "Walkthrough — Tune WPILib FLU camera pitch on the 3D robot rig, verify the live frustum tilt, and save onto Raze.",
             badge: "Walkthrough · 3D Robot Rig",
@@ -687,7 +687,7 @@ styx-record replay \\
 </ol>`,
         media: [
           {
-            file: "demo-switch-pipeline.mp4",
+            file: "demo-switch-pipeline.gif",
             alt: "Switch live from 2026 REBUILT Blue Hub AprilTag tracking to FUEL and Robot detection with 1 click",
             caption: "Walkthrough — Switch active vision pipelines live and watch the FRC 2026 REBUILT™ camera feed and Live Output update immediately.",
             badge: "Walkthrough · Switch Pipeline",
@@ -837,13 +837,13 @@ styx-record replay \\
 </ul>`,
         media: [
           {
-            file: "demo-graph-editor.mp4",
+            file: "demo-graph-editor.gif",
             alt: "Switch from Simple View to the visual DAG Graph Editor and inspect typed nodes and wires",
             caption: "Walkthrough — Switch from Simple View to the visual DAG Graph Editor and inspect typed nodes & parameters.",
             badge: "Walkthrough · Graph Editor",
           },
           {
-            file: "demo-graph-heatmap.mp4",
+            file: "demo-graph-heatmap.gif",
             alt: "Enable Microsecond Heatmap profiler inside Graph Editor to inspect per-node timing budgets",
             caption: "Walkthrough — Enable the Microsecond Heatmap profiler to inspect per-node avg/p50/p90/p99/max timing budgets.",
             badge: "Walkthrough · Heatmap Profiler",
@@ -884,7 +884,7 @@ styx-record replay \\
 </ul>`,
         media: [
           {
-            file: "demo-ai-deploy-model.mp4",
+            file: "demo-ai-deploy-model.gif",
             alt: "Open /data/models AI Model Manager and deploy YOLOv8n INT8 for live yellow FUEL and robot detection",
             caption: "Walkthrough — Open /data/models Manager and deploy YOLOv8n INT8 with 1-click Run on Camera for live yellow FUEL & robot detection.",
             badge: "Walkthrough · AI Models",
@@ -1018,19 +1018,19 @@ curl -s http://raze-front.local:5800/api/models | jq .`,
 </div>`,
         media: [
           {
-            file: "demo-field-orbit.mp4",
+            file: "demo-field-orbit.gif",
             alt: "Orbit the official 3D FRC 2026 REBUILT field with 32 official AprilTags, Hubs, Bumps, Trenches, and yellow FUEL balls",
             badge: "Walkthrough · 2026 REBUILT Field",
             caption: "Walkthrough — Orbit the official 16.541 × 8.069 m FRC 2026 REBUILT™ 3D field with all 32 official AprilTags.",
           },
           {
-            file: "demo-field-viewpoints.mp4",
+            file: "demo-field-viewpoints.gif",
             alt: "Cycle between FRC 2026 REBUILT Field, Robot Space, Hub Tag #20 Space, and Camera POV",
             badge: "Walkthrough · Viewpoints",
             caption: "Walkthrough — Switch cleanly between 2026 REBUILT Field, Robot Space, Tag Space (Hub #20), and Camera POV.",
           },
           {
-            file: "demo-3d-measure.mp4",
+            file: "demo-3d-measure.gif",
             alt: "Interactive 3D Tape Measure tool on the official 2026 REBUILT field showing dual metric/imperial distance and ΔX/ΔY/ΔZ readout",
             badge: "Walkthrough · 3D Measure (M)",
             caption: "Walkthrough — Press M or click Measure to snap onto AprilTags, Robot, field CAD, or Floor for live 3D, 2D & ΔXYZ distances.",
@@ -1231,13 +1231,13 @@ public final class VisionFusion {
 </ul>`,
         media: [
           {
-            file: "demo-depth-pointcloud.mp4",
-            alt: "Switch from metric Turbo Depth Overlay to 3D Point Cloud and orbit the REBUILT Hub, Bump, and swerve robot",
-            badge: "Walkthrough · 3D Point Cloud",
-            caption: "Walkthrough — Switch from metric Turbo Depth Overlay to 3D Point Cloud and orbit the FRC 2026 REBUILT™ Hub, Bumps & robot.",
+            file: "demo-depth-split.gif",
+            alt: "Open 3D Depth on a live stereo depth run, switch to Split View to see the depth image beside its 3D point cloud, and orbit the cloud of the REBUILT Hub, bump and robot",
+            badge: "Walkthrough · 3D Depth",
+            caption: "Walkthrough — Split View shows the depth image beside its live 3D point cloud; drag to orbit the FRC 2026 REBUILT™ Hub, bump & robot.",
           },
           {
-            file: "demo-results-split.mp4",
+            file: "demo-results-split.gif",
             alt: "Switch Results into Split mode comparing 2026 REBUILT 3D Field and 3D Depth side-by-side",
             badge: "Walkthrough · Split View",
             caption: "Walkthrough — Enable Split mode to compare the 2026 REBUILT 3D Field and 3D Depth side-by-side.",
@@ -1320,7 +1320,7 @@ end_header
 </div>`,
         media: [
           {
-            file: "demo-led-studio.mp4",
+            file: "demo-led-studio.gif",
             alt: "Animated walkthrough of Pro LED Studio 16-LED ring patterns, Alliance Split, Timeline, and live Apply",
             badge: "Walkthrough · LED Studio",
             caption: "Walkthrough — Preview Rainbow Wave, Comet, and Alliance Split shaders on the 16-LED ring, inspect Timeline sequencing, and Apply live to hardware.",
@@ -1403,7 +1403,7 @@ atlas leds raze-front dark`,
 </div>`,
         media: [
           {
-            file: "demo-telemetry-grid.mp4",
+            file: "demo-telemetry-grid.gif",
             alt: "Animated walkthrough of Telemetry Grid Drive and Vision dashboards, Topics drawer, and live hardware charts",
             badge: "Walkthrough · Telemetry Grid",
             caption: "Walkthrough — Monitor Drive & Vision dashboards in Telemetry Grid, add live topics/widgets, and inspect high-rate hardware charts with crosshair hover.",
@@ -1490,7 +1490,7 @@ atlas leds raze-front dark`,
 </div>`,
         media: [
           {
-            file: "demo-diagnostics-bundle.mp4",
+            file: "demo-diagnostics-bundle.gif",
             alt: "Open System menu Logs to inspect live systemd unit logs and export a 1-click Diagnostics Bundle (.zip)",
             badge: "Walkthrough · Logs & Diagnostics",
             caption: "Walkthrough — Open System ▾ → Logs to inspect real-time systemd unit output and export a 1-click offline Diagnostics Bundle (.zip).",

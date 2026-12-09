@@ -1,22 +1,19 @@
 #!/usr/bin/env node
-// Cinema-grade v3 30.00 FPS Prometheus Atlas Walkthrough Video Generator.
+// Prometheus Atlas docs walkthroughs, as animated GIFs.
 //
-// Architecture:
 //   - Real hardware GPU Chromium (--use-gl=angle --use-angle=gl; asserts NOT SwiftShader)
-//   - Deterministic 30.00 FPS lossless PNG frame capture via CDP Page.captureScreenshot
-//     (ZERO Playwright recordVideo VP8 blur, ZERO dropped frames, ZERO resampling!)
-//   - Real Three.js PBR 3D simulated FRC 2026 arena vision cameras (AprilTag Reef,
-//     YOLOv8n Coral/Algae/Robot, dense 26k-pt Turbo 3D Depth, 3D-lit ChArUco 9x6 board)
-//   - Screen-Studio dynamic camera zoom & mouse follow (1440x774 -> 1080x580 card inside
-//     1120x672 studio frame with dedicated 38px bottom footer BELOW the Atlas card)
-//   - High-contrast 38px cursor (+6px,+4px lower-right hover offset so button text stays
-//     unobstructed), crimson halo, pre-click spotlight + dimming scrim + floating action chip
-//   - Outputs crisp H.264 MP4s (apps/docs/public/media/demo-*.mp4) + companion 30 FPS
-//     animated WebPs (/mnt/nvme-wd/agy/target/atlas/walkthrough-webp/demo-*.webp)
+//   - Deterministic 25 FPS lossless PNG frames via CDP Page.captureScreenshot. 25 FPS because a GIF frame
+//     delay is whole centiseconds: 4 cs per frame is exact, 30 FPS (3.33 cs) would play unevenly.
+//   - Simulated FRC 2026 REBUILT camera feeds (sim-frc-camera.mjs: the official field CAD, 2026 tag map,
+//     FUEL & robot detection, stereo depth, a ChArUco board), never a bench camera
+//   - The camera follows the cursor (zoom toward it), every click target is highlighted before the click,
+//     and each result is held long enough to read (PACE below)
+//   - 1440x774 Atlas viewport -> 1080x580 card inside a 1120x672 studio frame with a step footer
+//   - Encoded with gifski (compose-studio-video.py) to apps/docs/public/media/demo-*.gif
 //
 // Usage:
 //   node apps/docs/scripts/capture-gifs.mjs
-//   node apps/docs/scripts/capture-gifs.mjs --only demo-cameras-controls,demo-ai-models --inspect /path/to/inspect
+//   node apps/docs/scripts/capture-gifs.mjs --only demo-quick-jump,demo-depth-split --inspect /path/to/inspect
 
 import { spawn, execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -39,7 +36,6 @@ const argVal = (flag) => {
 const onlyArg = argVal("--only");
 const onlySet = onlyArg ? new Set(onlyArg.split(",").map((s) => s.trim()).filter(Boolean)) : null;
 const inspectDir = argVal("--inspect") || null;
-const webpDir = argVal("--webp-dir") || "/mnt/nvme-wd/agy/target/atlas/walkthrough-webp";
 
 const targetRoot = process.env.CARGO_TARGET_DIR || "/mnt/nvme-wd/agy/target/atlas";
 const bridgeBin = process.env.ATLAS_UI_BRIDGE || join(targetRoot, "ui-bridge/atlas-ui-bridge");
@@ -50,7 +46,6 @@ if (!existsSync(bridgeBin)) throw new Error(`Missing atlas-ui-bridge binary at $
 if (!existsSync(join(distDir, "index.html"))) throw new Error(`Missing built Atlas UI at ${distDir}`);
 
 mkdirSync(outDir, { recursive: true });
-mkdirSync(webpDir, { recursive: true });
 if (inspectDir) mkdirSync(inspectDir, { recursive: true });
 
 const requireFromDesktop = createRequire(join(desktopDir, "package.json"));
@@ -66,8 +61,13 @@ const CARD_H = 608;
 const HDR_H = 28;
 const ATLAS_W = 1440; // 1.333x supersampled over 1080x580 card viewport
 const ATLAS_H = 774;
-const FPS = 30;
+const FPS = 25;
 const DT = 1 / FPS;
+// Pacing, on the frame counts the scenarios name: cursor glides and drags take MOVE times as many frames,
+// highlights before a click and the holds on a result take HOLD times as many, and every walkthrough ends on
+// END_HOLD_FRAMES of its final state before it loops.
+const PACE = { move: 1.2, hold: 1.5 };
+const END_HOLD_FRAMES = 50;
 const DEMO_BOARD_ID = "simulated:0123456789abcdef";
 
 function buildSimFrcBundle() {
@@ -513,13 +513,23 @@ class DeterministicDirector {
     this.frameIdx += 1;
   }
 
+  mv(n) {
+    return Math.max(1, Math.round(n * PACE.move));
+  }
+
+  hd(n) {
+    return Math.max(1, Math.round(n * PACE.hold));
+  }
+
   async holdFrames(nFrames, { motion = false } = {}) {
+    nFrames = this.hd(nFrames);
     for (let i = 0; i < nFrames; i++) {
       await this.stepFrame({ motion });
     }
   }
 
   async zoomOut(nFrames = 60) {
+    nFrames = this.hd(nFrames);
     this.curZoom = 1.0;
     this.curFx = ATLAS_W * 0.5;
     this.curFy = ATLAS_H * 0.5;
@@ -529,6 +539,7 @@ class DeterministicDirector {
   }
 
   async moveTo(tx, ty, nFrames = 26, { followZoom = null } = {}) {
+    nFrames = this.mv(nFrames);
     const sx = this.curX;
     const sy = this.curY;
     const dx = tx - sx;
@@ -574,7 +585,7 @@ class DeterministicDirector {
     return null;
   }
 
-  // Screen-Studio signature move at locked 30.00 FPS (calm v3.1 teaching pace):
+  // The signature click (frame counts before PACE):
   // 1. Glide cursor smoothly (~0.85s) to lower-right hover point (+6px, +4px) while gently zooming in
   // 2. Fade in vivid crimson spotlight + dimming scrim + obsidian action chip and hold ~1.1s before clicking
   // 3. Visible press + flash + deterministic dual concentric crimson ripples (~0.40s) + real Playwright click
@@ -582,10 +593,11 @@ class DeterministicDirector {
   async focusAndClick(
     locator,
     chipLabel,
-    { zoom = 1.44, moveFrames = 26, preHoldFrames = 34, afterFrames = 12, zoomOutAfter = true, revealFrames = 60 } = {},
+    { zoom = 1.44, moveFrames = 26, preHoldFrames = 34, afterFrames = 12, zoomOutAfter = true, revealFrames = 60, beforeClick = null } = {},
   ) {
     const box = await this.boxOf(locator);
     if (!box) return false;
+    preHoldFrames = this.hd(preHoldFrames);
 
     // Click exact button center, but hover cursor slightly lower-right (+6,+4) so label stays 100% legible!
     const cx = box.x + box.width * 0.5;
@@ -616,6 +628,7 @@ class DeterministicDirector {
       },
       [hx, hy, box, chipLabel, this.simTime],
     );
+    if (beforeClick) await beforeClick();
     await this.page.mouse.click(cx, cy);
     await this.stepFrame({ motion: true, settleRafs: 2 });
     await this.stepFrame({ motion: true });
@@ -643,9 +656,38 @@ class DeterministicDirector {
     if (zoomOutAfter) {
       await this.zoomOut(revealFrames);
     } else {
-      await this.holdFrames(5, { motion: false });
+      await this.holdFrames(4, { motion: false });
     }
     return true;
+  }
+
+  // A click on a point of a canvas (no element to name): the cursor glides there, a small ring and the chip
+  // mark the point before the press, then the click.
+  async pointClick(x, y, chipLabel, { moveFrames = 24, preHoldFrames = 24, afterFrames = 14 } = {}) {
+    await this.moveTo(x, y, moveFrames);
+    const box = { x: x - 14, y: y - 14, width: 28, height: 28 };
+    const pre = this.hd(preHoldFrames);
+    for (let i = 1; i <= pre; i++) {
+      await this.page.evaluate(([r, l, o]) => window.__pdDirector?.setSpotlight(r, l, o, false), [box, chipLabel, Math.min(1, i / 5)]);
+      await this.stepFrame({ motion: i <= 5 });
+    }
+    await this.page.evaluate(
+      ([px, py, r, l, tNow]) => {
+        window.__pdDirector?.setPos(px, py, true, false);
+        window.__pdDirector?.setSpotlight(r, l, 1.0, true);
+        window.__pdDirector?.spawnDualRipples(px, py, tNow);
+      },
+      [x, y, box, chipLabel, this.simTime],
+    );
+    await this.page.mouse.click(x, y);
+    await this.stepFrame({ motion: true, settleRafs: 2 });
+    await this.stepFrame({ motion: true });
+    await this.page.evaluate(([px, py]) => window.__pdDirector?.setPos(px, py, false, false), [x, y]);
+    for (let i = 0; i < afterFrames; i++) {
+      await this.page.evaluate(([r, l, o]) => window.__pdDirector?.setSpotlight(r, l, o, false), [box, chipLabel, 0.85 * (1 - (i + 1) / afterFrames)]);
+      await this.stepFrame({ motion: true });
+    }
+    await this.page.evaluate(() => window.__pdDirector?.setSpotlight(null, "", 0, false));
   }
 
   async highlightHover(
@@ -655,6 +697,7 @@ class DeterministicDirector {
   ) {
     const box = await this.boxOf(locator);
     if (!box) return false;
+    holdFrames = this.hd(holdFrames);
     const hx = Math.min(box.x + box.width - 4, box.x + box.width * 0.5 + 6);
     const hy = Math.min(box.y + box.height - 3, box.y + box.height * 0.5 + 4);
     await this.moveTo(hx, hy, moveFrames, { followZoom: zoom });
@@ -675,12 +718,26 @@ class DeterministicDirector {
     return true;
   }
 
-  async dragCanvas(locator, dx, dy, { moveFrames = 24, dragFrames = 56, afterFrames = 14, simDepthOrbit = false } = {}) {
+  async dragCanvas(
+    locator,
+    dx,
+    dy,
+    { moveFrames = 24, dragFrames = 56, afterFrames = 14, simDepthOrbit = false, label = "Drag to orbit", fx = 0.48, fy = 0.52 } = {},
+  ) {
     const box = await this.boxOf(locator);
     if (!box) return false;
-    const sx = box.x + box.width * 0.48;
-    const sy = box.y + box.height * 0.52;
+    dragFrames = this.mv(dragFrames);
+    const sx = box.x + box.width * fx;
+    const sy = box.y + box.height * fy;
     await this.moveTo(sx, sy, moveFrames, { followZoom: 1.0 });
+    // The press is marked before it starts, as a click is.
+    const mark = { x: sx - 16, y: sy - 16, width: 32, height: 32 };
+    const pre = this.hd(18);
+    for (let i = 1; i <= pre; i++) {
+      await this.page.evaluate(([r, l, o]) => window.__pdDirector?.setSpotlight(r, l, o, false), [mark, label, Math.min(1, i / 5)]);
+      await this.stepFrame({ motion: i <= 5 });
+    }
+    await this.page.evaluate(() => window.__pdDirector?.setSpotlight(null, "", 0, false));
 
     if (!simDepthOrbit) {
       await this.page.mouse.down();
@@ -703,7 +760,8 @@ class DeterministicDirector {
             window.__pdFrcSim.state.orbitPitch = Math.max(0.14, Math.min(0.95, window.__pdFrcSim.state.orbitPitch + dPitch));
           }
         },
-        [px, py, (u - prevU) * 1.25, (u - prevU) * -0.10, simDepthOrbit],
+        // The simulated cloud turns with the drag, about 0.2 degree per pixel, as Atlas's own orbit does.
+        [px, py, (u - prevU) * dx * 0.0035, (u - prevU) * dy * 0.0035, simDepthOrbit],
       );
       prevU = u;
       await this.stepFrame({ motion: true, settleRafs: 1 });
@@ -720,12 +778,11 @@ class DeterministicDirector {
   }
 
   async typeText(text, framesPerChar = 3) {
+    framesPerChar = this.mv(framesPerChar);
     for (const ch of text) {
       await this.page.keyboard.type(ch);
       await this.stepFrame({ motion: true });
-      if (framesPerChar > 1) {
-        await this.holdFrames(framesPerChar - 1, { motion: false });
-      }
+      for (let i = 1; i < framesPerChar; i++) await this.stepFrame({ motion: false });
     }
   }
 }
@@ -734,6 +791,48 @@ async function waitAppReady(page) {
   await page.waitForSelector("aside.side a.nav .dot", { timeout: 15000 });
   await page.waitForFunction(() => document.querySelectorAll("aside.side a.nav .dot").length >= 5, { timeout: 15000 });
   await page.waitForTimeout(350);
+}
+
+/** A call on the bridge's simulated world, as the e2e tests make (e2e/bridge.ts). */
+async function bridgeCall(baseUrl, name, args) {
+  const reply = await (
+    await fetch(`${baseUrl}/call`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: baseUrl },
+      body: JSON.stringify({ name, args: args ?? null }),
+    })
+  ).json();
+  if (reply.error !== undefined) throw new Error(`${name}: ${reply.error}`);
+  return reply.ok;
+}
+
+/** Gives the demo board a vision catalog, so the 3D Depth page can start a real depth run: Atlas's own
+ *  status, legend and HUD then describe a live stream, under the simulated camera picture. */
+async function enableBoardVision(baseUrl) {
+  await bridgeCall(baseUrl, "sim.node", { helios_catalog: 3, styx: false });
+  for (let i = 0; i < 100; i++) {
+    const offers = await bridgeCall(baseUrl, "board.helios.offers", { id: DEMO_BOARD_ID }).catch(() => null);
+    if (offers?.calls?.includes("board.pipeline.activate")) return;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error("the demo board never offered board.pipeline.activate");
+}
+
+/** Starts the board's stored AprilTag pipeline (off camera, before the walkthrough begins), so the 3D field shows a
+ *  live tag, a localized robot and its trail rather than an empty state. */
+async function startLiveTags(page, baseUrl) {
+  await enableBoardVision(baseUrl);
+  await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=pipelines`);
+  const row = page.locator('[data-workspace="pipelines"] .pipe-list .pipe-wrap', { hasText: "sim-apriltag" });
+  await row.locator(".pipe-item").click({ timeout: 15000 });
+  await row.getByRole("button", { name: "Activate" }).click();
+  await row.locator(".state-pill.running").waitFor({ state: "visible", timeout: 15000 });
+}
+
+async function startLiveDepth(page) {
+  const ws = page.locator('[data-workspace="depth3d"]');
+  await ws.locator('[data-depth-preset="stereo-depth-live"]').click();
+  await ws.locator('[data-depth-status="live"]').waitFor({ state: "visible", timeout: 15000 });
 }
 
 async function mountSimCamera(page, simBundleJs, mode) {
@@ -745,7 +844,7 @@ async function mountSimCamera(page, simBundleJs, mode) {
 }
 
 // ---------------------------------------------------------------------------
-// 18 Focused Single-Purpose Walkthroughs @ Locked 30.00 FPS (~8.0-10.0s each)
+// 19 focused single-purpose walkthroughs
 // Rule: ONE unmistakable, visually obvious action per clip, calm teaching pace,
 // 100% official FRC 2026 REBUILT™ (16.541 x 8.069 m, 32 tags, Hubs, Bumps,
 // Trenches, Towers, Depots, yellow FUEL balls).
@@ -819,47 +918,14 @@ const SCENARIOS = [
 
       dir.beat(2, 2, "Click Activate to switch live to FUEL & Robot detection");
       const activateBtn = page.locator('[data-workspace="pipelines"] button', { hasText: /Activate/i }).first();
-      if (await activateBtn.count()) {
-        const box = await dir.boxOf(activateBtn);
-        if (box) {
-          const cx = box.x + box.width * 0.5;
-          const cy = box.y + box.height * 0.5;
-          const hx = Math.min(box.x + box.width - 4, cx + 6);
-          const hy = Math.min(box.y + box.height - 3, cy + 4);
-          await dir.moveTo(hx, hy, 26, { followZoom: 1.45 });
-          for (let i = 1; i <= 34; i++) {
-            const op = Math.min(1, i / 5);
-            await page.evaluate(([r, l, o]) => window.__pdDirector?.setSpotlight(r, l, o, false), [box, "Activate FUEL & Robot", op]);
-            await dir.stepFrame({ motion: true });
-          }
-          await page.evaluate(
-            ([px, py, r, l, tNow]) => {
-              window.__pdDirector?.setPos(px, py, true, false);
-              window.__pdDirector?.setSpotlight(r, l, 1.0, true);
-              window.__pdDirector?.spawnDualRipples(px, py, tNow);
-              window.__pdFrcSim?.switchMode("ai-models");
-            },
-            [hx, hy, box, "Activate FUEL & Robot", dir.simTime],
-          );
-          await page.mouse.click(cx, cy);
-          await dir.stepFrame({ motion: true, settleRafs: 2 });
-          await dir.stepFrame({ motion: true });
-          await dir.stepFrame({ motion: true });
-          await page.evaluate(([px, py, r, l]) => {
-            window.__pdDirector?.setPos(px, py, false, false);
-            window.__pdDirector?.setSpotlight(r, l, 0.85, false);
-          }, [hx, hy, box, "Activate FUEL & Robot"]);
-          for (let i = 0; i < 9; i++) {
-            const fadeOut = Math.max(0, 0.85 * (1 - (i + 1) / 9));
-            await page.evaluate(([r, l, o]) => window.__pdDirector?.setSpotlight(r, l, o, false), [box, "Activate FUEL & Robot", fadeOut]);
-            await dir.stepFrame({ motion: true });
-          }
-          await page.evaluate(() => window.__pdDirector?.setSpotlight(null, "", 0, false));
-          await dir.zoomOut(86);
-        }
-      } else {
-        await dir.holdFrames(86, { motion: true });
-      }
+      const clicked = await dir.focusAndClick(activateBtn, "Activate FUEL & Robot", {
+        zoom: 1.45,
+        moveFrames: 26,
+        preHoldFrames: 34,
+        revealFrames: 86,
+        beforeClick: () => page.evaluate(() => window.__pdFrcSim?.switchMode("ai-models")),
+      });
+      if (!clicked) await dir.holdFrames(86, { motion: true });
     },
   },
 
@@ -885,7 +951,7 @@ const SCENARIOS = [
         const ex = box.x + box.width * 0.84;
         const cy = box.y + box.height * 0.5;
         await dir.moveTo(sx, cy, 26, { followZoom: 1.44 });
-        for (let i = 1; i <= 32; i++) {
+        for (let i = 1, n = dir.hd(32); i <= n; i++) {
           const op = Math.min(1, i / 5);
           await page.evaluate(([r, l, o]) => window.__pdDirector?.setSpotlight(r, l, o, false), [box, "Adjust Exposure / Gain", op]);
           await dir.stepFrame({ motion: true });
@@ -898,7 +964,7 @@ const SCENARIOS = [
           window.__pdDirector?.spawnDualRipples(px, py, tNow);
         }, [sx, cy, box, "Adjust Exposure / Gain", dir.simTime]);
 
-        const slideFrames = 42;
+        const slideFrames = dir.mv(42);
         for (let i = 1; i <= slideFrames; i++) {
           const u = easeInOutCubic(i / slideFrames);
           const px = sx + (ex - sx) * u;
@@ -997,8 +1063,7 @@ const SCENARIOS = [
       }
       const doneBtn = page.locator("[data-models-modal] button", { hasText: /^Done$/ }).first();
       if (await doneBtn.isVisible().catch(() => false)) {
-        await doneBtn.click();
-        await page.waitForTimeout(120);
+        await dir.focusAndClick(doneBtn, "Done", { zoom: 1.4, moveFrames: 22, preHoldFrames: 26, revealFrames: 20 });
       }
       await dir.holdFrames(82, { motion: true });
     },
@@ -1010,12 +1075,14 @@ const SCENARIOS = [
     badge: "RESULTS · FRC 2026 REBUILT 3D FIELD",
     hasRealTimeAnim: true,
     run: async (page, dir, baseUrl) => {
+      await startLiveTags(page, baseUrl);
       await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=results`);
       await page.waitForSelector('[data-results-pane="field"] canvas', { timeout: 15000 });
+      await page.locator('[data-workspace="field"]').getByText(/^X \d/).first().waitFor({ state: "visible", timeout: 15000 });
       await page.waitForTimeout(1150);
       await dir.begin(640, 390);
 
-      dir.beat(1, 1, "Orbit the official 2026 FRC REBUILT field — 32 tags, Hubs, Bumps & FUEL");
+      dir.beat(1, 1, "Orbit the official 2026 REBUILT field: 32 tags, the robot localized live from tag 7");
       await dir.holdFrames(36);
       const canvas = page.locator('[data-results-pane="field"] canvas').first();
       await dir.dragCanvas(canvas, -225, -42, { moveFrames: 24, dragFrames: 82, afterFrames: 22 });
@@ -1028,18 +1095,20 @@ const SCENARIOS = [
     badge: "RESULTS · LOCALIZATION CAMERA VIEWPOINTS",
     hasRealTimeAnim: true,
     run: async (page, dir, baseUrl) => {
+      await startLiveTags(page, baseUrl);
       await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=results`);
       await page.waitForSelector('[data-results-pane="field"] canvas', { timeout: 15000 });
+      await page.locator('[data-workspace="field"]').getByText(/^X \d/).first().waitFor({ state: "visible", timeout: 15000 });
       await page.waitForTimeout(1150);
       await dir.begin(660, 360);
 
-      dir.beat(1, 2, "Switch from 2026 REBUILT Field to Robot Space & Hub Tag #20");
+      dir.beat(1, 2, "Switch from the field to Robot Space, then to the seen tag's own space");
       await dir.holdFrames(24);
       const robotBtn = page.locator('[data-workspace="field"] button', { hasText: /^Robot$/ }).first();
       await dir.focusAndClick(robotBtn, "Robot Space", { zoom: 1.46, moveFrames: 24, preHoldFrames: 32, revealFrames: 48 });
       const tagBtn = page.locator('[data-workspace="field"] button', { hasText: /^Tag$/ }).first();
       if (await tagBtn.count()) {
-        await dir.focusAndClick(tagBtn, "Tag Space (Hub #20)", { zoom: 1.46, moveFrames: 24, preHoldFrames: 32, revealFrames: 48 });
+        await dir.focusAndClick(tagBtn, "Tag Space", { zoom: 1.46, moveFrames: 24, preHoldFrames: 32, revealFrames: 48 });
       }
 
       dir.beat(2, 2, "Preview live Camera POV to verify calibrated frustum alignment");
@@ -1055,8 +1124,10 @@ const SCENARIOS = [
     badge: "RESULTS · 3D TAPE MEASURE TOOL",
     hasRealTimeAnim: true,
     run: async (page, dir, baseUrl) => {
+      await startLiveTags(page, baseUrl);
       await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=results`);
       await page.waitForSelector('[data-results-pane="field"] canvas', { timeout: 15000 });
+      await page.locator('[data-workspace="field"]').getByText(/^X \d/).first().waitFor({ state: "visible", timeout: 15000 });
       await page.waitForTimeout(1150);
       await dir.begin(640, 390);
 
@@ -1072,21 +1143,12 @@ const SCENARIOS = [
         // Point A: Blue Hub CAD edge/tag on the left-center of the default overview
         const ax = cbox.x + cbox.width * 0.35;
         const ay = cbox.y + cbox.height * 0.44;
-        await dir.moveTo(ax, ay, 24);
-        await page.mouse.move(ax, ay);
-        await dir.holdFrames(14);
-        await page.evaluate(([px, py, tNow]) => {
-          window.__pdDirector?.setPos(px, py, true, false);
-          window.__pdDirector?.spawnDualRipples(px, py, tNow);
-        }, [ax, ay, dir.simTime]);
-        await page.mouse.click(ax, ay);
-        await dir.holdFrames(10);
-        await page.evaluate(([px, py]) => window.__pdDirector?.setPos(px, py, false, false), [ax, ay]);
+        await dir.pointClick(ax, ay, "Point A");
 
-        // Smooth rubber-band sweep across the yellow FUEL zone to Red Hub CAD edge/corner!
+        // Rubber-band sweep across the FUEL zone to the Red Hub CAD edge, then the second point
         const bx = cbox.x + cbox.width * 0.59;
         const by = cbox.y + cbox.height * 0.48;
-        const sweepFrames = 46;
+        const sweepFrames = dir.mv(46);
         for (let i = 1; i <= sweepFrames; i++) {
           const u = easeInOutCubic(i / sweepFrames);
           const px = ax + (bx - ax) * u;
@@ -1095,14 +1157,10 @@ const SCENARIOS = [
           await page.evaluate(([x, y]) => window.__pdDirector?.setPos(x, y, false, false), [px, py]);
           await dir.stepFrame({ motion: true });
         }
-        await dir.holdFrames(16);
-        await page.evaluate(([px, py, tNow]) => {
-          window.__pdDirector?.setPos(px, py, true, false);
-          window.__pdDirector?.spawnDualRipples(px, py, tNow);
-        }, [bx, by, dir.simTime]);
-        await page.mouse.click(bx, by);
-        await dir.holdFrames(10);
-        await page.evaluate(([px, py]) => window.__pdDirector?.setPos(px, py, false, false), [bx, by]);
+        dir.curX = bx;
+        dir.curY = by;
+        await dir.pointClick(bx, by, "Point B", { moveFrames: 2 });
+        await dir.holdFrames(30);
 
         // Gentle orbit to show the locked 3D ruler, orthogonal ΔXYZ guides & floating m/in pill in 3D!
         await dir.dragCanvas(canvas, -110, -24, { moveFrames: 18, dragFrames: 48, afterFrames: 52 });
@@ -1113,27 +1171,33 @@ const SCENARIOS = [
   },
 
   {
-    name: "demo-depth-pointcloud",
-    badge: "RESULTS · 3D DEPTH POINT CLOUD",
+    name: "demo-depth-split",
+    badge: "RESULTS · 3D DEPTH SPLIT VIEW",
     simMode: "depth3d",
     run: async (page, dir, baseUrl, simBundleJs) => {
+      await enableBoardVision(baseUrl);
       await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=results`);
       await page.waitForSelector('[data-results-mode="depth"]', { timeout: 15000 });
       await page.locator('[data-results-mode="depth"]').click();
-      await page.waitForSelector('[data-workspace="depth3d"]', { timeout: 12000 });
+      await page.waitForSelector('[data-workspace="depth3d"] [data-depth-view="split"]', { timeout: 12000 });
+      await startLiveDepth(page);
       await mountSimCamera(page, simBundleJs, "depth3d");
       await dir.begin(660, 380);
 
-      dir.beat(1, 2, "Start on metric Turbo Depth Overlay over the REBUILT arena");
-      await dir.holdFrames(44, { motion: true });
+      dir.beat(1, 3, "3D Depth colours every pixel by its distance from the camera");
+      await dir.holdFrames(40, { motion: true });
 
-      dir.beat(2, 2, "Switch to 3D Point Cloud & orbit REBUILT Hub, Bumps & Robot");
-      const cloudBtn = page.locator('[data-workspace="depth3d"] button', { hasText: /3D Point Cloud/i }).first();
-      if (await cloudBtn.count()) {
-        await dir.focusAndClick(cloudBtn, "3D Point Cloud", { zoom: 1.46, moveFrames: 26, preHoldFrames: 34, revealFrames: 34 });
-      }
+      dir.beat(2, 3, "Split View puts the depth image beside its live 3D point cloud");
+      await dir.focusAndClick(page.locator('[data-workspace="depth3d"] [data-depth-view="split"]'), "Split View", {
+        zoom: 1.46,
+        moveFrames: 26,
+        preHoldFrames: 34,
+        revealFrames: 44,
+      });
+
+      dir.beat(3, 3, "Drag the cloud to orbit it: the Hub, bump and robot keep their shape");
       const depthStage = page.locator('[data-workspace="depth3d"] canvas[data-pd-sim^="depth3d"]').first();
-      await dir.dragCanvas(depthStage, 225, -34, { moveFrames: 22, dragFrames: 68, afterFrames: 48, simDepthOrbit: true });
+      await dir.dragCanvas(depthStage, 190, -30, { moveFrames: 22, dragFrames: 68, afterFrames: 48, simDepthOrbit: true, fx: 0.72, fy: 0.55 });
     },
   },
 
@@ -1142,10 +1206,12 @@ const SCENARIOS = [
     badge: "RESULTS · SPLIT 3D FIELD + 3D DEPTH",
     simMode: "depth3d",
     run: async (page, dir, baseUrl, simBundleJs) => {
+      await startLiveTags(page, baseUrl);
       await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=results`);
       await page.waitForSelector('[data-results-mode="depth"]', { timeout: 15000 });
       await page.locator('[data-results-mode="depth"]').click();
       await page.waitForSelector('[data-workspace="depth3d"]', { timeout: 12000 });
+      await startLiveDepth(page);
       const cloudBtn = page.locator('[data-workspace="depth3d"] button', { hasText: /3D Point Cloud/i }).first();
       if (await cloudBtn.count()) await cloudBtn.click();
       await mountSimCamera(page, simBundleJs, "depth3d");
@@ -1251,11 +1317,13 @@ const SCENARIOS = [
   {
     name: "demo-telemetry-grid",
     badge: "TELEMETRY GRID · LIVE DASHBOARD PAGES",
+    simMode: "apriltag",
     hasRealTimeAnim: true,
-    run: async (page, dir, baseUrl) => {
+    run: async (page, dir, baseUrl, simBundleJs) => {
       await page.goto(`${baseUrl}/#/dashboard`);
       await waitAppReady(page);
       await page.locator("button", { hasText: /^Vision$/ }).first().waitFor({ state: "visible", timeout: 12000 });
+      await mountSimCamera(page, simBundleJs, "apriltag");
       await page.waitForTimeout(450);
       await dir.begin(640, 360);
 
@@ -1392,8 +1460,6 @@ async function verifyHardwareGpu(page) {
 
 async function main() {
   const simBundleJs = buildSimFrcBundle();
-  const dataDir = mkdtempSync(join(targetRoot, "tmp-vid-bridge-"));
-  const bridge = await startBridge(dataDir);
 
   const browser = await chromium.launch({
     headless: true,
@@ -1415,11 +1481,15 @@ async function main() {
   const results = [];
   try {
     for (const scenario of selected) {
-      console.log(`\n▶ Recording ${scenario.name}.mp4 (v3 Hardware-GPU 30.00 FPS)...`);
+      console.log(`\n▶ Recording ${scenario.name}.gif (hardware GPU, ${FPS} FPS)...`);
       const workDir = mkdtempSync(join(targetRoot, "tmp-vid-"));
       const framesDir = join(workDir, "frames");
       mkdirSync(framesDir, { recursive: true });
 
+      // Each walkthrough gets a fresh simulated world: what one turns on (a vision catalog, a run) never shows
+      // in the next.
+      const dataDir = mkdtempSync(join(targetRoot, "tmp-vid-bridge-"));
+      const bridge = await startBridge(dataDir);
       const atlasCtx = await browser.newContext({
         viewport: { width: ATLAS_W, height: ATLAS_H },
         colorScheme: "dark",
@@ -1434,15 +1504,16 @@ async function main() {
 
       try {
         await scenario.run(atlasPage, dir, bridge.url, simBundleJs);
+        for (let i = 0; i < END_HOLD_FRAMES; i++) await dir.stepFrame();
       } finally {
         await atlasCtx.close();
+        bridge.stop();
+        rmSync(dataDir, { recursive: true, force: true });
       }
 
       try {
         const { bgPng, rimPng, pills } = await renderStudioChrome(studioPage, scenario.badge, dir.steps, workDir);
-        const outMp4 = join(outDir, `${scenario.name}.mp4`);
-        const outWebp = join(webpDir, `${scenario.name}.webp`);
-        const sheetPath = inspectDir ? join(inspectDir, `${scenario.name}-sheet.png`) : null;
+        const outGif = join(outDir, `${scenario.name}.gif`);
         const specPath = join(workDir, "spec.json");
         writeFileSync(
           specPath,
@@ -1453,18 +1524,18 @@ async function main() {
             bgPng,
             rimPng,
             pills,
-            outMp4,
-            outWebp,
+            outGif,
+            fps: FPS,
+            gifski: process.env.GIFSKI || "gifski",
             inspectDir,
-            sheetPath,
           }),
         );
         const jsonOut = execFileSync("python3", [composerPy, specPath], { encoding: "utf8" }).trim();
         const info = JSON.parse(jsonOut.split("\n").pop());
-        results.push({ name: `${scenario.name}.mp4`, ...info });
+        results.push({ name: `${scenario.name}.gif`, ...info });
         console.log(
-          `  ✓ ${scenario.name}.mp4  ${info.width}x${info.height}  ${info.frames}f @ ${info.fps}fps (${info.durationSec}s)  ` +
-            `MP4 ${(info.mp4Bytes / 1024).toFixed(1)} KB  WebP ${(info.webpBytes / 1024).toFixed(1)} KB  ` +
+          `  ✓ ${scenario.name}.gif  ${info.width}x${info.height}  ${info.frames}f @ ${info.fps}fps (${info.durationSec}s)  ` +
+            `GIF ${(info.gifBytes / 1024).toFixed(1)} KB  ` +
             `[effMotionFPS=${info.effMotionFps} maxConsecDup=${info.maxConsecDupMotion} beats=${JSON.stringify(info.beatsSeen)}]`,
         );
       } finally {
@@ -1474,25 +1545,18 @@ async function main() {
   } finally {
     await studioCtx.close();
     await browser.close();
-    bridge.stop();
-    rmSync(dataDir, { recursive: true, force: true });
   }
 
-  console.log("\n=== Walkthrough v3 Cinema-Grade 30 FPS Summary ===");
-  let totalMp4 = 0;
-  let totalWebp = 0;
+  console.log("\n=== Walkthrough GIFs ===");
+  let total = 0;
   for (const r of results) {
-    totalMp4 += r.mp4Bytes;
-    totalWebp += r.webpBytes;
+    total += r.gifBytes;
     console.log(
-      `  ${r.name.padEnd(32)} ${STUDIO_W}x${STUDIO_H}  ${String(r.frames).padStart(3)}f @ ${r.fps}fps  ${String(r.durationSec).padStart(4)}s  ` +
-        `MP4 ${(r.mp4Bytes / 1024).toFixed(1).padStart(6)} KB  WebP ${(r.webpBytes / 1024).toFixed(1).padStart(7)} KB  ` +
-        `eff=${r.effMotionFps}fps dupMax=${r.maxConsecDupMotion}`,
+      `  ${r.name.padEnd(32)} ${r.width}x${r.height}  ${String(r.frames).padStart(4)}f @ ${r.fps}fps  ${String(r.durationSec).padStart(5)}s  ` +
+        `GIF ${(r.gifBytes / 1024).toFixed(1).padStart(7)} KB  eff=${r.effMotionFps}fps dupMax=${r.maxConsecDupMotion}`,
     );
   }
-  console.log(
-    `Total: ${results.length} videos, MP4 ${(totalMp4 / (1024 * 1024)).toFixed(2)} MB (docs) | Companion WebP ${(totalWebp / (1024 * 1024)).toFixed(2)} MB`,
-  );
+  console.log(`Total: ${results.length} GIFs, ${(total / (1024 * 1024)).toFixed(2)} MB`);
 }
 
 main().catch((err) => {

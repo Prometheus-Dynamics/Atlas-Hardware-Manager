@@ -21,7 +21,7 @@ export const NODE_PAGES: DocPage[] = [
 </ul>`,
         media: [
           {
-            file: "demo-graph-editor.mp4",
+            file: "demo-graph-editor.gif",
             alt: "Switch from Simple View to the visual DAG Graph Editor and inspect typed nodes and wires",
             caption: "Walkthrough — Switch from Simple View to the visual DAG Graph Editor and inspect typed nodes & parameters.",
             badge: "Walkthrough · Graph Editor",
@@ -648,9 +648,9 @@ if piece_locked.refresh().as_bool(False):
 </div>`,
         media: [
           {
-            file: "demo-depth-pointcloud.mp4",
-            alt: "Switch from metric Turbo Depth Overlay to 3D Point Cloud and orbit the REBUILT Hub, Bump, and swerve robot",
-            caption: "Walkthrough — Switch from metric Turbo Depth Overlay to 3D Point Cloud and orbit the FRC 2026 REBUILT™ Hub, Bumps & robot.",
+            file: "demo-depth-split.gif",
+            alt: "Open 3D Depth on a live stereo depth run, switch to Split View to see the depth image beside its 3D point cloud, and orbit the cloud of the REBUILT Hub, bump and robot",
+            caption: "Walkthrough — Split View shows the depth image beside its live 3D point cloud; drag to orbit the FRC 2026 REBUILT™ Hub, bump & robot.",
             badge: "Walkthrough · 3D Depth",
           },
         ],
@@ -1570,7 +1570,7 @@ bumper_blue`,
 </div>`,
         media: [
           {
-            file: "demo-ai-deploy-model.mp4",
+            file: "demo-ai-deploy-model.gif",
             alt: "Open /data/models AI Model Manager and deploy YOLOv8n INT8 for live yellow FUEL and robot detection",
             caption: "Walkthrough — Open /data/models Manager and deploy YOLOv8n INT8 with 1-click Run on Camera for live FUEL & robot detection.",
             badge: "Walkthrough · AI Models",
