@@ -79,7 +79,7 @@ struct DisabledRunner;
 impl EspflashRunner for DisabledRunner {
     fn run(&self, _args: &[String]) -> Result<atlas_espressif::CommandOutput, EspError> {
         Err(EspError::Unsupported(
-            "Espressif runner is disabled in this mode".into(),
+            "the microcontroller runner is disabled in this mode".into(),
         ))
     }
 }
@@ -404,7 +404,9 @@ impl JobKind for EspOpKind {
             .get(step)
             .cloned()
             .ok_or_else(|| {
-                DriverError::Incompatible(format!("Espressif operation {step} is no longer queued"))
+                DriverError::Incompatible(format!(
+                    "microcontroller operation {step} is no longer queued"
+                ))
             })?;
         let device = claim
             .devices
@@ -418,7 +420,7 @@ impl JobKind for EspOpKind {
         let run_spec = spec.clone();
         let outcome = tokio::task::spawn_blocking(move || execute_op(&shared.backend, &run_spec))
             .await
-            .map_err(|err| DriverError::Other(format!("Espressif task panicked: {err}")));
+            .map_err(|err| DriverError::Other(format!("microcontroller task panicked: {err}")));
         listen_again_after_claim(&self.0, &released);
 
         let mut state = lock(&self.0.state);
@@ -534,7 +536,7 @@ fn map_esp_error(err: EspError) -> DriverError {
 
 fn device_key_for_port(port: &SerialPortInfo) -> Result<DeviceKey, CallError> {
     DeviceKey::board(atlas_driver_espressif::FAMILY, port.stable_serial())
-        .map_err(|err| CallError(format!("invalid Espressif device key: {err}")))
+        .map_err(|err| CallError(format!("invalid microcontroller device key: {err}")))
 }
 
 /// The port a call names: by chip key (`device`), path (`port`) or USB serial (`serial`), else the only one.
@@ -557,7 +559,7 @@ fn resolve_approved_port(
             .find(|p| device_key_for_port(p).ok().as_ref() == Some(&wanted))
             .ok_or_else(|| {
                 CallError(format!(
-                    "no approved Espressif USB-serial port matches device {dev_str:?}"
+                    "no approved microcontroller USB-serial port matches device {dev_str:?}"
                 ))
             })?;
         if let Some(p_str) = port
@@ -1102,5 +1104,29 @@ mod tests {
         );
         assert_eq!(chip_named_in(Path::new("/x/esp32.bin")), Some("esp32"));
         assert_eq!(chip_named_in(Path::new("/x/firmware.bin")), None);
+    }
+
+    /// A call's refusals say "microcontroller", never a chip or vendor name.
+    #[test]
+    fn what_a_customer_reads_names_no_chip_or_vendor() {
+        let backend = EspBackend::disabled();
+        let unmatched = resolve_approved_port(&backend, Some("espressif:aa:bb:cc"), None, None)
+            .unwrap_err()
+            .0;
+        assert!(
+            unmatched.starts_with("no approved microcontroller USB-serial port matches device"),
+            "{unmatched}"
+        );
+        let disabled = backend.runner.run(&[]).unwrap_err().to_string();
+        assert!(
+            disabled.contains("the microcontroller runner is disabled"),
+            "{disabled}"
+        );
+        for said in [&unmatched, &disabled] {
+            assert!(
+                !said.contains("Espressif") && !said.contains("ESP32"),
+                "{said}"
+            );
+        }
     }
 }

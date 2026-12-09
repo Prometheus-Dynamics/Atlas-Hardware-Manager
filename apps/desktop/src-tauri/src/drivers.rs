@@ -441,7 +441,7 @@ fn rpi_boards(parts: &mut Parts, lemnos_flasher: Option<&std::path::Path>) -> Re
     use atlas_gadget_linux::sysfs::Host;
     use atlas_gadget_linux::usbboot::Source;
 
-    let left_out = |why: String| format!("Raspberry Pi USB boot: {why}");
+    let left_out = |why: String| format!("USB boot ROM: {why}");
     let catalog = atlas_catalog::embedded();
     let ids = Ids::from_catalog(catalog);
     let boot_roms = ids
@@ -483,7 +483,7 @@ fn rpi_boards(parts: &mut Parts, lemnos_flasher: Option<&std::path::Path>) -> Re
             Arc::new(atlas_rpi::RpiLoader::new(driver)),
             reach,
             format!(
-                "the Lemnos RAM flasher boot set ({}), over the Raspberry Pi USB boot protocol",
+                "the Lemnos RAM flasher boot set ({}), over the board's USB boot ROM",
                 dir.display()
             ),
             "Lemnos system.flash/1 over Orion: the image is streamed, written and verified on the board".into(),
@@ -526,7 +526,7 @@ fn rpi_boards(parts: &mut Parts, lemnos_flasher: Option<&std::path::Path>) -> Re
         ids,
         Config {
             family: atlas_rpi::FAMILY.to_owned(),
-            label: "Raspberry Pi USB boot".to_owned(),
+            label: "USB boot ROM".to_owned(),
             boot_files,
             fetch: Arc::new(fetch),
             restart: true,
@@ -537,8 +537,10 @@ fn rpi_boards(parts: &mut Parts, lemnos_flasher: Option<&std::path::Path>) -> Re
     );
     parts.roms.push(Arc::new(crate::flash::GadgetRom::new(
         Arc::new(host),
-        "the storage gadget's boot files (Raspberry Pi usbboot, fetched once and checked), over the Raspberry Pi USB boot protocol".into(),
-        "the storage gadget: the image is written to the board's disk over USB and read back whole".into(),
+        "the storage gadget's boot files (fetched once and checked), over the board's USB boot ROM"
+            .into(),
+        "the storage gadget: the image is written to the board's disk over USB and read back whole"
+            .into(),
         atlas_gadget_flash::GADGET_WAIT,
         std::time::Duration::from_millis(500),
     )));
@@ -692,9 +694,7 @@ mod tests {
         let missing = dir.path().join("does-not-exist");
         let (parts, unused) = real_with_lemnos_flasher(&TeamList::default(), Some(&missing));
         assert!(
-            unused
-                .iter()
-                .any(|line| line.contains("Raspberry Pi USB boot")),
+            unused.iter().any(|line| line.contains("USB boot ROM")),
             "{unused:?}"
         );
         assert!(

@@ -48,7 +48,7 @@ impl Loader for RpiLoader {
     }
 
     fn label(&self) -> &str {
-        "Raspberry Pi USB boot"
+        "USB boot ROM"
     }
 
     async fn load(&self, target: &Target, say: &Say<'_>) -> Result<Loaded, StepError> {

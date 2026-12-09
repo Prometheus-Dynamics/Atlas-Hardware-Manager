@@ -78,7 +78,7 @@ impl RpiDriver {
         Self {
             manifest: DriverManifest {
                 family: Family::new(FAMILY),
-                name: "Raspberry Pi USB boot".into(),
+                name: "USB boot ROM".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
                 link_kinds: vec![LinkKind::UsbBoot],
                 priority: 0,
@@ -242,7 +242,7 @@ impl Driver for RpiDriver {
             None => HealthCheck::warning(
                 "rpi-flasher",
                 "Flasher image",
-                "no flasher image's boot files are configured, so Raspberry Pi boards cannot be flashed",
+                "no flasher image's boot files are configured, so boards that start from the USB boot ROM cannot be flashed",
                 "Put the flasher image's boot files where Atlas can find them.",
             ),
         }]

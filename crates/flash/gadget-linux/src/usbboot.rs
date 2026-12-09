@@ -85,7 +85,7 @@ impl Source {
         match self {
             Self::Folder(folder) => folder.display().to_string(),
             Self::Pinned { cache } => format!(
-                "Raspberry Pi usbboot {} (cached in {})",
+                "boot ROM files {} (cached in {})",
                 &COMMIT[..7],
                 cache.display()
             ),

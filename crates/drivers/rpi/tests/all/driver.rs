@@ -172,6 +172,15 @@ async fn boot_is_refused_without_flasher_files_and_health_says_so() {
     let health = driver.health().await;
     assert_eq!(health.len(), 1);
     assert_eq!(health[0].status, HealthStatus::Warning);
+
+    // What a customer reads names no chip or vendor: the link is the board's USB boot ROM.
+    assert_eq!(driver.manifest().name, "USB boot ROM");
+    for said in [&driver.manifest().name, &health[0].detail] {
+        assert!(
+            !said.contains("Raspberry") && !said.contains("CM5"),
+            "{said}"
+        );
+    }
 }
 
 #[tokio::test]

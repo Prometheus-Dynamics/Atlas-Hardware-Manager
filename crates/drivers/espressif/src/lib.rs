@@ -65,7 +65,7 @@ impl EspressifDriver {
         Self {
             manifest: DriverManifest {
                 family: Family::new(FAMILY),
-                name: "Espressif USB-serial".into(),
+                name: "Microcontroller USB serial".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
                 link_kinds: vec![LinkKind::UsbSerial],
                 priority: 0,
@@ -196,14 +196,14 @@ impl Driver for EspressifDriver {
             .find(|p| p.path.display().to_string() == candidate.address)
             .ok_or_else(|| {
                 DriverError::Unreachable(format!(
-                    "no allowed Espressif USB-serial device at {}; it may have been unplugged",
+                    "no allowed microcontroller on USB serial at {}; it may have been unplugged",
                     candidate.address
                 ))
             })?;
         let model = port
             .product
             .clone()
-            .unwrap_or_else(|| format!("Espressif USB-serial ({})", port.usb_id()));
+            .unwrap_or_else(|| format!("Microcontroller ({})", port.usb_id()));
         Ok(Identity {
             key: key_for(&port).map_err(|error| DriverError::Incompatible(error.reason))?,
             model: Some(model),
@@ -374,6 +374,35 @@ mod tests {
             driver.capabilities(&id).shown(DeviceState::BootRom),
             vec![CapabilityKind::Info, CapabilityKind::Flash]
         );
+    }
+
+    /// What a customer reads (the link's name, a gone port's refusal) says "microcontroller", never a chip or
+    /// vendor name.
+    #[tokio::test]
+    async fn what_a_customer_reads_names_no_chip_or_vendor() {
+        let driver = EspressifDriver::new(
+            Arc::new(FakePorts(bench_ports())),
+            Arc::new(FakeRunner(Ok(CommandOutput {
+                status_code: Some(0),
+                stdout: "espflash 4.7.0".into(),
+                stderr: String::new(),
+            }))),
+            UsbFilter::espressif_only(),
+        );
+        let mut gone = driver.discover(&usb_serial_link()).await.unwrap()[0].clone();
+        gone.address = "/dev/ttyACM9".into();
+        let refused = driver.identify(&gone).await.unwrap_err().to_string();
+        assert!(
+            refused.contains("no allowed microcontroller on USB serial at /dev/ttyACM9"),
+            "{refused}"
+        );
+        assert_eq!(driver.manifest().name, "Microcontroller USB serial");
+        for said in [&driver.manifest().name, &refused] {
+            assert!(
+                !said.contains("Espressif") && !said.contains("ESP32"),
+                "{said}"
+            );
+        }
     }
 
     /// A port another part of the app serves a device on is not offered: its board is that device. The others

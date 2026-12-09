@@ -171,7 +171,7 @@ impl GadgetHost for SimGadgets {
     }
 
     fn label(&self) -> &str {
-        "Raspberry Pi USB boot"
+        "USB boot ROM"
     }
 
     async fn boot(&self, target: &Target, say: &Say<'_>) -> Result<Option<Loaded>, StepError> {
@@ -320,14 +320,14 @@ impl FlowBootRom for SimRpiRom {
     }
 
     fn label(&self) -> &str {
-        "Raspberry Pi USB boot"
+        "USB boot ROM"
     }
 
     fn loader(&self) -> String {
         if self.gadgets.lemnos.load(Ordering::Relaxed) {
-            "the Lemnos RAM flasher boot set, over the Raspberry Pi USB boot protocol".into()
+            "the Lemnos RAM flasher boot set, over the board's USB boot ROM".into()
         } else {
-            "the storage gadget's boot files, over the Raspberry Pi USB boot protocol".into()
+            "the storage gadget's boot files, over the board's USB boot ROM".into()
         }
     }
 
@@ -378,7 +378,7 @@ impl Loader for SimLemnosLoader {
     }
 
     fn label(&self) -> &str {
-        "Raspberry Pi USB boot"
+        "USB boot ROM"
     }
 
     async fn load(&self, target: &Target, say: &Say<'_>) -> Result<Loaded, StepError> {
