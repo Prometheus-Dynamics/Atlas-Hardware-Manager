@@ -70,8 +70,8 @@ export type SolvedSample = {
   detections: SolvedDetectionRow[];
 };
 
-const FIELD_L = 16.54;
-const FIELD_W = 8.21;
+const FIELD_L = 16.541;
+const FIELD_W = 8.069;
 
 const round1 = (v: number) => Math.round(v * 10) / 10;
 const round2 = (v: number) => Math.round(v * 100) / 100;

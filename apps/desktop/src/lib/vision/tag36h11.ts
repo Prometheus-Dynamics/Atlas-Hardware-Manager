@@ -1,34 +1,45 @@
-// Real official AprilTag `tag36h11` 36-bit codes (IDs 0..24) + crisp 10x10 NearestFilter
-// Canvas texture generator for 3D Field and Printable Calibration Boards.
-// Bit ordering follows the official AprilRobotics tag36h11 specification:
+// Real official AprilTag `tag36h11` 36-bit codes (IDs 0..35, covering all 32 FRC 2026 REBUILT tags)
+// + crisp 10x10 NearestFilter Canvas texture generator for 3D Field and Printable Calibration Boards.
+// Bit ordering follows the official AprilRobotics tag36h11 specification (verified via OpenCV DICT_APRILTAG_36h11):
 // 10x10 grid = 1-cell white quiet zone, 1-cell black border, 6x6 data payload (MSB top-left).
 
 export const TAG36H11_CODES: readonly bigint[] = [
-  0x00d7e0694fn, // 0
-  0x00d8627a57n, // 1
-  0x00d8b28869n, // 2
-  0x00d9269b31n, // 3
-  0x00d9d5b201n, // 4
-  0x00da8d349bn, // 5
-  0x00dab4c0a3n, // 6
-  0x00db03d3c5n, // 7
-  0x00db6ce78dn, // 8
-  0x00db99f1c7n, // 9
-  0x00dc2f0b53n, // 10
-  0x00dc5e15e1n, // 11
-  0x00dcc324f7n, // 12
-  0x00dd1d3b9dn, // 13
-  0x00dd8e5045n, // 14
-  0x00de106f23n, // 15
-  0x00de717a75n, // 16
-  0x00deaa879bn, // 17
-  0x00df2d9b8dn, // 18
-  0x00df86b157n, // 19
-  0x00e018c673n, // 20
-  0x00e06ad3d1n, // 21
-  0x00e0c7e519n, // 22
-  0x00e13bf963n, // 23
-  0x00e1940edbn, // 24
+  0x021a146babn, // 0
+  0x092d18fe9bn, // 1
+  0x07089014bbn, // 2
+  0x0193979e27n, // 3
+  0x044153d3d7n, // 4
+  0x035cd5b8cfn, // 5
+  0x0a10ba56a0n, // 6
+  0x02b874a608n, // 7
+  0x0b57fb8d44n, // 8
+  0x04e20b5a64n, // 9
+  0x061d897f2cn, // 10
+  0x0ab3469ffcn, // 11
+  0x0594ca45c2n, // 12
+  0x0fa1c2d2e2n, // 13
+  0x097c24b972n, // 14
+  0x075928624an, // 15
+  0x01caafe99an, // 16
+  0x03236ddc16n, // 17
+  0x0884e527d6n, // 18
+  0x05771a8c7en, // 19
+  0x0f52925b81n, // 20
+  0x02e59cc1a1n, // 21
+  0x07fa58ab31n, // 22
+  0x0eb43384f9n, // 23
+  0x03913d5345n, // 24
+  0x0d79b1a3b5n, // 25
+  0x00dfbe768dn, // 26
+  0x05cd7a031dn, // 27
+  0x0b9c8f7a4bn, // 28
+  0x046987e06bn, // 29
+  0x06e0c5d527n, // 30
+  0x05bc567bb4n, // 31
+  0x01e6302bc2n, // 32
+  0x08ac7d046an, // 33
+  0x0a65fe2326n, // 34
+  0x05400eb616n, // 35
 ];
 
 /** Returns a 10x10 boolean matrix (`true` = white, `false` = black) for a `tag36h11` ID. */

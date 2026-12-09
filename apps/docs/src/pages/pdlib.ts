@@ -329,8 +329,8 @@ import java.util.function.DoubleSupplier;
  */
 public class VisionSubsystem extends SubsystemBase implements AutoCloseable {
   // 2026 FRC field envelope with small bumper margin (meters)
-  private static final double FIELD_LENGTH_M = 16.54;
-  private static final double FIELD_WIDTH_M = 8.21;
+  private static final double FIELD_LENGTH_M = 16.541;
+  private static final double FIELD_WIDTH_M = 8.069;
   private static final double FIELD_MARGIN_M = 0.25;
 
   // Pose sanity gating thresholds
@@ -720,8 +720,8 @@ public class VisionSubsystem extends SubsystemBase implements AutoCloseable {
 #include <string>
 
 struct VisionConfig {
-  units::meter_t field_length{16.54_m};
-  units::meter_t field_width{8.21_m};
+  units::meter_t field_length{16.541_m};
+  units::meter_t field_width{8.069_m};
   units::meter_t field_margin{0.25_m};
   units::second_t max_frame_age{150_ms};
   units::second_t max_clock_skew{500_ms};
@@ -1125,8 +1125,8 @@ from wpimath.geometry import Pose2d, Pose3d
 
 @dataclass(frozen=True)
 class VisionConfig:
-    field_length_m: float = 16.54
-    field_width_m: float = 8.21
+    field_length_m: float = 16.541
+    field_width_m: float = 8.069
     field_margin_m: float = 0.25
     max_frame_age_sec: float = 0.15
     max_clock_skew_sec: float = 0.50
@@ -1742,7 +1742,7 @@ class ChaseGamePieceCommand(commands2.Command):
     id: "pdlib-cookbook-autoalign",
     section: "pdlib",
     title: "Cookbook: Auto-Align & Drive-to-Pose Commands",
-    lead: "Combine fused field pose with profiled holonomic controllers to snap smoothly onto scoring stations and coral/speaker targets.",
+    lead: "Combine fused field pose with profiled holonomic controllers to snap smoothly onto FRC 2026 REBUILT Hubs, Towers, and Outpost stations.",
     keywords: ["auto-align", "drive to pose", "holonomic", "profiled pid", "scoring", "alliance"],
     sections: [
       {

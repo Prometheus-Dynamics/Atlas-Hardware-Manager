@@ -21,9 +21,9 @@ export const NODE_PAGES: DocPage[] = [
 </ul>`,
         media: [
           {
-            file: "demo-pipeline-graph.mp4",
-            alt: "Animated walkthrough of Daedalus visual DAG Graph Editor, typed wires, per-node Heatmap profiler, and inline preview",
-            caption: "Walkthrough — Switch Simple → Graph in Atlas to inspect typed DAG wires, enable per-node microsecond Heatmaps, and preview live output.",
+            file: "demo-graph-editor.mp4",
+            alt: "Switch from Simple View to the visual DAG Graph Editor and inspect typed nodes and wires",
+            caption: "Walkthrough — Switch from Simple View to the visual DAG Graph Editor and inspect typed nodes & parameters.",
             badge: "Walkthrough · Graph Editor",
           },
         ],
@@ -648,9 +648,9 @@ if piece_locked.refresh().as_bool(False):
 </div>`,
         media: [
           {
-            file: "demo-results-depth3d.mp4",
-            alt: "Animated walkthrough of Results 3D Depth dense colorized stereo point cloud and Split view",
-            caption: "Walkthrough — Explore dense colorized stereo 3D point clouds, adjust quality tiers, and inspect Split view in Atlas Results → 3D Depth.",
+            file: "demo-depth-pointcloud.mp4",
+            alt: "Switch from metric Turbo Depth Overlay to 3D Point Cloud and orbit the REBUILT Hub, Bump, and swerve robot",
+            caption: "Walkthrough — Switch from metric Turbo Depth Overlay to 3D Point Cloud and orbit the FRC 2026 REBUILT™ Hub, Bumps & robot.",
             badge: "Walkthrough · 3D Depth",
           },
         ],
@@ -910,7 +910,7 @@ if piece_locked.refresh().as_bool(False):
   <table class="pd-table">
     <thead><tr><th>Common Failure Mode</th><th>Observable Symptom</th><th>Corrective Action</th></tr></thead>
     <tbody>
-      <tr><td>Single-tag pose snaps 180° when crossing dead-center of a reef/station tag</td><td>Elastic pose flickers symmetrically across tag normal</td><td>Ensure <code>pnp.max_ambiguity &le; 0.20</code>, wire <code>imu.orientation</code> into <code>imu_fuse</code>, and keep robot-side single-tag theta std-dev at <code>999.0</code>.</td></tr>
+      <tr><td>Single-tag pose snaps 180° when crossing dead-center of a Hub/Trench tag</td><td>Elastic pose flickers symmetrically across tag normal</td><td>Ensure <code>pnp.max_ambiguity &le; 0.20</code>, wire <code>imu.orientation</code> into <code>imu_fuse</code>, and keep robot-side single-tag theta std-dev at <code>999.0</code>.</td></tr>
       <tr><td>Tag count drops to 0 during 4 m/s auto paths</td><td><code>reproj_rms_px</code> spikes &gt;3.5 px right before dropout</td><td>Verify manual exposure is locked (&le;2000 µs) and bump <code>tags.track_pad_px</code> to <code>64</code>.</td></tr>
       <tr><td>Multi-tag pose disagrees with tape-measured field position by 15–25 cm</td><td>Consistent offset in Robot X/Y regardless of which tag is seen</td><td>Re-check camera-to-robot FLU mount translation and pitch in Atlas <em>Results → 3D Field &amp; Localization</em> (Robot Space); verify active season field layout JSON.</td></tr>
     </tbody>
@@ -1521,8 +1521,7 @@ curl -X DELETE http://raze-front.local:5800/api/models/old_model.tflite`,
             {
               lang: "text",
               label: "labels.txt Format",
-              code: `coral
-algae
+              code: `fuel
 robot
 bumper_red
 bumper_blue`,
@@ -1571,9 +1570,9 @@ bumper_blue`,
 </div>`,
         media: [
           {
-            file: "demo-ai-models.mp4",
-            alt: "Animated walkthrough of on-device AI Model Manager, 1-click Run on Camera, and H2D/Invoke/D2H timing",
-            caption: "Walkthrough — Open /data/models Manager, select quantized INT8 TFLite models, deploy with 1-click Run on Camera, and monitor live stage timing.",
+            file: "demo-ai-deploy-model.mp4",
+            alt: "Open /data/models AI Model Manager and deploy YOLOv8n INT8 for live yellow FUEL and robot detection",
+            caption: "Walkthrough — Open /data/models Manager and deploy YOLOv8n INT8 with 1-click Run on Camera for live FUEL & robot detection.",
             badge: "Walkthrough · AI Models",
           },
         ],
@@ -1591,7 +1590,7 @@ bumper_blue`,
               code: `var detJson = intakeRaze.pipeline("yolo-gamepiece").port("detections_2d");
 
 if (detJson.refresh().isFresh(0.15)) {
-  var root = detJson.asJson(); // {"detections":[{"label":"algae","confidence":0.91,"cx":0.54,"cy":0.68,"w":0.18,"h":0.16}]}
+  var root = detJson.asJson(); // {"detections":[{"label":"fuel","confidence":0.97,"cx":0.54,"cy":0.68,"w":0.14,"h":0.14}]}
   var best = root.path("detections").path(0);
   if (!best.isMissingNode() && best.path("confidence").asDouble() > 0.5) {
     double offsetX = best.path("cx").asDouble() - 0.5; // -0.5 (left) .. +0.5 (right)

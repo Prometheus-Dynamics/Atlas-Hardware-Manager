@@ -228,11 +228,11 @@ test("Tools -> Docs mounts directly with 1 hierarchical collapsible tree (6 sect
   await expect(docs.locator(".pd-article h1")).toHaveText("Welcome & Ecosystem Overview");
   await expectAllImagesLoaded(docs.locator(".pd-article"));
 
-  // Start -> Visual Walkthroughs renders all 12 studio 30 FPS MP4 cards and opens the video lightbox cleanly
+  // Start -> Visual Walkthroughs renders all 18 focused studio 30 FPS MP4 cards and opens the video lightbox cleanly
   await docs.locator('.pd-sidebar [data-nav-page="visual-walkthroughs"]').click();
   await expect(docs.locator(".pd-article h1")).toContainText("Visual Walkthroughs");
-  await expect(docs.locator("figure.pd-media-card.is-video")).toHaveCount(12);
-  await expect(docs.locator('figure.pd-media-card.is-video video[src$=".mp4"]')).toHaveCount(12);
+  await expect(docs.locator("figure.pd-media-card.is-video")).toHaveCount(18);
+  await expect(docs.locator('figure.pd-media-card.is-video video[src$=".mp4"]')).toHaveCount(18);
   await docs.locator("figure.pd-media-card.is-video [data-zoom-src]").first().click();
   await expect(docs.locator(".pd-lightbox.is-video")).toBeVisible();
   await expect(docs.locator("[data-lb-video]")).toBeVisible();

@@ -337,7 +337,7 @@ export const HARDWARE_PAGES: DocPage[] = [
   <table class="pd-table">
     <thead><tr><th>Mount Pitch (FLU)</th><th>Typical FRC Use Case</th><th>Effective 36h11 Tag Range</th><th>Placement &amp; Pipeline Notes</th></tr></thead>
     <tbody>
-      <tr><td><code>0° to -10°</code> (slightly up)</td><td>Mid-field, reef &amp; low perimeter AprilTags</td><td><code>0.5 m – 5.5 m</code></td><td>Ideal all-around swerve localization orientation; keeps near tags inside vertical FOV.</td></tr>
+      <tr><td><code>0° to -10°</code> (slightly up)</td><td>Mid-field Hub, Trench &amp; alliance-wall AprilTags (FRC 2026 REBUILT, 32 tags)</td><td><code>0.5 m – 5.5 m</code></td><td>Ideal all-around swerve localization orientation; keeps near tags inside vertical FOV.</td></tr>
       <tr><td><code>-15° to -25°</code> (tilted up)</td><td>High speaker / stage / elevated wall tags</td><td><code>0.8 m – 6.0 m</code></td><td>Remember WPILib FLU: upward tilt is <strong>negative pitch</strong>! Verify upper frame clears elevator/intake mechanisms.</td></tr>
       <tr><td><code>+15° to +30°</code> (tilted down)</td><td>Floor game-piece intake tracking</td><td><code>0.2 m – 2.5 m</code></td><td>Pair with HSV/morphology or <code>ml-detect-live</code> YOLO pipeline; mount high enough to see past front bumper.</td></tr>
       <tr><td><strong>Dual-Cam Opposite Corners</strong> (<code>yaw = 0° / 180°</code> or <code>±35°</code>)</td><td>360° continuous swerve pose lock</td><td><code>0.5 m – 6.0 m</code> full field</td><td>Eliminates blind spots behind mechanisms and doubles multi-tag cross-check observations.</td></tr>
@@ -729,10 +729,10 @@ $ atlas flash --image helios-raze-2026.2.0.img.xz \\
 </ol>`,
         media: [
           {
-            file: "demo-system-ota-slots.mp4",
-            alt: "Animated walkthrough of System menu Updates & Slots, atomic A/B OS slot controls, and Network & NT4 settings",
-            caption: "Walkthrough — Open System ▾ → Updates & Slots to inspect A/B OS slots, OTA installation, and switch to Network & NT4 team settings.",
-            badge: "Walkthrough · OTA Slots & NT4",
+            file: "demo-ota-slots.mp4",
+            alt: "Open System menu Updates & Slots to inspect atomic A/B OS slots and open the OTA uploader",
+            caption: "Walkthrough — Open System ▾ → Updates & Slots to inspect active/standby A/B OS slots and launch the atomic OTA uploader.",
+            badge: "Walkthrough · A/B OTA Slots",
           },
           {
             file: "ui-slots-flash.webp",

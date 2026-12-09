@@ -290,12 +290,13 @@ async function installStudioOverlay(page) {
           0 0 0 3000px rgba(5, 8, 14, 0.36);
       }
       #pd-action-chip {
-        position: fixed; left: 0; top: 0; padding: 4px 12px; border-radius: 999px;
-        background: rgba(9, 12, 18, 0.94); border: 1px solid rgba(251, 113, 133, 0.72);
+        position: fixed; left: 0; top: 0; padding: 5px 13px; border-radius: 999px;
+        background: rgba(10, 14, 22, 0.96); border: 1px solid rgba(251, 113, 133, 0.58);
         color: #fff1f2;
         font-family: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
         font-size: 11px; font-weight: 700; letter-spacing: 0.03em; white-space: nowrap;
-        box-shadow: 0 8px 22px rgba(0, 0, 0, 0.70), 0 0 14px rgba(225, 29, 72, 0.42);
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.80), 0 0 0 1px rgba(0, 0, 0, 0.55), 0 0 14px rgba(225, 29, 72, 0.36);
+        z-index: 2;
         opacity: 0;
       }
       #pd-cursor-halo {
@@ -480,7 +481,8 @@ class DeterministicDirector {
           }
           const step = (rem) => {
             if (rem <= 0) {
-              const c = hasSim ? document.querySelector("canvas[data-pd-sim]") : null;
+              const modalOpen = Boolean(document.querySelector("[data-models-modal], .modal-box"));
+              const c = hasSim && !modalOpen ? document.querySelector("canvas[data-pd-sim]") : null;
               const vis = Boolean(c && c.offsetWidth > 80 && c.offsetHeight > 60);
               resolve(vis);
             } else {
@@ -517,16 +519,16 @@ class DeterministicDirector {
     }
   }
 
-  async zoomOut(nFrames = 26) {
+  async zoomOut(nFrames = 60) {
     this.curZoom = 1.0;
     this.curFx = ATLAS_W * 0.5;
     this.curFy = ATLAS_H * 0.5;
     for (let i = 0; i < nFrames; i++) {
-      await this.stepFrame({ motion: i < 16 });
+      await this.stepFrame({ motion: i < 20 });
     }
   }
 
-  async moveTo(tx, ty, nFrames = 18, { followZoom = null } = {}) {
+  async moveTo(tx, ty, nFrames = 26, { followZoom = null } = {}) {
     const sx = this.curX;
     const sy = this.curY;
     const dx = tx - sx;
@@ -572,15 +574,15 @@ class DeterministicDirector {
     return null;
   }
 
-  // Screen-Studio signature move at locked 30.00 FPS:
-  // 1. Glide cursor smoothly to lower-right hover point (+6px, +4px so text stays unobstructed!) while zooming in
-  // 2. Fade in vivid crimson spotlight + dimming scrim + floating action chip and hold ~0.55s
-  // 3. Visible press + flash + deterministic dual concentric crimson ripples + real Playwright click
-  // 4. Fade spotlight out cleanly and optionally ease camera smoothly back out to 1.0x!
+  // Screen-Studio signature move at locked 30.00 FPS (calm v3.1 teaching pace):
+  // 1. Glide cursor smoothly (~0.85s) to lower-right hover point (+6px, +4px) while gently zooming in
+  // 2. Fade in vivid crimson spotlight + dimming scrim + obsidian action chip and hold ~1.1s before clicking
+  // 3. Visible press + flash + deterministic dual concentric crimson ripples (~0.40s) + real Playwright click
+  // 4. Fade spotlight out cleanly and ease camera gently back out to 1.0x (~0.70s) with calm payoff hold
   async focusAndClick(
     locator,
     chipLabel,
-    { zoom = 1.44, moveFrames = 21, preHoldFrames = 19, afterFrames = 12, zoomOutAfter = true, revealFrames = 32 } = {},
+    { zoom = 1.44, moveFrames = 26, preHoldFrames = 34, afterFrames = 12, zoomOutAfter = true, revealFrames = 60 } = {},
   ) {
     const box = await this.boxOf(locator);
     if (!box) return false;
@@ -649,7 +651,7 @@ class DeterministicDirector {
   async highlightHover(
     locator,
     chipLabel,
-    { zoom = 1.44, moveFrames = 21, holdFrames = 26, zoomOutAfter = true, revealFrames = 24 } = {},
+    { zoom = 1.44, moveFrames = 26, holdFrames = 40, zoomOutAfter = true, revealFrames = 54 } = {},
   ) {
     const box = await this.boxOf(locator);
     if (!box) return false;
@@ -673,7 +675,7 @@ class DeterministicDirector {
     return true;
   }
 
-  async dragCanvas(locator, dx, dy, { moveFrames = 13, dragFrames = 44, afterFrames = 10, simDepthOrbit = false } = {}) {
+  async dragCanvas(locator, dx, dy, { moveFrames = 24, dragFrames = 56, afterFrames = 14, simDepthOrbit = false } = {}) {
     const box = await this.boxOf(locator);
     if (!box) return false;
     const sx = box.x + box.width * 0.48;
@@ -720,7 +722,10 @@ class DeterministicDirector {
   async typeText(text, framesPerChar = 3) {
     for (const ch of text) {
       await this.page.keyboard.type(ch);
-      await this.holdFrames(framesPerChar, { motion: true });
+      await this.stepFrame({ motion: true });
+      if (framesPerChar > 1) {
+        await this.holdFrames(framesPerChar - 1, { motion: false });
+      }
     }
   }
 }
@@ -738,81 +743,191 @@ async function mountSimCamera(page, simBundleJs, mode) {
 }
 
 // ---------------------------------------------------------------------------
-// 12 Calm, Unhurried 3-Beat Walkthroughs @ Locked 30.00 FPS (~8.0-9.0s each)
+// 18 Focused Single-Purpose Walkthroughs @ Locked 30.00 FPS (~8.0-10.0s each)
+// Rule: ONE unmistakable, visually obvious action per clip, calm teaching pace,
+// 100% official FRC 2026 REBUILT™ (16.541 x 8.069 m, 32 tags, Hubs, Bumps,
+// Trenches, Towers, Depots, yellow FUEL balls).
 // ---------------------------------------------------------------------------
 const SCENARIOS = [
+  // ---- Getting Started & Fleet ----
   {
-    name: "demo-fleet-overview",
-    badge: "FLEET · OVERVIEW & QUICK JUMP",
+    name: "demo-device-overview",
+    badge: "FLEET · BOARD OVERVIEW & 3D IMU",
     hasRealTimeAnim: true,
     run: async (page, dir, baseUrl) => {
       await page.goto(`${baseUrl}/#/devices`);
       await waitAppReady(page);
       await page.locator(".main").getByText("bench-a").first().waitFor({ state: "visible", timeout: 12000 });
       await page.waitForTimeout(350);
-      await dir.begin(700, 360);
+      await dir.begin(680, 360);
 
-      dir.beat(1, 3, "Select Raze from the live fleet sidebar");
-      await dir.holdFrames(14);
+      dir.beat(1, 2, "Select Raze (bench-a) from the live fleet sidebar");
+      await dir.holdFrames(24);
       const benchRow = page.locator("aside.side a.nav", { hasText: /bench-a/i }).first();
-      await dir.focusAndClick(benchRow, "Open bench-a Cockpit", { zoom: 1.44, revealFrames: 24 });
+      await dir.focusAndClick(benchRow, "Open bench-a Overview", { zoom: 1.44, moveFrames: 26, preHoldFrames: 34, revealFrames: 46 });
       await page.waitForSelector("[data-imu-viewer] canvas", { timeout: 10000 }).catch(() => {});
 
-      dir.beat(2, 3, "Orbit live 3D IMU pose & pulse Locate LED ring");
+      dir.beat(2, 2, "Inspect live vitals & orbit the 3D Raze IMU model");
       const imuCanvas = page.locator("[data-imu-viewer] canvas").first();
-      await dir.dragCanvas(imuCanvas, 185, -38, { moveFrames: 12, dragFrames: 42, afterFrames: 8 });
-      const locateBtn = page.locator(".main button", { hasText: /^Locate$/ }).first();
-      if (await locateBtn.count()) {
-        await dir.focusAndClick(locateBtn, "Locate LED Pulse", { zoom: 1.46, preHoldFrames: 14, afterFrames: 8, zoomOutAfter: false });
-      }
-
-      dir.beat(3, 3, "Jump anywhere instantly with Ctrl+K Quick Jump");
-      const searchBtn = page.locator("button", { hasText: /Search devices/i }).first();
-      if (await searchBtn.count()) {
-        await dir.focusAndClick(searchBtn, "Ctrl+K Quick Jump", { zoom: 1.40, preHoldFrames: 14, afterFrames: 8, zoomOutAfter: true, revealFrames: 14 });
-      } else {
-        await page.keyboard.press("Control+k");
-        await dir.zoomOut(14);
-      }
-      await dir.typeText("depth", 3);
-      await dir.holdFrames(24);
+      await dir.dragCanvas(imuCanvas, 210, -40, { moveFrames: 22, dragFrames: 64, afterFrames: 48 });
     },
   },
 
   {
-    name: "demo-cameras-controls",
-    badge: "CAMERAS & PIPELINES · SIMPLE VIEW",
+    name: "demo-quick-jump",
+    badge: "NAVIGATION · CTRL+K QUICK JUMP",
+    hasRealTimeAnim: true,
+    run: async (page, dir, baseUrl) => {
+      await page.goto(`${baseUrl}/#/devices`);
+      await waitAppReady(page);
+      await page.waitForTimeout(350);
+      await dir.begin(680, 360);
+
+      dir.beat(1, 2, "Open the Ctrl+K Quick Jump command palette");
+      await dir.holdFrames(24);
+      const searchBtn = page.locator("button", { hasText: /Search devices/i }).first();
+      if (await searchBtn.count()) {
+        await dir.focusAndClick(searchBtn, "Ctrl+K Quick Jump", { zoom: 1.40, moveFrames: 25, preHoldFrames: 34, afterFrames: 12, zoomOutAfter: true, revealFrames: 30 });
+      } else {
+        await page.keyboard.press("Control+k");
+        await dir.zoomOut(30);
+      }
+
+      dir.beat(2, 2, "Type any screen or device name and press Enter to jump");
+      await dir.typeText("led", 5);
+      await dir.holdFrames(28);
+      await page.keyboard.press("Enter");
+      await dir.holdFrames(68);
+    },
+  },
+
+  // ---- Cameras, Pipelines & AI (All 2026 REBUILT 3D PBR Cameras) ----
+  {
+    name: "demo-switch-pipeline",
+    badge: "PIPELINES · LIVE PIPELINE SWITCHING",
     simMode: "apriltag",
     run: async (page, dir, baseUrl, simBundleJs) => {
       await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=pipelines`);
       await page.waitForSelector('[data-workspace="pipelines"] button:has-text("Models")', { timeout: 15000 });
       await mountSimCamera(page, simBundleJs, "apriltag");
-      await dir.begin(690, 380);
+      await dir.begin(660, 380);
 
-      dir.beat(1, 3, "Inspect 120 FPS FRC AprilTag stream & toggle Overlay");
-      await dir.holdFrames(24, { motion: true });
-      const overlayBtn = page.locator('[data-workspace="pipelines"] button', { hasText: /^Overlay$/ }).first();
-      await dir.focusAndClick(overlayBtn, "Toggle Overlay / Raw", { zoom: 1.45, revealFrames: 24 });
+      dir.beat(1, 2, "Live 2026 REBUILT Blue Hub AprilTag pipeline (ID 19 / 20 / 17)");
+      await dir.holdFrames(48, { motion: true });
 
-      dir.beat(2, 3, "Tune Quad Decimate live in Pipeline Controls");
-      const rangeInput = page.locator('[data-pipeline-simple-io] input[type="range"]').first();
-      if (await rangeInput.count()) {
-        await dir.focusAndClick(rangeInput, "Tune Quad Decimate", { zoom: 1.46, revealFrames: 22 });
-      }
-
-      dir.beat(3, 3, "Switch active vision pipeline with 1 click");
-      const activateBtn = page.locator('[data-workspace="pipelines"] button', { hasText: /^Activate$/ }).first();
+      dir.beat(2, 2, "Click Activate to switch live to FUEL & Robot detection");
+      const activateBtn = page.locator('[data-workspace="pipelines"] button', { hasText: /Activate/i }).first();
       if (await activateBtn.count()) {
-        await dir.focusAndClick(activateBtn, "Activate Pipeline", { zoom: 1.45, revealFrames: 30 });
+        const box = await dir.boxOf(activateBtn);
+        if (box) {
+          const cx = box.x + box.width * 0.5;
+          const cy = box.y + box.height * 0.5;
+          const hx = Math.min(box.x + box.width - 4, cx + 6);
+          const hy = Math.min(box.y + box.height - 3, cy + 4);
+          await dir.moveTo(hx, hy, 26, { followZoom: 1.45 });
+          for (let i = 1; i <= 34; i++) {
+            const op = Math.min(1, i / 5);
+            await page.evaluate(([r, l, o]) => window.__pdDirector?.setSpotlight(r, l, o, false), [box, "Activate FUEL & Robot", op]);
+            await dir.stepFrame({ motion: true });
+          }
+          await page.evaluate(
+            ([px, py, r, l, tNow]) => {
+              window.__pdDirector?.setPos(px, py, true, false);
+              window.__pdDirector?.setSpotlight(r, l, 1.0, true);
+              window.__pdDirector?.spawnDualRipples(px, py, tNow);
+              window.__pdFrcSim?.switchMode("ai-models");
+            },
+            [hx, hy, box, "Activate FUEL & Robot", dir.simTime],
+          );
+          await page.mouse.click(cx, cy);
+          await dir.stepFrame({ motion: true, settleRafs: 2 });
+          await dir.stepFrame({ motion: true });
+          await dir.stepFrame({ motion: true });
+          await page.evaluate(([px, py, r, l]) => {
+            window.__pdDirector?.setPos(px, py, false, false);
+            window.__pdDirector?.setSpotlight(r, l, 0.85, false);
+          }, [hx, hy, box, "Activate FUEL & Robot"]);
+          for (let i = 0; i < 9; i++) {
+            const fadeOut = Math.max(0, 0.85 * (1 - (i + 1) / 9));
+            await page.evaluate(([r, l, o]) => window.__pdDirector?.setSpotlight(r, l, o, false), [box, "Activate FUEL & Robot", fadeOut]);
+            await dir.stepFrame({ motion: true });
+          }
+          await page.evaluate(() => window.__pdDirector?.setSpotlight(null, "", 0, false));
+          await dir.zoomOut(86);
+        }
       } else {
-        await dir.holdFrames(30, { motion: true });
+        await dir.holdFrames(86, { motion: true });
       }
     },
   },
 
   {
-    name: "demo-pipeline-graph",
-    badge: "CAMERAS & PIPELINES · GRAPH EDITOR",
+    name: "demo-camera-exposure",
+    badge: "CAMERAS · LIVE EXPOSURE & PIPELINE CONTROLS",
+    simMode: "apriltag",
+    run: async (page, dir, baseUrl, simBundleJs) => {
+      await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=pipelines`);
+      await page.waitForSelector('[data-workspace="pipelines"] button:has-text("Models")', { timeout: 15000 });
+      await mountSimCamera(page, simBundleJs, "apriltag");
+      await page.evaluate(() => window.__pdFrcSim?.setExposure(0.54, "EXP 1.4 ms · GAIN 1.0×"));
+      await dir.begin(660, 380);
+
+      dir.beat(1, 2, "Inspect underexposed 2026 REBUILT Blue Hub camera feed");
+      await dir.holdFrames(46, { motion: true });
+
+      dir.beat(2, 2, "Tune exposure & controls live — image brightens in real time");
+      const rangeInput = page.locator('[data-pipeline-simple-io] input[type="range"]').first();
+      const box = await dir.boxOf(rangeInput);
+      if (box) {
+        const sx = box.x + box.width * 0.22;
+        const ex = box.x + box.width * 0.84;
+        const cy = box.y + box.height * 0.5;
+        await dir.moveTo(sx, cy, 26, { followZoom: 1.44 });
+        for (let i = 1; i <= 32; i++) {
+          const op = Math.min(1, i / 5);
+          await page.evaluate(([r, l, o]) => window.__pdDirector?.setSpotlight(r, l, o, false), [box, "Adjust Exposure / Gain", op]);
+          await dir.stepFrame({ motion: true });
+        }
+        await page.mouse.move(sx, cy);
+        await page.mouse.down();
+        await page.evaluate(([px, py, r, l, tNow]) => {
+          window.__pdDirector?.setPos(px, py, true, true);
+          window.__pdDirector?.setSpotlight(r, l, 0.9, false);
+          window.__pdDirector?.spawnDualRipples(px, py, tNow);
+        }, [sx, cy, box, "Adjust Exposure / Gain", dir.simTime]);
+
+        const slideFrames = 42;
+        for (let i = 1; i <= slideFrames; i++) {
+          const u = easeInOutCubic(i / slideFrames);
+          const px = sx + (ex - sx) * u;
+          const gain = 0.54 + u * 0.84;
+          const expMs = (1.4 + u * 3.4).toFixed(1);
+          const gStr = (1.0 + u * 1.2).toFixed(1);
+          await page.mouse.move(px, cy);
+          await page.evaluate(
+            ([x, y, g, lbl]) => {
+              window.__pdDirector?.setPos(x, y, true, true);
+              window.__pdFrcSim?.setExposure(g, lbl);
+            },
+            [px, cy, gain, `EXP ${expMs} ms · GAIN ${gStr}×`],
+          );
+          await dir.stepFrame({ motion: true });
+        }
+        await page.mouse.up();
+        await page.evaluate(([px, py]) => {
+          window.__pdDirector?.setPos(px, py, false, false);
+          window.__pdDirector?.setSpotlight(null, "", 0, false);
+        }, [ex, cy]);
+        await dir.zoomOut(78);
+      } else {
+        await dir.holdFrames(78, { motion: true });
+      }
+    },
+  },
+
+  {
+    name: "demo-graph-editor",
+    badge: "PIPELINES · VISUAL DAG GRAPH EDITOR",
     simMode: "apriltag",
     run: async (page, dir, baseUrl, simBundleJs) => {
       await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=pipelines`);
@@ -821,60 +936,76 @@ const SCENARIOS = [
       await mountSimCamera(page, simBundleJs, "apriltag");
       await dir.begin(680, 360);
 
-      dir.beat(1, 3, "Switch from Simple View to visual DAG Graph Editor");
-      await dir.holdFrames(20, { motion: true });
-      await dir.focusAndClick(page.locator('[data-pipe-mode="graph"]'), "Graph Editor", { zoom: 1.48, revealFrames: 28 });
+      dir.beat(1, 2, "Switch from Simple View to the visual DAG Graph Editor");
+      await dir.holdFrames(34, { motion: true });
+      await dir.focusAndClick(page.locator('[data-pipe-mode="graph"]'), "Open Graph Editor", { zoom: 1.48, moveFrames: 26, preHoldFrames: 34, revealFrames: 50 });
 
-      dir.beat(2, 3, "Auto-arrange typed DAG nodes & enable Heatmap profiler");
-      const heatBtn = page.locator('[data-workspace="pipelines"] button', { hasText: /^Heat$/ }).first();
-      if (await heatBtn.count()) {
-        await dir.focusAndClick(heatBtn, "Microsecond Heatmap", { zoom: 1.48, revealFrames: 26 });
-      }
-
-      dir.beat(3, 3, "Open live inline Preview alongside the node graph");
-      const previewBtn = page.locator('[data-workspace="pipelines"] button', { hasText: /^Preview$/ }).first();
-      if (await previewBtn.count()) {
-        await dir.focusAndClick(previewBtn, "Toggle Live Preview", { zoom: 1.46, revealFrames: 32 });
+      dir.beat(2, 2, "Inspect typed pipeline nodes, wires & live parameters");
+      const inspectBtn = page.locator('[data-workspace="pipelines"] button', { hasText: /^Inspect$/ }).first();
+      if (await inspectBtn.count()) {
+        await dir.highlightHover(inspectBtn, "Node Parameter Inspector", { zoom: 1.44, moveFrames: 24, holdFrames: 34, revealFrames: 58 });
       } else {
-        await dir.holdFrames(32, { motion: true });
+        await dir.holdFrames(72);
       }
     },
   },
 
   {
-    name: "demo-ai-models",
-    badge: "AI VISION · TFLITE MODELS & INFERENCE",
+    name: "demo-graph-heatmap",
+    badge: "PIPELINES · MICROSECOND HEATMAP PROFILER",
+    hasRealTimeAnim: true,
+    run: async (page, dir, baseUrl) => {
+      await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=pipelines`);
+      await page.waitForSelector('[data-pipe-mode="graph"]', { timeout: 15000 });
+      await page.locator('[data-pipe-mode="graph"]').click();
+      await page.waitForSelector('[data-workspace="pipelines"] button:has-text("Heat")', { timeout: 12000 });
+      await page.waitForTimeout(300);
+      await dir.begin(640, 360);
+
+      dir.beat(1, 2, "Inspect the compiled vision DAG inside Graph Editor");
+      await dir.holdFrames(42);
+
+      dir.beat(2, 2, "Enable Heatmap to highlight per-node µs timing budgets");
+      const heatBtn = page.locator('[data-workspace="pipelines"] button', { hasText: /^Heat$/ }).first();
+      await dir.focusAndClick(heatBtn, "Microsecond Heatmap", { zoom: 1.48, moveFrames: 26, preHoldFrames: 36, revealFrames: 88 });
+    },
+  },
+
+  {
+    name: "demo-ai-deploy-model",
+    badge: "AI VISION · DEPLOY TFLITE MODEL (FUEL & ROBOT)",
     simMode: "ai-models",
     run: async (page, dir, baseUrl, simBundleJs) => {
       await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=pipelines`);
       await page.waitForSelector('[data-workspace="pipelines"] button:has-text("Models")', { timeout: 15000 });
-      await mountSimCamera(page, simBundleJs, "ai-models");
-      await dir.begin(690, 380);
+      await mountSimCamera(page, simBundleJs, "apriltag");
+      await dir.begin(680, 380);
 
-      dir.beat(1, 3, "Open on-device AI Model Manager (/data/models)");
-      await dir.holdFrames(24, { motion: true });
+      dir.beat(1, 2, "Open on-device AI Model Manager (/data/models)");
+      await dir.holdFrames(32, { motion: true });
       const modelsBtn = page.locator('[data-workspace="pipelines"] button', { hasText: /^Models$/ }).first();
-      await dir.focusAndClick(modelsBtn, "Open Models Manager", { zoom: 1.48, revealFrames: 18 });
+      await dir.focusAndClick(modelsBtn, "Open Models Manager", { zoom: 1.48, moveFrames: 26, preHoldFrames: 34, revealFrames: 36 });
       await page.locator("[data-model-run]").first().waitFor({ state: "visible", timeout: 6000 }).catch(() => {});
 
-      dir.beat(2, 3, "Deploy YOLOv8n INT8 game-piece model with 1 click");
+      dir.beat(2, 2, "Click Run on Camera to deploy live FUEL & Robot detection");
       const runBtn = page.locator("[data-model-run]").first();
       if (await runBtn.isVisible().catch(() => false)) {
-        await dir.focusAndClick(runBtn, "Run YOLOv8n on Camera", { zoom: 1.44, revealFrames: 20 });
+        await page.evaluate(() => window.__pdFrcSim?.switchMode("ai-models"));
+        await dir.focusAndClick(runBtn, "Run YOLOv8n on Camera", { zoom: 1.44, moveFrames: 24, preHoldFrames: 34, revealFrames: 22 });
       }
       const doneBtn = page.locator("[data-models-modal] button", { hasText: /^Done$/ }).first();
       if (await doneBtn.isVisible().catch(() => false)) {
-        await dir.focusAndClick(doneBtn, "Return to Live Feed", { zoom: 1.38, preHoldFrames: 10, afterFrames: 6, revealFrames: 14 });
+        await doneBtn.click();
+        await page.waitForTimeout(120);
       }
-
-      dir.beat(3, 3, "Monitor live Coral, Algae & Robot detections at 120 FPS");
-      await dir.holdFrames(44, { motion: true });
+      await dir.holdFrames(82, { motion: true });
     },
   },
 
+  // ---- Results: Official FRC 2026 REBUILT 3D Field & 3D Depth ----
   {
-    name: "demo-results-localization",
-    badge: "RESULTS · 3D FIELD & LOCALIZATION",
+    name: "demo-field-orbit",
+    badge: "RESULTS · FRC 2026 REBUILT 3D FIELD",
     hasRealTimeAnim: true,
     run: async (page, dir, baseUrl) => {
       await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=results`);
@@ -882,30 +1013,44 @@ const SCENARIOS = [
       await page.waitForTimeout(700);
       await dir.begin(640, 390);
 
-      dir.beat(1, 3, "Orbit the live 2026 FRC 3D field & AprilTag rays");
-      await dir.holdFrames(14);
+      dir.beat(1, 1, "Orbit the official 2026 FRC REBUILT field — 32 tags, Hubs, Bumps & FUEL");
+      await dir.holdFrames(36);
       const canvas = page.locator('[data-results-pane="field"] canvas').first();
-      await dir.dragCanvas(canvas, -195, -36, { moveFrames: 12, dragFrames: 46, afterFrames: 10 });
+      await dir.dragCanvas(canvas, -225, -42, { moveFrames: 24, dragFrames: 82, afterFrames: 22 });
+      await dir.dragCanvas(canvas, 105, 22, { moveFrames: 18, dragFrames: 48, afterFrames: 52 });
+    },
+  },
 
-      dir.beat(2, 3, "Switch viewpoints: Robot Space & AprilTag Space");
+  {
+    name: "demo-field-viewpoints",
+    badge: "RESULTS · LOCALIZATION CAMERA VIEWPOINTS",
+    hasRealTimeAnim: true,
+    run: async (page, dir, baseUrl) => {
+      await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=results`);
+      await page.waitForSelector('[data-results-pane="field"] canvas', { timeout: 15000 });
+      await page.waitForTimeout(700);
+      await dir.begin(660, 360);
+
+      dir.beat(1, 2, "Switch from 2026 REBUILT Field to Robot Space & Hub Tag #20");
+      await dir.holdFrames(24);
       const robotBtn = page.locator('[data-workspace="field"] button', { hasText: /^Robot$/ }).first();
-      await dir.focusAndClick(robotBtn, "Robot Space", { zoom: 1.46, preHoldFrames: 14, afterFrames: 8, revealFrames: 22 });
+      await dir.focusAndClick(robotBtn, "Robot Space", { zoom: 1.46, moveFrames: 24, preHoldFrames: 32, revealFrames: 48 });
       const tagBtn = page.locator('[data-workspace="field"] button', { hasText: /^Tag$/ }).first();
       if (await tagBtn.count()) {
-        await dir.focusAndClick(tagBtn, "AprilTag Space", { zoom: 1.46, preHoldFrames: 14, afterFrames: 8, revealFrames: 22 });
+        await dir.focusAndClick(tagBtn, "Tag Space (Hub #20)", { zoom: 1.46, moveFrames: 24, preHoldFrames: 32, revealFrames: 48 });
       }
 
-      dir.beat(3, 3, "Preview Camera POV & return to full 3D Field");
+      dir.beat(2, 2, "Preview live Camera POV to verify calibrated frustum alignment");
       const povBtn = page.locator('[data-workspace="field"] button', { hasText: /^Camera POV$/ }).first();
       if (await povBtn.count()) {
-        await dir.focusAndClick(povBtn, "Camera POV", { zoom: 1.46, preHoldFrames: 14, afterFrames: 8, revealFrames: 28 });
+        await dir.focusAndClick(povBtn, "Camera POV", { zoom: 1.46, moveFrames: 24, preHoldFrames: 32, revealFrames: 68 });
       }
     },
   },
 
   {
-    name: "demo-results-depth3d",
-    badge: "RESULTS · 3D DEPTH & SPLIT VIEW",
+    name: "demo-depth-pointcloud",
+    badge: "RESULTS · 3D DEPTH POINT CLOUD",
     simMode: "depth3d",
     run: async (page, dir, baseUrl, simBundleJs) => {
       await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=results`);
@@ -915,28 +1060,50 @@ const SCENARIOS = [
       await mountSimCamera(page, simBundleJs, "depth3d");
       await dir.begin(660, 380);
 
-      dir.beat(1, 3, "Inspect metric Turbo Depth Overlay over the FRC arena");
-      await dir.holdFrames(32, { motion: true });
+      dir.beat(1, 2, "Start on metric Turbo Depth Overlay over the REBUILT arena");
+      await dir.holdFrames(44, { motion: true });
 
-      dir.beat(2, 3, "Switch to 3D Point Cloud & orbit FRC Reef + Swerve Robot");
+      dir.beat(2, 2, "Switch to 3D Point Cloud & orbit REBUILT Hub, Bumps & Robot");
       const cloudBtn = page.locator('[data-workspace="depth3d"] button', { hasText: /3D Point Cloud/i }).first();
       if (await cloudBtn.count()) {
-        await dir.focusAndClick(cloudBtn, "3D Point Cloud", { zoom: 1.46, revealFrames: 18 });
+        await dir.focusAndClick(cloudBtn, "3D Point Cloud", { zoom: 1.46, moveFrames: 26, preHoldFrames: 34, revealFrames: 34 });
       }
       const depthStage = page.locator('[data-workspace="depth3d"] canvas[data-pd-sim^="depth3d"]').first();
-      await dir.dragCanvas(depthStage, 200, -32, { moveFrames: 12, dragFrames: 48, afterFrames: 10, simDepthOrbit: true });
-
-      dir.beat(3, 3, "Compare 3D Field & 3D Depth side-by-side in Split mode");
-      await dir.focusAndClick(page.locator('[data-results-mode="split"]'), "Split 3D Field + Depth", {
-        zoom: 1.46,
-        revealFrames: 34,
-      });
+      await dir.dragCanvas(depthStage, 225, -34, { moveFrames: 22, dragFrames: 68, afterFrames: 48, simDepthOrbit: true });
     },
   },
 
   {
-    name: "demo-calibration-charuco",
-    badge: "CALIBRATION · CHARUCO INTRINSICS",
+    name: "demo-results-split",
+    badge: "RESULTS · SPLIT 3D FIELD + 3D DEPTH",
+    simMode: "depth3d",
+    run: async (page, dir, baseUrl, simBundleJs) => {
+      await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=results`);
+      await page.waitForSelector('[data-results-mode="depth"]', { timeout: 15000 });
+      await page.locator('[data-results-mode="depth"]').click();
+      await page.waitForSelector('[data-workspace="depth3d"]', { timeout: 12000 });
+      const cloudBtn = page.locator('[data-workspace="depth3d"] button', { hasText: /3D Point Cloud/i }).first();
+      if (await cloudBtn.count()) await cloudBtn.click();
+      await mountSimCamera(page, simBundleJs, "depth3d");
+      await dir.begin(660, 380);
+
+      dir.beat(1, 2, "Inspect the live 3D Depth Point Cloud workspace");
+      await dir.holdFrames(42, { motion: true });
+
+      dir.beat(2, 2, "Click Split to compare 2026 REBUILT 3D Field & 3D Depth side-by-side");
+      await dir.focusAndClick(page.locator('[data-results-mode="split"]'), "Split Field + Depth", {
+        zoom: 1.46,
+        moveFrames: 26,
+        preHoldFrames: 36,
+        revealFrames: 90,
+      });
+    },
+  },
+
+  // ---- Calibration & 3D Robot Mount ----
+  {
+    name: "demo-charuco-print",
+    badge: "CALIBRATION · 100%-SCALE CHARUCO TARGET",
     simMode: "charuco",
     run: async (page, dir, baseUrl, simBundleJs) => {
       await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=calibration`);
@@ -946,27 +1113,44 @@ const SCENARIOS = [
       await mountSimCamera(page, simBundleJs, "charuco");
       await dir.begin(640, 380);
 
-      dir.beat(1, 3, "Configure & print 100% scale ChArUco 9×6 target board");
-      await dir.holdFrames(14, { motion: true });
+      dir.beat(1, 2, "Open Board & Resolution from the Calibration wizard");
+      await dir.holdFrames(34, { motion: true });
       const step2 = page.locator('[data-workspace="calibration"] button', { hasText: /Board & Resolution/i }).first();
-      await dir.focusAndClick(step2, "Board & Print Target", { zoom: 1.46, revealFrames: 24 });
-      const closeBtn = page.locator(".modal-box button", { hasText: /Close/i }).first();
-      if (await closeBtn.isVisible().catch(() => false)) {
-        await dir.focusAndClick(closeBtn, "Close Print Preview", { zoom: 1.44, preHoldFrames: 12, afterFrames: 8, revealFrames: 14 });
+      await dir.focusAndClick(step2, "Board & Print Target", { zoom: 1.46, moveFrames: 26, preHoldFrames: 34, revealFrames: 42 });
+
+      dir.beat(2, 2, "Export SVG or print 100%-scale PD-CH-9×6 ChArUco target");
+      const printBtn = page.locator(".modal-box button", { hasText: /Print 100%/i }).first();
+      if (await printBtn.isVisible().catch(() => false)) {
+        await dir.highlightHover(printBtn, "Print 100% Scale (No Fit)", { zoom: 1.44, moveFrames: 24, holdFrames: 36, revealFrames: 56 });
+      } else {
+        await dir.holdFrames(76);
       }
-
-      dir.beat(2, 3, "Sweep 3D-tilted ChArUco poses across 9-zone coverage grid");
-      await dir.holdFrames(48, { motion: true });
-
-      dir.beat(3, 3, "Verify camera intrinsics, Brown-Conrady distortion & RMS");
-      const step4 = page.locator('[data-workspace="calibration"] button', { hasText: /Distortion & Verify/i }).first();
-      await dir.focusAndClick(step4, "Distortion & Verify", { zoom: 1.46, revealFrames: 32 });
     },
   },
 
   {
-    name: "demo-robot-rig-mount",
-    badge: "CALIBRATION · 3D ROBOT RIG & FLU MOUNT",
+    name: "demo-charuco-capture",
+    badge: "CALIBRATION · CHARUCO 9-ZONE COVERAGE",
+    simMode: "charuco",
+    run: async (page, dir, baseUrl, simBundleJs) => {
+      await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=calibration`);
+      await page.waitForSelector('[data-workspace="calibration"]', { timeout: 15000 });
+      await page.locator('[data-workspace="calibration"] button', { hasText: /Capture/i }).first().click();
+      await page.waitForTimeout(250);
+      await mountSimCamera(page, simBundleJs, "charuco");
+      await dir.begin(640, 380);
+
+      dir.beat(1, 2, "Detect 40/40 emerald ChArUco saddle corners in real time");
+      await dir.holdFrames(102, { motion: true });
+
+      dir.beat(2, 2, "Tilt across all 9 coverage zones for sub-0.25 px RMS intrinsics");
+      await dir.holdFrames(152, { motion: true });
+    },
+  },
+
+  {
+    name: "demo-robot-mount",
+    badge: "CALIBRATION · 3D WPILIB FLU CAMERA MOUNT",
     hasRealTimeAnim: true,
     run: async (page, dir, baseUrl) => {
       await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=calibration`);
@@ -974,46 +1158,35 @@ const SCENARIOS = [
       await page.waitForTimeout(700);
       await dir.begin(620, 390);
 
-      dir.beat(1, 3, "Orbit 3D FRC swerve rig & switch Alliance bumpers");
+      dir.beat(1, 2, "Tune WPILib FLU camera pitch — watch the 3D frustum tilt live");
       const rigCanvas = page.locator('[data-workspace="calibration"] canvas').first();
-      await dir.dragCanvas(rigCanvas, 175, -26, { moveFrames: 11, dragFrames: 42, afterFrames: 8 });
-      const blueBtn = page.locator('[data-workspace="calibration"] button', { hasText: /Blue Alliance/i }).first();
-      if (await blueBtn.count()) {
-        await dir.focusAndClick(blueBtn, "Blue Alliance Bumpers", { zoom: 1.45, preHoldFrames: 14, afterFrames: 8, revealFrames: 20 });
-      }
-
-      dir.beat(2, 3, "Enable Rotate gizmo & tune WPILib FLU camera pitch");
-      const rotBtn = page.locator('[data-workspace="calibration"] button', { hasText: /Rotate \(R\)/i }).first();
-      if (await rotBtn.count()) {
-        await dir.focusAndClick(rotBtn, "Rotate Gizmo (R)", { zoom: 1.48, preHoldFrames: 14, afterFrames: 8, zoomOutAfter: false });
-      }
+      await dir.dragCanvas(rigCanvas, 150, -22, { moveFrames: 20, dragFrames: 42, afterFrames: 10 });
       const numInputs = page.locator('[data-workspace="calibration"] input[type="number"]');
       if ((await numInputs.count()) >= 9) {
         const pitchIn = numInputs.nth(8);
         if (await pitchIn.isVisible().catch(() => false)) {
-          await dir.focusAndClick(pitchIn, "Set Pitch -20° (FLU)", { zoom: 1.48, preHoldFrames: 14, afterFrames: 6, zoomOutAfter: false });
+          await dir.focusAndClick(pitchIn, "Set Camera Pitch -20°", { zoom: 1.48, moveFrames: 24, preHoldFrames: 32, afterFrames: 10, zoomOutAfter: false });
           await page.keyboard.press("Control+a");
-          await dir.typeText("-20", 3);
+          await dir.typeText("-20", 4);
           await page.keyboard.press("Enter");
-          await dir.zoomOut(20);
+          await dir.zoomOut(42);
         }
-      } else {
-        await dir.zoomOut(20);
       }
 
-      dir.beat(3, 3, "Save calibrated FLU mount extrinsics onto Raze");
+      dir.beat(2, 2, "Save calibrated FLU mount extrinsics directly onto Raze");
       const saveBtn = page.locator('[data-workspace="calibration"] button', { hasText: /Save on/i }).first();
       if (await saveBtn.count()) {
-        await dir.focusAndClick(saveBtn, "Save Mount to Board", { zoom: 1.45, revealFrames: 26 });
+        await dir.focusAndClick(saveBtn, "Save Mount to Board", { zoom: 1.45, moveFrames: 24, preHoldFrames: 34, revealFrames: 68 });
       } else {
-        await dir.holdFrames(26);
+        await dir.holdFrames(68);
       }
     },
   },
 
+  // ---- Telemetry, LEDs & System Operations ----
   {
     name: "demo-telemetry-grid",
-    badge: "TELEMETRY GRID · LIVE MULTI-CHANNEL CHARTS",
+    badge: "TELEMETRY GRID · LIVE DASHBOARD PAGES",
     hasRealTimeAnim: true,
     run: async (page, dir, baseUrl) => {
       await page.goto(`${baseUrl}/#/dashboard`);
@@ -1022,28 +1195,12 @@ const SCENARIOS = [
       await page.waitForTimeout(450);
       await dir.begin(640, 360);
 
-      dir.beat(1, 3, "Monitor live Drive pose, Gyro & 30 Hz Bus Power grid");
-      await dir.holdFrames(28);
+      dir.beat(1, 2, "Monitor live Drive pose, Gyro & 30 Hz Bus Power widgets");
+      await dir.holdFrames(48);
 
-      dir.beat(2, 3, "Switch to Vision page & open Topics & Widgets drawer");
+      dir.beat(2, 2, "Switch to the Vision dashboard for live camera & pose charts");
       const visionTab = page.locator("button", { hasText: /^Vision$/ }).first();
-      await dir.focusAndClick(visionTab, "Vision Dashboard", { zoom: 1.46, preHoldFrames: 14, afterFrames: 8, revealFrames: 22 });
-      const topicsBtn = page.locator("button", { hasText: /Topics & Widgets|^Topics$/ }).first();
-      if (await topicsBtn.count()) {
-        await dir.focusAndClick(topicsBtn, "Topics & Widgets", { zoom: 1.46, preHoldFrames: 14, afterFrames: 8, revealFrames: 22 });
-      }
-
-      dir.beat(3, 3, "Inspect live multi-channel hardware charts & hover values");
-      await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=hardware`);
-      await page.waitForSelector("[data-panel-hardware] canvas", { timeout: 10000 }).catch(() => {});
-      await dir.holdFrames(14);
-      const hwCanvas = page.locator("[data-panel-hardware] canvas").first();
-      const hb = await dir.boxOf(hwCanvas);
-      if (hb) {
-        await dir.moveTo(hb.x + hb.width * 0.25, hb.y + hb.height * 0.50, 14, { followZoom: 1.32 });
-        await dir.moveTo(hb.x + hb.width * 0.78, hb.y + hb.height * 0.42, 24, { followZoom: 1.32 });
-      }
-      await dir.zoomOut(26);
+      await dir.focusAndClick(visionTab, "Vision Dashboard", { zoom: 1.46, moveFrames: 26, preHoldFrames: 36, revealFrames: 88 });
     },
   },
 
@@ -1058,34 +1215,28 @@ const SCENARIOS = [
       await page.waitForTimeout(350);
       await dir.begin(700, 380);
 
-      dir.beat(1, 3, "Preview Rainbow Wave shader on the live 16-LED ring");
-      await dir.holdFrames(18);
+      dir.beat(1, 2, "Preview Rainbow Wave & Alliance Split shaders on the 16-LED ring");
+      await dir.holdFrames(22);
       const rainbowBtn = page.locator(".main button", { hasText: /^Rainbow Wave$/ }).first();
-      await dir.focusAndClick(rainbowBtn, "Rainbow Wave", { zoom: 1.46, revealFrames: 26 });
-
-      dir.beat(2, 3, "Switch to Alliance Split & inspect Timeline sequencer");
+      await dir.focusAndClick(rainbowBtn, "Rainbow Wave", { zoom: 1.46, moveFrames: 24, preHoldFrames: 30, revealFrames: 36 });
       const allianceBtn = page.locator(".main button", { hasText: /^Alliance Split$/ }).first();
       if (await allianceBtn.count()) {
-        await dir.focusAndClick(allianceBtn, "Alliance Split", { zoom: 1.46, preHoldFrames: 14, afterFrames: 8, revealFrames: 22 });
-      }
-      const timelineBtn = page.locator(".main button", { hasText: /Timeline/i }).first();
-      if (await timelineBtn.count()) {
-        await dir.focusAndClick(timelineBtn, "Timeline Sequencer", { zoom: 1.46, preHoldFrames: 14, afterFrames: 8, revealFrames: 20 });
+        await dir.focusAndClick(allianceBtn, "Alliance Split", { zoom: 1.46, moveFrames: 24, preHoldFrames: 30, revealFrames: 38 });
       }
 
-      dir.beat(3, 3, "Apply custom LED ring pattern live to Raze hardware");
+      dir.beat(2, 2, "Apply the custom 16-LED ring pattern live to Raze hardware");
       const applyBtn = page.locator(".main button", { hasText: /^Apply$/ }).first();
       if (await applyBtn.count()) {
-        await dir.focusAndClick(applyBtn, "Apply to Raze Ring", { zoom: 1.46, revealFrames: 26 });
+        await dir.focusAndClick(applyBtn, "Apply to Raze Ring", { zoom: 1.46, moveFrames: 24, preHoldFrames: 32, revealFrames: 64 });
       } else {
-        await dir.holdFrames(26);
+        await dir.holdFrames(64);
       }
     },
   },
 
   {
-    name: "demo-system-ota-slots",
-    badge: "SYSTEM · A/B SLOTS, OTA & NT4",
+    name: "demo-ota-slots",
+    badge: "SYSTEM · ATOMIC A/B OS SLOTS & OTA",
     hasRealTimeAnim: true,
     run: async (page, dir, baseUrl) => {
       await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}`);
@@ -1094,26 +1245,24 @@ const SCENARIOS = [
       await page.waitForTimeout(450);
       await dir.begin(700, 340);
 
-      dir.beat(1, 3, "Open System ▾ dropdown → Updates & A/B OS Slots");
-      await dir.holdFrames(12);
-      await dir.focusAndClick(page.locator('[data-ws="system"]'), "System Menu", { zoom: 1.46, preHoldFrames: 14, afterFrames: 8, zoomOutAfter: false });
-      await dir.focusAndClick(page.locator('[data-system-menu] [data-ws="slots"]'), "Updates & Slots", { zoom: 1.46, revealFrames: 26 });
+      dir.beat(1, 2, "Open System ▾ → Updates & Slots to inspect A/B OS slots");
+      await dir.holdFrames(20);
+      await dir.focusAndClick(page.locator('[data-ws="system"]'), "System Menu", { zoom: 1.46, moveFrames: 24, preHoldFrames: 30, afterFrames: 10, zoomOutAfter: false });
+      await dir.focusAndClick(page.locator('[data-system-menu] [data-ws="slots"]'), "Updates & Slots", { zoom: 1.46, moveFrames: 22, preHoldFrames: 32, revealFrames: 48 });
 
-      dir.beat(2, 3, "Inspect atomic A/B slots, boot history & OTA uploader");
+      dir.beat(2, 2, "Review active/standby slot health & open Atomic OTA Uploader");
       const installBtn = page.locator(".main button", { hasText: /Install \/ Update OS/i }).first();
       if (await installBtn.count()) {
-        await dir.highlightHover(installBtn, "Atomic OTA Uploader", { zoom: 1.46, holdFrames: 22, revealFrames: 16 });
+        await dir.highlightHover(installBtn, "Install / Update OS (OTA)", { zoom: 1.46, moveFrames: 24, holdFrames: 38, revealFrames: 64 });
+      } else {
+        await dir.holdFrames(64);
       }
-
-      dir.beat(3, 3, "Configure static team IP & NetworkTables 4 bridge");
-      await dir.focusAndClick(page.locator('[data-ws="system"]'), "System Menu", { zoom: 1.46, preHoldFrames: 12, afterFrames: 6, zoomOutAfter: false });
-      await dir.focusAndClick(page.locator('[data-system-menu] [data-ws="orion"]'), "Network & NT4", { zoom: 1.46, revealFrames: 30 });
     },
   },
 
   {
-    name: "demo-diagnostics-logs",
-    badge: "SYSTEM · LOGS, TERMINAL & DIAGNOSTICS",
+    name: "demo-diagnostics-bundle",
+    badge: "SYSTEM · LIVE LOGS & DIAGNOSTICS BUNDLE",
     hasRealTimeAnim: true,
     run: async (page, dir, baseUrl) => {
       await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}`);
@@ -1122,23 +1271,19 @@ const SCENARIOS = [
       await page.waitForTimeout(450);
       await dir.begin(700, 340);
 
-      dir.beat(1, 3, "Open System ▾ → live board Logs & filter by unit");
-      await dir.holdFrames(12);
-      await dir.focusAndClick(page.locator('[data-ws="system"]'), "System Menu", { zoom: 1.46, preHoldFrames: 14, afterFrames: 8, zoomOutAfter: false });
-      await dir.focusAndClick(page.locator('[data-system-menu] [data-ws="logs"]'), "Live Board Logs", { zoom: 1.46, revealFrames: 22 });
+      dir.beat(1, 2, "Open System ▾ → Logs to inspect real-time systemd unit output");
+      await dir.holdFrames(20);
+      await dir.focusAndClick(page.locator('[data-ws="system"]'), "System Menu", { zoom: 1.46, moveFrames: 24, preHoldFrames: 30, afterFrames: 10, zoomOutAfter: false });
+      await dir.focusAndClick(page.locator('[data-system-menu] [data-ws="logs"]'), "Live Board Logs", { zoom: 1.46, moveFrames: 22, preHoldFrames: 32, revealFrames: 46 });
       const diagBtn = page.locator(".main button", { hasText: /Export Diagnostics/i }).first();
       await diagBtn.waitFor({ state: "visible", timeout: 5000 }).catch(() => {});
 
-      dir.beat(2, 3, "Export 1-click offline Diagnostics Bundle (.zip)");
+      dir.beat(2, 2, "Export a 1-click offline Diagnostics Bundle (.zip) for pit triage");
       if (await diagBtn.isVisible().catch(() => false)) {
-        await dir.highlightHover(diagBtn, "Export Diagnostics (.zip)", { zoom: 1.48, holdFrames: 24, revealFrames: 18 });
+        await dir.highlightHover(diagBtn, "Export Diagnostics (.zip)", { zoom: 1.48, moveFrames: 24, holdFrames: 38, revealFrames: 64 });
       } else {
-        await dir.holdFrames(24);
+        await dir.holdFrames(64);
       }
-
-      dir.beat(3, 3, "Open interactive board Terminal over Orion");
-      await dir.focusAndClick(page.locator('[data-ws="system"]'), "System Menu", { zoom: 1.46, preHoldFrames: 12, afterFrames: 6, zoomOutAfter: false });
-      await dir.focusAndClick(page.locator('[data-system-menu] [data-ws="terminal"]'), "Orion Terminal", { zoom: 1.46, revealFrames: 30 });
     },
   },
 ];

@@ -35,6 +35,13 @@
     type RigKind,
   } from "../stores/rig.svelte";
   import { makeTag36h11Canvas } from "./tag36h11";
+  import {
+    FRC2026_LAYOUT_PRESETS,
+    FRC2026_REBUILT_WELDED_TAGS,
+    FRC2026_WELDED_LENGTH,
+    FRC2026_WELDED_WIDTH,
+    type FieldLayoutPreset,
+  } from "./frc2026Rebuilt";
   import { mountTransform, transformMount, type Transform } from "./calibrationMath";
   import { filterRealCameras, resolveMjpegUrl, startCameraStream } from "./cameraStream";
   import {
@@ -79,8 +86,8 @@
     embedded?: boolean;
   } = $props();
 
-  const FIELD_L = 16.54;
-  const FIELD_W = 8.21;
+  const FIELD_L = FRC2026_WELDED_LENGTH;
+  const FIELD_W = FRC2026_WELDED_WIDTH;
 
   const TAG_FAMILIES: readonly { id: TagFamily; label: string; bits: number; maxId: number }[] = [
     { id: "36h11", label: "36h11", bits: 6, maxId: 586 },
@@ -149,8 +156,8 @@
   let povLiveFps = $state<number>(0);
   let camFovs = $state<Record<string, number>>({});
   let isolatedCamId = $state<string | null>(null);
-  let selectedTagKey = $state<TagKey | null>("36h11:14");
-  let focusedTagKey = $state<TagKey>("36h11:14");
+  let selectedTagKey = $state<TagKey | null>("36h11:20");
+  let focusedTagKey = $state<TagKey>("36h11:20");
   let newTagFamily = $state<TagFamily>("36h11");
   let detections = $state<DetectionRow[]>([]);
   let webglFailed = $state(false);
@@ -158,7 +165,7 @@
   let notice = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
   let noticeTimer: ReturnType<typeof setTimeout> | null = null;
   let showAssets = $state(false);
-  let activeLayoutName = $state("2026 Default");
+  let activeLayoutName = $state("FRC 2026 REBUILT (Welded)");
 
   let hasLivePose = $state(false);
   let poseRateHz = $state<number | null>(null);
@@ -319,26 +326,24 @@
     }, durationMs);
   }
 
-  const DEFAULT_TAGS: TagDef[] = [
-    { id: 1, family: "36h11", x: 15.07, y: 0.25, z: 1.35, roll: 0, pitch: 0, yaw: 120 },
-    { id: 2, family: "36h11", x: 16.18, y: 0.88, z: 1.35, roll: 0, pitch: 0, yaw: 120 },
-    { id: 3, family: "36h11", x: 16.58, y: 4.98, z: 1.45, roll: 0, pitch: 0, yaw: 180 },
-    { id: 4, family: "36h11", x: 16.58, y: 5.54, z: 1.45, roll: 0, pitch: 0, yaw: 180 },
-    { id: 5, family: "36h11", x: 14.7, y: 8.2, z: 1.35, roll: 0, pitch: 0, yaw: -90 },
-    { id: 6, family: "36h11", x: 1.84, y: 8.2, z: 1.35, roll: 0, pitch: 0, yaw: -90 },
-    { id: 7, family: "36h11", x: -0.04, y: 5.54, z: 1.45, roll: 0, pitch: 0, yaw: 0 },
-    { id: 8, family: "36h11", x: -0.04, y: 4.98, z: 1.45, roll: 0, pitch: 0, yaw: 0 },
-    { id: 9, family: "36h11", x: 0.36, y: 0.88, z: 1.35, roll: 0, pitch: 0, yaw: 60 },
-    { id: 10, family: "36h11", x: 1.46, y: 0.25, z: 1.35, roll: 0, pitch: 0, yaw: 60 },
-    { id: 11, family: "36h11", x: 11.9, y: 3.71, z: 1.32, roll: 0, pitch: 0, yaw: -60 },
-    { id: 12, family: "36h11", x: 11.9, y: 4.5, z: 1.32, roll: 0, pitch: 0, yaw: 60 },
-    { id: 13, family: "36h11", x: 11.22, y: 4.1, z: 1.32, roll: 0, pitch: 0, yaw: 180 },
-    { id: 14, family: "36h11", x: 5.32, y: 4.1, z: 1.32, roll: 0, pitch: 0, yaw: 0 },
-    { id: 15, family: "36h11", x: 4.64, y: 4.5, z: 1.32, roll: 0, pitch: 0, yaw: 120 },
-    { id: 16, family: "36h11", x: 4.64, y: 3.71, z: 1.32, roll: 0, pitch: 0, yaw: -120 },
-  ];
+  const DEFAULT_TAGS: TagDef[] = FRC2026_REBUILT_WELDED_TAGS.map((t) => ({ ...t }));
 
   let tags = $state<TagDef[]>(DEFAULT_TAGS.map((t) => ({ ...t })));
+
+  function applyLayoutPreset(preset: FieldLayoutPreset) {
+    pushUndo();
+    tags = preset.tags.map((t) => ({ ...t }));
+    activeLayoutName = preset.label;
+    selectedTagKey = tags.some((t) => tagKeyOf(t) === "36h11:20")
+      ? "36h11:20"
+      : tags[0]
+        ? tagKeyOf(tags[0])
+        : null;
+    focusedTagKey = selectedTagKey ?? "36h11:1";
+    rebuildTagsFn?.(tags);
+    markDirtyFn?.(true);
+    showNotice("ok", `Loaded ${preset.label} (${tags.length} tags, ${preset.length.toFixed(3)} × ${preset.width.toFixed(3)} m).`);
+  }
 
   // Undo / Redo history stack for Tag Map Editor
   const MAX_HISTORY = 80;
@@ -1760,8 +1765,8 @@
     c.width = 2048;
     c.height = 1024;
     const ctx = c.getContext("2d")!;
-    // Charcoal arena carpet: neutral, so the alliance tints and tape read as colour (a blue-slate base read pale blue)
-    ctx.fillStyle = "#2e3238";
+    // Authentic FRC 2026 REBUILT charcoal arena carpet
+    ctx.fillStyle = "#2d323a";
     ctx.fillRect(0, 0, c.width, c.height);
 
     // Subtle woven carpet texture
@@ -1774,12 +1779,14 @@
       ctx.fillRect(x, 0, 2, c.height);
     }
 
-    // Meter grid lines
-    const pxPerM = c.width / FIELD_L;
-    ctx.strokeStyle = "rgba(226,232,240,0.085)";
+    const pxX = (xm: number) => (xm / FIELD_L) * c.width;
+    const pxY = (ym: number) => (1 - ym / FIELD_W) * c.height;
+
+    // 1-meter calibration grid
+    ctx.strokeStyle = "rgba(226,232,240,0.075)";
     ctx.lineWidth = 2;
     for (let x = 0; x <= FIELD_L; x += 1) {
-      const gx = x * pxPerM;
+      const gx = pxX(x);
       ctx.beginPath();
       ctx.moveTo(gx, 0);
       ctx.lineTo(gx, c.height);
@@ -1793,71 +1800,78 @@
       ctx.stroke();
     }
 
-    // Blue & Red alliance wing tints & tape lines
-    const wingW = 5.87 * pxPerM;
-    ctx.fillStyle = "rgba(37, 99, 235, 0.13)";
-    ctx.fillRect(0, 0, wingW, c.height);
-    ctx.fillStyle = "rgba(220, 38, 38, 0.13)";
-    ctx.fillRect(c.width - wingW, 0, wingW, c.height);
+    // Blue & Red Alliance Zone tints (x <= 4.626 m Blue, x >= 11.915 m Red)
+    const blueHubX = 4.6256;
+    const redHubX = 11.9154;
+    ctx.fillStyle = "rgba(37, 99, 235, 0.11)";
+    ctx.fillRect(0, 0, pxX(blueHubX), c.height);
+    ctx.fillStyle = "rgba(220, 38, 38, 0.11)";
+    ctx.fillRect(pxX(redHubX), 0, c.width - pxX(redHubX), c.height);
 
-    // Blue starting & wing lines
+    // Dark center spine line along Y = FIELD_W/2 (matches official REBUILT carpet)
+    ctx.fillStyle = "rgba(11, 15, 22, 0.72)";
+    ctx.fillRect(0, c.height * 0.5 - 7, c.width, 14);
+
+    // Blue & Red alliance boundary tape lines (flanking the Bump/Hub axis)
     ctx.strokeStyle = "#3b82f6";
-    ctx.lineWidth = 8;
+    ctx.lineWidth = 7;
     ctx.beginPath();
-    ctx.moveTo(wingW, 0);
-    ctx.lineTo(wingW, c.height);
+    ctx.moveTo(pxX(blueHubX - 0.62), 0);
+    ctx.lineTo(pxX(blueHubX - 0.62), c.height);
+    ctx.moveTo(pxX(blueHubX + 0.62), 0);
+    ctx.lineTo(pxX(blueHubX + 0.62), c.height);
     ctx.stroke();
 
-    // Red wing line
     ctx.strokeStyle = "#ef4444";
-    ctx.lineWidth = 8;
+    ctx.lineWidth = 7;
     ctx.beginPath();
-    ctx.moveTo(c.width - wingW, 0);
-    ctx.lineTo(c.width - wingW, c.height);
+    ctx.moveTo(pxX(redHubX - 0.62), 0);
+    ctx.lineTo(pxX(redHubX - 0.62), c.height);
+    ctx.moveTo(pxX(redHubX + 0.62), 0);
+    ctx.lineTo(pxX(redHubX + 0.62), c.height);
     ctx.stroke();
 
-    // White center line & center circle
-    ctx.strokeStyle = "#f1f5f9";
-    ctx.lineWidth = 8;
+    // Vertical white center line & neutral-zone FUEL corral outline
+    ctx.strokeStyle = "#e2e8f0";
+    ctx.lineWidth = 6;
     ctx.beginPath();
-    ctx.moveTo(c.width / 2, 0);
-    ctx.lineTo(c.width / 2, c.height);
+    ctx.moveTo(c.width * 0.5, 0);
+    ctx.lineTo(c.width * 0.5, c.height);
     ctx.stroke();
 
-    ctx.strokeStyle = "rgba(241,245,249,0.52)";
-    ctx.lineWidth = 5;
-    ctx.beginPath();
-    ctx.arc(c.width / 2, c.height / 2, 1.2 * pxPerM, 0, Math.PI * 2);
-    ctx.stroke();
+    ctx.strokeStyle = "rgba(250, 204, 21, 0.42)";
+    ctx.lineWidth = 4;
+    ctx.strokeRect(pxX(7.28), pxY(6.18), pxX(1.98), pxY(1.89) - pxY(6.18));
 
-    // Stage / Reef hexagonal zones
-    const drawHex = (cxM: number, cyM: number, radM: number, stroke: string) => {
-      const cx = cxM * pxPerM;
-      const cy = (1 - cyM / FIELD_W) * c.height;
-      const r = radM * pxPerM;
+    // Blue & Red Hub floor footprints (1.21m x 1.21m)
+    const drawRectM = (x0: number, y0: number, w: number, h: number, stroke: string, fill: string) => {
+      const rx = pxX(x0);
+      const ry = pxY(y0 + h);
+      const rw = pxX(w);
+      const rh = pxY(y0) - ry;
+      ctx.fillStyle = fill;
+      ctx.fillRect(rx, ry, rw, rh);
       ctx.strokeStyle = stroke;
-      ctx.lineWidth = 7;
-      ctx.beginPath();
-      for (let i = 0; i < 6; i++) {
-        const a = (i * Math.PI) / 3;
-        const px = cx + Math.cos(a) * r;
-        const py = cy + Math.sin(a) * r;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.closePath();
-      ctx.stroke();
+      ctx.lineWidth = 5;
+      ctx.strokeRect(rx, ry, rw, rh);
     };
-    drawHex(4.9, FIELD_W / 2, 1.05, "#60a5fa");
-    drawHex(FIELD_L - 4.9, FIELD_W / 2, 1.05, "#f87171");
+    drawRectM(blueHubX - 0.605, 4.0346 - 0.605, 1.21, 1.21, "#60a5fa", "rgba(37, 99, 235, 0.22)");
+    drawRectM(redHubX - 0.605, 4.0346 - 0.605, 1.21, 1.21, "#f87171", "rgba(220, 38, 38, 0.22)");
+
+    // Blue & Red Depot floor corrals
+    drawRectM(0.02, 5.45, 0.72, 1.12, "#3b82f6", "rgba(37, 99, 235, 0.16)");
+    drawRectM(FIELD_L - 0.74, 1.50, 0.72, 1.12, "#ef4444", "rgba(220, 38, 38, 0.16)");
 
     // Alliance zone labels
-    ctx.font = "800 54px Inter, system-ui, sans-serif";
+    ctx.font = "800 44px Inter, system-ui, sans-serif";
     ctx.textAlign = "center";
     ctx.fillStyle = "rgba(96, 165, 250, 0.34)";
-    ctx.fillText("BLUE ALLIANCE", wingW * 0.44, c.height - 64);
+    ctx.fillText("BLUE ALLIANCE", pxX(2.25), c.height - 46);
     ctx.fillStyle = "rgba(248, 113, 113, 0.34)";
-    ctx.fillText("RED ALLIANCE", c.width - wingW * 0.44, c.height - 64);
+    ctx.fillText("RED ALLIANCE", pxX(FIELD_L - 2.25), c.height - 46);
+    ctx.font = "700 30px Inter, system-ui, sans-serif";
+    ctx.fillStyle = "rgba(226, 232, 240, 0.26)";
+    ctx.fillText("FRC 2026 REBUILT", c.width * 0.5, 58);
 
     return c;
   }
@@ -2387,6 +2401,231 @@
           return g;
         };
         fieldGroup.add(buildSideRail(-0.03), buildSideRail(FIELD_W + 0.03));
+
+        // Authentic FRC 2026 REBUILT™ 3D Arena Structures (Hubs, Sloped Bumps, Trenches, Towers, Depots, Outposts, FUEL)
+        const blueAllianceMat = new THREE.MeshStandardMaterial({
+          color: 0x2563eb,
+          roughness: 0.36,
+          metalness: 0.22,
+        });
+        const redAllianceMat = new THREE.MeshStandardMaterial({
+          color: 0xdc2626,
+          roughness: 0.36,
+          metalness: 0.22,
+        });
+        const hubSteelMat = new THREE.MeshStandardMaterial({
+          color: 0x334155,
+          roughness: 0.38,
+          metalness: 0.72,
+        });
+        const hubFunnelMat = new THREE.MeshStandardMaterial({
+          color: 0x94a3b8,
+          roughness: 0.28,
+          metalness: 0.64,
+          side: THREE.DoubleSide,
+        });
+        const hubBaseGeo = new THREE.BoxGeometry(1.192, 1.22, 1.192);
+        const hubCollarGeo = new THREE.CylinderGeometry(0.58, 0.44, 0.58, 6, 1, true);
+        const hubRimGeo = new THREE.TorusGeometry(0.58, 0.028, 8, 6);
+        const hubPostGeo = new THREE.BoxGeometry(0.055, 1.80, 0.055);
+
+        const buildHub = (xM: number, yM: number, allianceHex: number) => {
+          const g = new THREE.Group();
+          g.position.set(xM, 0, FIELD_W - yM);
+
+          const base = new THREE.Mesh(hubBaseGeo, hubSteelMat);
+          base.position.y = 0.61;
+          base.castShadow = true;
+          base.receiveShadow = true;
+          g.add(base);
+
+          // Hexagonal scoring funnel rising above the base (z = 1.22m -> 1.80m)
+          const funnel = new THREE.Mesh(hubCollarGeo, hubFunnelMat);
+          funnel.position.y = 1.51;
+          funnel.rotation.y = Math.PI / 6;
+          funnel.castShadow = true;
+          g.add(funnel);
+
+          // Glowing alliance LED rim around funnel opening
+          const rimMat = new THREE.MeshStandardMaterial({
+            color: allianceHex,
+            emissive: allianceHex,
+            emissiveIntensity: 0.75,
+            roughness: 0.22,
+            metalness: 0.15,
+          });
+          const rim = new THREE.Mesh(hubRimGeo, rimMat);
+          rim.rotation.x = Math.PI / 2;
+          rim.rotation.z = Math.PI / 6;
+          rim.position.y = 1.80;
+          g.add(rim);
+
+          // 4 anodized steel corner uprights
+          for (const sx of [-0.58, 0.58]) {
+            for (const sz of [-0.58, 0.58]) {
+              const p = new THREE.Mesh(hubPostGeo, mullionMat);
+              p.position.set(sx, 0.90, sz);
+              p.castShadow = true;
+              g.add(p);
+            }
+          }
+          return g;
+        };
+        fieldGroup.add(buildHub(4.6256, 4.0346, 0x3b82f6));
+        fieldGroup.add(buildHub(11.9154, 4.0346, 0xef4444));
+
+        // Sloped Bumps flanking each Hub (0.165 m / 6.5 in tall, 1.12 m deep along X, 1.854 m / 73 in wide along Y)
+        const bumpShape = new THREE.Shape();
+        bumpShape.moveTo(-0.56, 0);
+        bumpShape.lineTo(0.56, 0);
+        bumpShape.lineTo(0.18, 0.165);
+        bumpShape.lineTo(-0.18, 0.165);
+        bumpShape.closePath();
+        const bumpGeo = new THREE.ExtrudeGeometry(bumpShape, { depth: 1.854, bevelEnabled: false });
+        bumpGeo.translate(0, 0, -1.854 * 0.5);
+
+        const buildBump = (xM: number, yM: number, mat: InstanceType<typeof THREE.Material>) => {
+          const m = new THREE.Mesh(bumpGeo, mat);
+          m.position.set(xM, 0, FIELD_W - yM);
+          m.castShadow = true;
+          m.receiveShadow = true;
+          return m;
+        };
+        fieldGroup.add(
+          buildBump(4.6256, 2.504, blueAllianceMat),
+          buildBump(4.6256, 5.565, blueAllianceMat),
+          buildBump(11.9154, 2.504, redAllianceMat),
+          buildBump(11.9154, 5.565, redAllianceMat),
+        );
+
+        // Outer Trenches spanning from Bumps to side walls (1.022 m top height, 0.068 m thick overhead beam)
+        const trenchSpan = 1.56;
+        const trenchBeamGeo = new THREE.BoxGeometry(0.068, 0.26, trenchSpan);
+        const trenchPostGeo = new THREE.BoxGeometry(0.14, 1.022, 0.14);
+        const trenchLedGeo = new THREE.BoxGeometry(0.074, 0.032, trenchSpan - 0.12);
+        const buildTrench = (xM: number, yCenterM: number, innerSideSign: number, allianceHex: number) => {
+          const g = new THREE.Group();
+          g.position.set(xM, 0, FIELD_W - yCenterM);
+          const beam = new THREE.Mesh(trenchBeamGeo, darkAnodizedMat);
+          beam.position.y = 0.892;
+          beam.castShadow = true;
+          beam.receiveShadow = true;
+          g.add(beam);
+
+          const strip = new THREE.Mesh(
+            trenchLedGeo,
+            new THREE.MeshBasicMaterial({ color: allianceHex }),
+          );
+          strip.position.y = 1.015;
+          g.add(strip);
+
+          // Support pillar adjacent to the Bump
+          const post = new THREE.Mesh(trenchPostGeo, allianceHex === 0x3b82f6 ? blueAllianceMat : redAllianceMat);
+          post.position.set(0, 0.511, innerSideSign * (trenchSpan * 0.5 - 0.07));
+          post.castShadow = true;
+          g.add(post);
+          return g;
+        };
+        fieldGroup.add(
+          buildTrench(4.6256, 0.785, -1, 0x3b82f6),
+          buildTrench(4.6256, FIELD_W - 0.785, 1, 0x3b82f6),
+          buildTrench(11.9154, 0.785, -1, 0xef4444),
+          buildTrench(11.9154, FIELD_W - 0.785, 1, 0xef4444),
+        );
+
+        // Alliance Wall Towers (3-rung climbers at 27 / 45 / 63 in = 0.686 / 1.143 / 1.600 m, 0.82 m wide)
+        const towerPostGeo = new THREE.BoxGeometry(0.065, 1.72, 0.065);
+        const towerRungGeo = new THREE.CylinderGeometry(0.022, 0.022, 0.82, 10);
+        towerRungGeo.rotateX(Math.PI / 2);
+        const towerBaseGeo = new THREE.BoxGeometry(0.62, 0.05, 0.90);
+        const buildTower = (xWall: number, dirIn: number, yM: number, mat: InstanceType<typeof THREE.Material>) => {
+          const g = new THREE.Group();
+          g.position.set(xWall + dirIn * 0.34, 0, FIELD_W - yM);
+          const pad = new THREE.Mesh(towerBaseGeo, darkAnodizedMat);
+          pad.position.y = 0.025;
+          pad.receiveShadow = true;
+          g.add(pad);
+          for (const sz of [-0.41, 0.41]) {
+            const up = new THREE.Mesh(towerPostGeo, mat);
+            up.position.set(dirIn * 0.24, 0.86, sz);
+            up.castShadow = true;
+            g.add(up);
+          }
+          for (const h of [0.686, 1.143, 1.60]) {
+            const rung = new THREE.Mesh(towerRungGeo, mullionMat);
+            rung.position.set(dirIn * 0.24, h, 0);
+            rung.castShadow = true;
+            g.add(rung);
+          }
+          return g;
+        };
+        fieldGroup.add(
+          buildTower(0, 1, 3.962, blueAllianceMat),
+          buildTower(FIELD_L, -1, 4.108, redAllianceMat),
+        );
+
+        // Depots (floor corrals) & Outposts (HP chutes)
+        const buildDepotCorral = (xM: number, yM: number, mat: InstanceType<typeof THREE.Material>) => {
+          const g = new THREE.Group();
+          g.position.set(xM, 0, FIELD_W - yM);
+          const railX = new THREE.BoxGeometry(0.70, 0.06, 0.04);
+          const railZ = new THREE.BoxGeometry(0.04, 0.06, 1.08);
+          for (const sz of [-0.52, 0.52]) {
+            const m = new THREE.Mesh(railX, mat);
+            m.position.set(0, 0.03, sz);
+            g.add(m);
+          }
+          for (const sx of [-0.33, 0.33]) {
+            const m = new THREE.Mesh(railZ, mat);
+            m.position.set(sx, 0.03, 0);
+            g.add(m);
+          }
+          return g;
+        };
+        fieldGroup.add(
+          buildDepotCorral(0.38, 6.01, blueAllianceMat),
+          buildDepotCorral(FIELD_L - 0.38, 2.06, redAllianceMat),
+        );
+
+        // Center Neutral Zone & Depot Yellow FUEL Balls (0.150 m diameter spheres in ONE InstancedMesh draw call!)
+        const fuelPositions: [number, number, number][] = [];
+        // Neutral Zone rectangular grid centered at (FIELD_L/2, FIELD_W/2)
+        for (let ix = 0; ix < 10; ix++) {
+          for (let iy = 0; iy < 16; iy++) {
+            const fx = 7.46 + ix * 0.18;
+            const fy = 2.68 + iy * 0.18;
+            fuelPositions.push([fx, 0.075, FIELD_W - fy]);
+          }
+        }
+        // Blue Depot 24 FUEL balls (4 x 6)
+        for (let ix = 0; ix < 4; ix++) {
+          for (let iy = 0; iy < 6; iy++) {
+            fuelPositions.push([0.13 + ix * 0.16, 0.075, FIELD_W - (5.60 + iy * 0.16)]);
+          }
+        }
+        // Red Depot 24 FUEL balls (4 x 6)
+        for (let ix = 0; ix < 4; ix++) {
+          for (let iy = 0; iy < 6; iy++) {
+            fuelPositions.push([FIELD_L - 0.13 - ix * 0.16, 0.075, FIELD_W - (1.65 + iy * 0.16)]);
+          }
+        }
+        const fuelGeo = new THREE.SphereGeometry(0.075, 10, 8);
+        const fuelMat = new THREE.MeshStandardMaterial({
+          color: 0xfacc15,
+          roughness: 0.42,
+          metalness: 0.04,
+        });
+        const fuelMesh = new THREE.InstancedMesh(fuelGeo, fuelMat, fuelPositions.length);
+        const dummy = new THREE.Object3D();
+        for (let i = 0; i < fuelPositions.length; i++) {
+          const [px, py, pz] = fuelPositions[i]!;
+          dummy.position.set(px, py, pz);
+          dummy.updateMatrix();
+          fuelMesh.setMatrixAt(i, dummy.matrix);
+        }
+        fuelMesh.instanceMatrix.needsUpdate = true;
+        fuelMesh.receiveShadow = true;
+        fieldGroup.add(fuelMesh);
 
         // The arena floor around the field, fading out at its edges, so the field stands on a floor and not in a void.
         // Unlit (one texture read a pixel): it adds no light or shadow work over the pixels it covers.
@@ -3977,7 +4216,7 @@
         value={envKind}
         onchange={(e) => setEnvironment((e.currentTarget as HTMLSelectElement).value as EnvironmentKind)}
       >
-        <option value="frc2026">FRC Field (2026)</option>
+        <option value="frc2026">FRC 2026 REBUILT</option>
         <option value="open-grid">Open World Grid</option>
         <option value="custom-tags">Custom Tag Map</option>
       </select>
@@ -4070,6 +4309,18 @@
         <div class="asset-modal-body">
           <div class="faint" style="font-size:12px">
             Active layout: <b class="mono">{activeLayoutName}</b> ({tags.length} tags)
+          </div>
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            {#each FRC2026_LAYOUT_PRESETS as preset (preset.id)}
+              <button
+                type="button"
+                class="btn sm {activeLayoutName === preset.label ? 'pri' : 'quiet'}"
+                data-layout-preset={preset.id}
+                onclick={() => applyLayoutPreset(preset)}
+              >
+                {preset.label}
+              </button>
+            {/each}
           </div>
           <label class="asset-drop">
             <Icon name="upload" />

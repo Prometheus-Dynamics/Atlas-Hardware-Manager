@@ -67,8 +67,8 @@ def ease_in_out_cubic(t: float) -> float:
 
 def smooth_camera(targets: list[tuple[float, float, float]]) -> list[tuple[float, float, float]]:
     dt = 1.0 / FPS
-    omega_z = 11.5  # smooth ~0.48s Screen-Studio zoom ease
-    omega_p = 12.2
+    omega_z = 7.5  # soft, cinematic ~0.75s Screen-Studio zoom ease
+    omega_p = 8.5
 
     z, vz = targets[0][0], 0.0
     cx, vx = targets[0][1], 0.0
@@ -278,7 +278,7 @@ def main() -> None:
 
     mp4_bytes = os.path.getsize(out_mp4)
 
-    # Companion true 24-bit 30 FPS animated WebP (960x576) for Markdown artifact embeds
+    # Companion true 24-bit 30 FPS animated WebP (800x480) for ultra-snappy Markdown artifact embeds
     webp_bytes = 0
     if out_webp:
         os.makedirs(os.path.dirname(out_webp), exist_ok=True)
@@ -291,7 +291,7 @@ def main() -> None:
                 "-i",
                 out_mp4,
                 "-vf",
-                "scale=960:576:flags=lanczos",
+                "scale=800:480:flags=lanczos",
                 "-c:v",
                 "libwebp_anim",
                 "-lossless",

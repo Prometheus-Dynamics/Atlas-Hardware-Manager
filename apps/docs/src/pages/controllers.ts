@@ -632,7 +632,7 @@ class VisionSubsystem {
         <td><code>MJPG</code></td>
         <td><code>~26 MB/s</code> (MJPG)</td>
         <td>USB 2.0 (dedicated port)</td>
-        <td>Long-range reef/field structure mapping &amp; dual-eye AprilTags</td>
+        <td>Long-range Hub/field structure mapping &amp; dual-eye AprilTags</td>
       </tr>
       <tr>
         <td><code>2560 × 800 @ 60 FPS</code></td>
@@ -1028,7 +1028,7 @@ public void publishOrientationForMegaTag2(double yawDeg, double yawRateDegPerSec
         <td><strong>2-Camera Standard</strong></td>
         <td>Front-Left (<code>yaw = +25°</code>, <code>pitch = -18°</code>) + Front-Right (<code>yaw = -25°</code>, <code>pitch = -18°</code>)</td>
         <td>~180° forward overlapping multi-tag stereo baseline</td>
-        <td>Fast front-scoring / reef alignment robots</td>
+        <td>Fast front-scoring / Hub alignment robots</td>
       </tr>
       <tr>
         <td><strong>3-Camera All-Around</strong></td>

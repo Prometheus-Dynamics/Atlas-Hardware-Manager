@@ -4,6 +4,16 @@
 
 import * as THREE from "../../desktop/node_modules/three/build/three.module.js";
 
+// Official AprilRobotics `tag36h11` 36-bit codes (IDs 0..35, covering all 32 FRC 2026 REBUILT tags)
+const TAG36H11_CODES = [
+  0x021a146babn, 0x092d18fe9bn, 0x07089014bbn, 0x0193979e27n, 0x044153d3d7n, 0x035cd5b8cfn,
+  0x0a10ba56a0n, 0x02b874a608n, 0x0b57fb8d44n, 0x04e20b5a64n, 0x061d897f2cn, 0x0ab3469ffcn,
+  0x0594ca45c2n, 0x0fa1c2d2e2n, 0x097c24b972n, 0x075928624an, 0x01caafe99an, 0x03236ddc16n,
+  0x0884e527d6n, 0x05771a8c7en, 0x0f52925b81n, 0x02e59cc1a1n, 0x07fa58ab31n, 0x0eb43384f9n,
+  0x03913d5345n, 0x0d79b1a3b5n, 0x00dfbe768dn, 0x05cd7a031dn, 0x0b9c8f7a4bn, 0x046987e06bn,
+  0x06e0c5d527n, 0x05bc567bb4n, 0x01e6302bc2n, 0x08ac7d046an, 0x0a65fe2326n, 0x05400eb616n,
+];
+
 function createTag36h11Texture(tagId) {
   const size = 256;
   const c = document.createElement("canvas");
@@ -20,17 +30,17 @@ function createTag36h11Texture(tagId) {
   ctx.lineWidth = 4;
   ctx.strokeRect(2, 2, size - 4, size - 4);
 
-  // 8x8 black outer border + 6x6 deterministic tag36h11 data pattern
+  // 8x8 black outer border + exact official 6x6 tag36h11 payload
   const pad = 24;
   const cell = (size - pad * 2) / 8;
   ctx.fillStyle = "#090b10";
   ctx.fillRect(pad, pad, cell * 8, cell * 8);
 
-  let seed = (tagId * 2654435761) >>> 0;
+  const code = TAG36H11_CODES[Math.abs(tagId) % TAG36H11_CODES.length];
   for (let r = 0; r < 6; r++) {
     for (let col = 0; col < 6; col++) {
-      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-      const isWhite = (seed >>> 29) & 1;
+      const bitIndex = 35 - (r * 6 + col);
+      const isWhite = ((code >> BigInt(bitIndex)) & 1n) === 1n;
       if (isWhite) {
         ctx.fillStyle = "#f8fafc";
         ctx.fillRect(pad + (col + 1) * cell, pad + (r + 1) * cell, cell + 0.5, cell + 0.5);
@@ -77,27 +87,20 @@ function createArenaCarpetTexture() {
     ctx.stroke();
   }
 
-  // Blue Alliance & white FRC gaffer tape markings
+  // Blue Alliance, black center spine & white FRC 2026 REBUILT gaffer tape markings
   ctx.fillStyle = "#2563eb";
   ctx.fillRect(0, 210, 1024, 14);
+  ctx.fillStyle = "#0f172a";
+  ctx.fillRect(504, 0, 16, 1024);
   ctx.fillStyle = "#e2e8f0";
   ctx.fillRect(0, 512, 1024, 10);
   ctx.fillStyle = "#dc2626";
   ctx.fillRect(0, 815, 1024, 14);
 
-  // Subtle hexagonal Reef zone tape outline
+  // Square Blue Hub zone tape outline
   ctx.strokeStyle = "rgba(59, 130, 246, 0.85)";
   ctx.lineWidth = 10;
-  ctx.beginPath();
-  for (let k = 0; k < 6; k++) {
-    const a = (k * Math.PI) / 3 + Math.PI / 6;
-    const px = 512 + Math.cos(a) * 190;
-    const py = 512 + Math.sin(a) * 190;
-    if (k === 0) ctx.moveTo(px, py);
-    else ctx.lineTo(px, py);
-  }
-  ctx.closePath();
-  ctx.stroke();
+  ctx.strokeRect(340, 340, 344, 344);
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -288,56 +291,98 @@ function buildFrcArenaBase(scene) {
   }
   scene.add(wallGroup);
 
-  // Realistic Brushed-Steel Hexagonal FRC 2026 Reef Structure
-  const reefGroup = new THREE.Group();
-  reefGroup.position.set(0, 0, -1.65);
-  const steelMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.34, metalness: 0.72 });
-  const darkSteelMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.42, metalness: 0.65 });
-  const reefTrimMat = new THREE.MeshStandardMaterial({ color: 0x2563eb, roughness: 0.45, metalness: 0.25 });
-  const coralPipeMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.28, metalness: 0.85 });
+  // Authentic FRC 2026 REBUILT™ Blue Hub + Sloped Bumps + Outer Trench Clearance Arch + Floor FUEL
+  const hubGroup = new THREE.Group();
+  hubGroup.position.set(-0.28, 0, -1.78);
+  const darkSteelMat = new THREE.MeshStandardMaterial({ color: 0x3b495e, roughness: 0.40, metalness: 0.62 });
+  const funnelMat = new THREE.MeshStandardMaterial({ color: 0x9fb0c4, roughness: 0.28, metalness: 0.68, side: THREE.DoubleSide });
+  const blueMat = new THREE.MeshStandardMaterial({ color: 0x2563eb, roughness: 0.36, metalness: 0.22 });
+  const blueRimMat = new THREE.MeshStandardMaterial({
+    color: 0x3b82f6,
+    emissive: 0x2563eb,
+    emissiveIntensity: 0.78,
+    roughness: 0.22,
+    metalness: 0.15,
+  });
+  const frameMat = new THREE.MeshStandardMaterial({ color: 0xd8e2ee, roughness: 0.24, metalness: 0.84 });
 
-  // Hexagonal base pedestal
-  const hexBase = new THREE.Mesh(new THREE.CylinderGeometry(0.84, 0.90, 0.44, 6), darkSteelMat);
-  hexBase.position.y = 0.22;
-  hexBase.rotation.y = Math.PI / 6;
-  hexBase.castShadow = true;
-  hexBase.receiveShadow = true;
-  reefGroup.add(hexBase);
+  // Soft front arena fill light so Hub metal & tags read with crisp contrast
+  const frontFill = new THREE.DirectionalLight(0xe2e8f0, 0.75);
+  frontFill.position.set(0.4, 2.2, 3.5);
+  scene.add(frontFill);
 
-  // Alliance accent rim around top of hex base
-  const hexRim = new THREE.Mesh(new THREE.CylinderGeometry(0.86, 0.86, 0.07, 6), reefTrimMat);
-  hexRim.position.y = 0.45;
-  hexRim.rotation.y = Math.PI / 6;
-  reefGroup.add(hexRim);
+  // 1.20m x 1.20m x 1.22m Blue Hub metallic base
+  const hubBase = new THREE.Mesh(new THREE.BoxGeometry(1.20, 1.22, 1.20), darkSteelMat);
+  hubBase.position.y = 0.61;
+  hubBase.castShadow = true;
+  hubBase.receiveShadow = true;
+  hubGroup.add(hubBase);
 
-  // Central brushed-steel hexagonal column
-  const col = new THREE.Mesh(new THREE.CylinderGeometry(0.30, 0.34, 1.55, 6), steelMat);
-  col.position.y = 1.22;
-  col.rotation.y = Math.PI / 6;
-  col.castShadow = true;
-  col.receiveShadow = true;
-  reefGroup.add(col);
+  // Horizontal blue alliance accent band along Hub midsection
+  const hubBand = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.10, 1.22), blueMat);
+  hubBand.position.y = 0.56;
+  hubGroup.add(hubBand);
 
-  // Angled L2/L3/L4 Coral Reef scoring branches
-  for (let k = 0; k < 6; k++) {
-    const ang = (k * Math.PI) / 3;
-    for (const [yH, len, tilt] of [
-      [0.86, 0.50, 0.62],
-      [1.24, 0.56, 0.55],
-      [1.64, 0.54, 0.42],
-    ]) {
-      const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.024, len, 10), coralPipeMat);
-      pipe.position.set(Math.sin(ang) * 0.42, yH, Math.cos(ang) * 0.42);
-      pipe.rotation.order = "YXZ";
-      pipe.rotation.y = ang;
-      pipe.rotation.x = tilt;
-      pipe.castShadow = true;
-      reefGroup.add(pipe);
+  // Hexagonal brushed-aluminum scoring funnel (z = 1.22m -> 1.80m)
+  const funnel = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.44, 0.58, 6, 1, true), funnelMat);
+  funnel.position.y = 1.51;
+  funnel.rotation.y = Math.PI / 6;
+  funnel.castShadow = true;
+  hubGroup.add(funnel);
+
+  // Glowing electric-blue alliance LED rim around funnel opening
+  const funnelRim = new THREE.Mesh(new THREE.TorusGeometry(0.58, 0.032, 10, 6), blueRimMat);
+  funnelRim.rotation.x = Math.PI / 2;
+  funnelRim.rotation.z = Math.PI / 6;
+  funnelRim.position.y = 1.80;
+  hubGroup.add(funnelRim);
+
+  // 4 steel corner uprights
+  for (const sx of [-0.59, 0.59]) {
+    for (const sz of [-0.59, 0.59]) {
+      const up = new THREE.Mesh(new THREE.BoxGeometry(0.055, 1.80, 0.055), frameMat);
+      up.position.set(sx, 0.90, sz);
+      up.castShadow = true;
+      hubGroup.add(up);
     }
   }
-  scene.add(reefGroup);
+  scene.add(hubGroup);
 
-  return { reefGroup };
+  // Sloped Blue Bumps flanking the Hub (0.165 m tall sloped ramp)
+  const bumpShape = new THREE.Shape();
+  bumpShape.moveTo(-0.56, 0);
+  bumpShape.lineTo(0.56, 0);
+  bumpShape.lineTo(0.18, 0.165);
+  bumpShape.lineTo(-0.18, 0.165);
+  bumpShape.closePath();
+  const bumpGeo = new THREE.ExtrudeGeometry(bumpShape, { depth: 1.45, bevelEnabled: false });
+  bumpGeo.rotateY(Math.PI / 2);
+  bumpGeo.translate(-0.725, 0, 0);
+  for (const bx of [-1.56, 1.12]) {
+    const bump = new THREE.Mesh(bumpGeo, blueMat);
+    bump.position.set(bx, 0, -1.72);
+    bump.castShadow = true;
+    bump.receiveShadow = true;
+    scene.add(bump);
+  }
+
+  // Right-side Blue Trench overhead clearance arch (1.022 m top height)
+  const trenchGroup = new THREE.Group();
+  trenchGroup.position.set(1.92, 0, -1.78);
+  const tBeam = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.25, 0.08), darkSteelMat);
+  tBeam.position.y = 0.895;
+  tBeam.castShadow = true;
+  trenchGroup.add(tBeam);
+  const tLed = new THREE.Mesh(new THREE.BoxGeometry(1.14, 0.035, 0.09), blueRimMat);
+  tLed.position.y = 1.02;
+  trenchGroup.add(tLed);
+  const tPost = new THREE.Mesh(new THREE.BoxGeometry(0.13, 1.03, 0.13), blueMat);
+  tPost.position.set(-0.56, 0.515, 0);
+  tPost.castShadow = true;
+  trenchGroup.add(tPost);
+  scene.add(trenchGroup);
+
+  return { hubGroup };
 }
 
 function buildSwerveRobot() {
@@ -402,10 +447,35 @@ function createAprilTagScene() {
   const scene = new THREE.Scene();
   buildFrcArenaBase(scene);
 
+  // Scattered glossy yellow FRC 2026 REBUILT FUEL foam balls on the carpet
+  const fuelMat = new THREE.MeshStandardMaterial({
+    color: 0xfacc15,
+    roughness: 0.36,
+    metalness: 0.04,
+    emissive: 0xca8a04,
+    emissiveIntensity: 0.12,
+  });
+  const fuelGeo = new THREE.SphereGeometry(0.075, 20, 16);
+  for (const [fx, fz] of [
+    [-0.95, -0.45],
+    [-0.72, -0.30],
+    [-0.35, -0.58],
+    [0.42, -0.48],
+    [0.78, -0.62],
+    [1.15, -0.34],
+  ]) {
+    const ball = new THREE.Mesh(fuelGeo, fuelMat);
+    ball.position.set(fx, 0.075, fz);
+    ball.castShadow = true;
+    ball.receiveShadow = true;
+    scene.add(ball);
+  }
+
+  // Official FRC 2026 REBUILT Blue Hub (ID 20, ID 19 @ z=1.124m) & Blue Trench (ID 17 @ z=0.889m) tags
   const tags = [
-    { id: 14, pos: new THREE.Vector3(0.0, 0.30, -0.77), rotY: 0, size: 0.175 },
-    { id: 18, pos: new THREE.Vector3(-0.74, 0.30, -1.21), rotY: -Math.PI / 3, size: 0.175 },
-    { id: 24, pos: new THREE.Vector3(1.12, 0.58, -4.28), rotY: -0.10, size: 0.24 },
+    { id: 20, pos: new THREE.Vector3(-0.56, 1.04, -1.17), rotY: 0, size: 0.175, labelBelow: false },
+    { id: 19, pos: new THREE.Vector3(-0.04, 1.04, -1.17), rotY: 0, size: 0.175, labelBelow: true },
+    { id: 17, pos: new THREE.Vector3(1.66, 0.89, -1.73), rotY: -0.14, size: 0.175, labelBelow: false },
   ];
 
   const plateMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.42, metalness: 0.35 });
@@ -433,12 +503,12 @@ function createAprilTagScene() {
     scene,
     camera,
     update(t) {
-      // Smooth realistic robot swerve motion tracking the FRC Reef
-      const cx = Math.sin(t * 0.55) * 0.42 - 0.12;
-      const cy = 0.64 + Math.sin(t * 0.85) * 0.035;
-      const cz = 1.48 + Math.cos(t * 0.45) * 0.16;
+      // Smooth realistic robot swerve motion tracking the FRC 2026 REBUILT Blue Hub + Trench (all 3 tags centered!)
+      const cx = 0.44 + Math.sin(t * 0.44) * 0.30;
+      const cy = 0.86 + Math.sin(t * 0.68) * 0.03;
+      const cz = 2.15 + Math.cos(t * 0.40) * 0.14;
       camera.position.set(cx, cy, cz);
-      camera.lookAt(Math.sin(t * 0.35) * 0.12, 0.44, -1.65);
+      camera.lookAt(0.36 + Math.sin(t * 0.30) * 0.08, 0.84, -1.55);
       camera.updateMatrixWorld();
     },
     drawHud(ctx, w, h, t, showOverlay) {
@@ -504,14 +574,16 @@ function createAprilTagScene() {
             ctx.stroke();
           }
 
-          // Crisp ID + Metric Range Pill
+          // Crisp ID + Metric Range Pill (staggered above/below so adjacent Hub tags NEVER collide!)
           const dist = camera.position.distanceTo(tg.pos);
           const label = `ID ${tg.id} · ${dist.toFixed(2)}m`;
           ctx.font = '700 11px "JetBrains Mono", ui-monospace, monospace';
           const tw = ctx.measureText(label).width + 14;
-          const bx = Math.min(corners[0].x, corners[3].x);
-          const by = Math.min(corners[0].y, corners[1].y) - 24;
-          ctx.fillStyle = "rgba(8, 12, 18, 0.88)";
+          const bx = Math.max(8, Math.min(w - tw - 8, Math.min(corners[0].x, corners[3].x)));
+          const by = tg.labelBelow
+            ? Math.min(h - 26, Math.max(corners[2].y, corners[3].y) + 8)
+            : Math.max(38, Math.min(corners[0].y, corners[1].y) - 25);
+          ctx.fillStyle = "rgba(8, 12, 18, 0.92)";
           ctx.strokeStyle = "rgba(16, 185, 129, 0.82)";
           ctx.lineWidth = 1.2;
           ctx.beginPath();
@@ -547,32 +619,23 @@ function createAiModelsScene() {
   const scene = new THREE.Scene();
   buildFrcArenaBase(scene);
 
-  // Glossy translucent teal Algae game piece sphere
-  const algaeMat = new THREE.MeshStandardMaterial({
-    color: 0x14b8a6,
-    roughness: 0.18,
-    metalness: 0.12,
-    emissive: 0x0f766e,
-    emissiveIntensity: 0.22,
-  });
-  const algae = new THREE.Mesh(new THREE.SphereGeometry(0.20, 32, 24), algaeMat);
-  algae.castShadow = true;
-  algae.receiveShadow = true;
-  scene.add(algae);
-
-  // Matte-orange 3D Coral PVC game piece tube
-  const coralMat = new THREE.MeshStandardMaterial({
-    color: 0xf97316,
+  // Authentic FRC 2026 REBUILT™ yellow 5.91-in (0.150 m) FUEL foam balls
+  const fuelMat = new THREE.MeshStandardMaterial({
+    color: 0xfacc15,
     roughness: 0.34,
-    metalness: 0.08,
-    emissive: 0xc2410c,
+    metalness: 0.04,
+    emissive: 0xca8a04,
     emissiveIntensity: 0.16,
   });
-  const coral = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.068, 0.34, 24), coralMat);
-  coral.rotation.z = Math.PI / 2;
-  coral.castShadow = true;
-  coral.receiveShadow = true;
-  scene.add(coral);
+  const fuelGeo = new THREE.SphereGeometry(0.11, 28, 22);
+  const fuelA = new THREE.Mesh(fuelGeo, fuelMat);
+  const fuelB = new THREE.Mesh(fuelGeo, fuelMat);
+  const fuelC = new THREE.Mesh(fuelGeo, fuelMat);
+  for (const f of [fuelA, fuelB, fuelC]) {
+    f.castShadow = true;
+    f.receiveShadow = true;
+    scene.add(f);
+  }
 
   // Detailed 3D blue-bumper FRC swerve robot driving smoothly
   const robot = buildSwerveRobot();
@@ -584,16 +647,16 @@ function createAiModelsScene() {
     scene,
     camera,
     update(t) {
-      camera.position.set(Math.sin(t * 0.35) * 0.18, 0.86, 1.98);
-      camera.lookAt(0.0, 0.34, -0.75);
+      camera.position.set(Math.sin(t * 0.32) * 0.16, 0.86, 2.02);
+      camera.lookAt(0.0, 0.38, -0.78);
       camera.updateMatrixWorld();
 
-      algae.position.set(-0.46 + Math.sin(t * 0.9) * 0.06, 0.20 + Math.abs(Math.sin(t * 1.6)) * 0.015, 0.42);
-      coral.position.set(0.06 + Math.cos(t * 0.7) * 0.05, 0.07, 0.66);
-      coral.rotation.y = 0.25 + Math.sin(t * 0.5) * 0.12;
+      fuelA.position.set(-0.62 + Math.sin(t * 0.8) * 0.05, 0.11 + Math.abs(Math.sin(t * 1.5)) * 0.012, 0.56);
+      fuelB.position.set(-0.22 + Math.cos(t * 0.65) * 0.04, 0.11, 0.78);
+      fuelC.position.set(-0.34 + Math.sin(t * 0.55) * 0.04, 0.11, 0.02);
 
-      robot.position.set(0.60 + Math.sin(t * 0.68) * 0.16, 0.0, -0.14 + Math.cos(t * 0.55) * 0.10);
-      robot.rotation.y = -0.40 + Math.sin(t * 0.68) * 0.16;
+      robot.position.set(0.66 + Math.sin(t * 0.60) * 0.12, 0.0, -0.14 + Math.cos(t * 0.50) * 0.08);
+      robot.rotation.y = -0.42 + Math.sin(t * 0.60) * 0.15;
       robot.updateMatrixWorld(true);
     },
     drawHud(ctx, w, h, t, showOverlay) {
@@ -606,8 +669,9 @@ function createAiModelsScene() {
 
       if (showOverlay) {
         const objects = [
-          { obj: algae, label: "algae 94%", color: "#14b8a6", pad: 6 },
-          { obj: coral, label: "coral 96%", color: "#fb923c", pad: 6 },
+          { obj: fuelA, label: "fuel 97%", color: "#facc15", pad: 6 },
+          { obj: fuelB, label: "fuel 95%", color: "#facc15", pad: 6 },
+          { obj: fuelC, label: "fuel 94%", color: "#fbbf24", pad: 6 },
           { obj: robot, label: "robot 92%", color: "#60a5fa", pad: 6 },
         ];
         for (const item of objects) {
@@ -684,39 +748,66 @@ function createDepth3DScene() {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color("#0b0f16");
 
-  // Sample a dense, clean 26,000-point metric Turbo 3D point cloud of the FRC Reef + Swerve Robot + Game Pieces + Floor
+  // Sample a dense, clean ~28,000-point metric Turbo 3D point cloud of the FRC 2026 REBUILT
+  // Blue Hub + Flanking Sloped Bumps + Trench Arch + Swerve Robot + FUEL Balls + Floor
   const positions = [];
   const colors = [];
   const addPt = (x, y, z) => {
     positions.push(x, y, z);
-    const dist = Math.hypot(x, y - 0.45, z - 2.4);
-    const norm = (dist - 0.65) / 4.2;
+    const dist = Math.hypot(x, y - 0.55, z - 2.45);
+    const norm = (dist - 0.65) / 4.3;
     const [r, g, b] = turboColor(1.0 - norm);
     colors.push(r, g, b);
   };
 
   // Floor carpet grid
-  for (let x = -2.4; x <= 2.4; x += 0.085) {
-    for (let z = -2.2; z <= 1.9; z += 0.085) {
+  for (let x = -2.45; x <= 2.45; x += 0.085) {
+    for (let z = -2.15; z <= 1.9; z += 0.085) {
       addPt(x, 0.0, z);
     }
   }
-  // Hexagonal Reef pedestal + central column + scoring branches
-  for (let a = 0; a < Math.PI * 2; a += 0.055) {
-    for (let y = 0.04; y <= 0.46; y += 0.032) {
-      addPt(Math.cos(a) * 0.78, y, -0.55 + Math.sin(a) * 0.78);
-    }
-    for (let y = 0.46; y <= 1.72; y += 0.032) {
-      addPt(Math.cos(a) * 0.28, y, -0.55 + Math.sin(a) * 0.28);
+  // 2026 REBUILT Hub square metallic base (1.20m x 1.20m x 1.22m centered at (0, 0, -0.58))
+  for (let s = -0.60; s <= 0.60; s += 0.042) {
+    for (let y = 0.04; y <= 1.22; y += 0.042) {
+      addPt(s, y, -0.58 + 0.60);
+      addPt(s, y, -0.58 - 0.60);
+      addPt(-0.60, y, -0.58 + s);
+      addPt(0.60, y, -0.58 + s);
     }
   }
-  for (let k = 0; k < 6; k++) {
-    const ang = (k * Math.PI) / 3;
-    for (const yH of [0.85, 1.24, 1.62]) {
-      for (let d = 0.28; d <= 0.68; d += 0.025) {
-        addPt(Math.cos(ang) * d, yH + (d - 0.28) * 0.35, -0.55 + Math.sin(ang) * d);
+  // Hexagonal scoring funnel rising above the Hub (1.22m -> 1.82m)
+  for (let y = 1.22; y <= 1.82; y += 0.032) {
+    const tH = (y - 1.22) / 0.60;
+    const rad = 0.44 + tH * 0.16;
+    for (let k = 0; k < 6; k++) {
+      const a0 = (k * Math.PI) / 3 + Math.PI / 6;
+      const a1 = ((k + 1) * Math.PI) / 3 + Math.PI / 6;
+      for (let u = 0; u < 1; u += 0.09) {
+        const px = (Math.cos(a0) * (1 - u) + Math.cos(a1) * u) * rad;
+        const pz = (Math.sin(a0) * (1 - u) + Math.sin(a1) * u) * rad;
+        addPt(px, y, -0.58 + pz);
       }
     }
+  }
+  // Flanking Sloped Bumps (left & right of Hub, 0.165 m tall sloped ramp)
+  for (const bx of [-1.22, 1.22]) {
+    for (let dx = -0.58; dx <= 0.58; dx += 0.055) {
+      for (let dz = -0.52; dz <= 0.52; dz += 0.055) {
+        const slope = Math.max(0, 1.0 - Math.max(0, Math.abs(dz) - 0.16) / 0.36);
+        addPt(bx + dx, 0.165 * slope, -0.58 + dz);
+      }
+    }
+  }
+  // Right-side Outer Trench overhead clearance bar (1.02m top height)
+  for (let x = 1.85; x <= 2.45; x += 0.045) {
+    for (let y = 0.78; y <= 1.02; y += 0.045) {
+      addPt(x, y, -0.54);
+      addPt(x, y, -0.62);
+    }
+  }
+  for (let y = 0.04; y <= 1.02; y += 0.045) {
+    addPt(1.85, y, -0.58);
+    addPt(1.91, y, -0.58);
   }
   // Swerve robot bumper box + elevator frame at front-right
   for (let x = 0.32; x <= 1.12; x += 0.036) {
@@ -737,17 +828,19 @@ function createDepth3DScene() {
       addPt(sx + 0.03, y, 0.86);
     }
   }
-  // Algae sphere at front-left
-  for (let lat = -Math.PI / 2; lat <= Math.PI / 2; lat += 0.14) {
-    for (let lon = 0; lon < Math.PI * 2; lon += 0.16) {
-      const r = 0.21;
-      addPt(-0.82 + Math.cos(lat) * Math.cos(lon) * r, 0.21 + Math.sin(lat) * r, 0.72 + Math.cos(lat) * Math.sin(lon) * r);
-    }
-  }
-  // Coral tube at center-front
-  for (let x = -0.18; x <= 0.18; x += 0.025) {
-    for (let a = 0; a < Math.PI * 2; a += 0.35) {
-      addPt(x, 0.08 + Math.sin(a) * 0.075, 1.04 + Math.cos(a) * 0.075);
+  // Cluster of FRC 2026 REBUILT yellow FUEL spheres at front-left & center-front
+  for (const [fx, fz] of [
+    [-0.86, 0.72],
+    [-0.58, 0.84],
+    [-0.32, 0.66],
+    [-0.12, 0.96],
+    [-0.68, 0.48],
+  ]) {
+    for (let lat = -Math.PI / 2; lat <= Math.PI / 2; lat += 0.26) {
+      for (let lon = 0; lon < Math.PI * 2; lon += 0.28) {
+        const r = 0.09;
+        addPt(fx + Math.cos(lat) * Math.cos(lon) * r, 0.09 + Math.sin(lat) * r, fz + Math.cos(lat) * Math.sin(lon) * r);
+      }
     }
   }
 
@@ -971,6 +1064,8 @@ class FrcSimController {
       depthView: "overlay",
       orbitYaw: 0.42,
       orbitPitch: 0.36,
+      exposureGain: 1.0,
+      exposureLabel: "",
       coveredZones: new Set([4]),
     };
   }
@@ -994,6 +1089,8 @@ class FrcSimController {
       depthView: "overlay",
       orbitYaw: 0.42,
       orbitPitch: 0.36,
+      exposureGain: 1.0,
+      exposureLabel: "",
       coveredZones: new Set([4]),
     };
     this.ensureRenderer();
@@ -1002,6 +1099,21 @@ class FrcSimController {
     else if (mode === "depth3d") this.sceneObj = createDepth3DScene();
     else if (mode === "charuco") this.sceneObj = createCharucoScene();
     this.renderAt(0);
+  }
+
+  switchMode(newMode) {
+    this.mode = newMode;
+    this.ensureRenderer();
+    if (newMode === "apriltag") this.sceneObj = createAprilTagScene();
+    else if (newMode === "ai-models") this.sceneObj = createAiModelsScene();
+    else if (newMode === "depth3d") this.sceneObj = createDepth3DScene();
+    else if (newMode === "charuco") this.sceneObj = createCharucoScene();
+    this._forceSyncIo = true;
+  }
+
+  setExposure(gain, label = "") {
+    this.state.exposureGain = gain;
+    this.state.exposureLabel = label;
   }
 
   ensureCompositeCanvas(container, id, zIndex = 2) {
@@ -1032,6 +1144,7 @@ class FrcSimController {
     if (renderer.domElement.width !== w || renderer.domElement.height !== h) {
       renderer.setSize(w, h, false);
     }
+    renderer.toneMappingExposure = 1.12 * (this.state.exposureGain || 1.0);
     this.sceneObj.camera.aspect = w / h;
     this.sceneObj.camera.updateProjectionMatrix();
     this.sceneObj.update(t, this.state);
@@ -1049,6 +1162,20 @@ class FrcSimController {
     }
     const hctx = this._hudCanvas.getContext("2d");
     this.sceneObj.drawHud(hctx, w, h, t, showOverlay, this.state);
+    if (this.state.exposureLabel) {
+      hctx.font = '700 11px "JetBrains Mono", ui-monospace, monospace';
+      const elbl = this.state.exposureLabel;
+      const ew = hctx.measureText(elbl).width + 20;
+      hctx.fillStyle = "rgba(10, 14, 22, 0.92)";
+      hctx.strokeStyle = "rgba(251, 113, 133, 0.65)";
+      hctx.lineWidth = 1.2;
+      hctx.beginPath();
+      hctx.roundRect(10, h - 32, ew, 22, 5);
+      hctx.fill();
+      hctx.stroke();
+      hctx.fillStyle = "#fff1f2";
+      hctx.fillText(elbl, 20, h - 17.5);
+    }
     ctx.drawImage(this._hudCanvas, 0, 0);
   }
 
@@ -1067,18 +1194,22 @@ class FrcSimController {
         ioPane.querySelectorAll("div, p, span, button").forEach((el) => {
           if (el.children.length > 0) return;
           const txt = (el.textContent || "").trim();
-          if (txt === "0 tags") {
-            el.textContent = this.mode === "apriltag" ? "3 tags" : "3 dets";
-          } else if (/^No targets currently in view\.?$|^Waiting for live inference output/i.test(txt)) {
+          if (txt === "0 tags" || (this._forceSyncIo && /^(3 tags|4 dets)$/.test(txt))) {
+            el.textContent = this.mode === "apriltag" ? "3 tags" : "4 dets";
+          } else if (
+            /^No targets currently in view\.?$|^Waiting for live inference output/i.test(txt) ||
+            (this._forceSyncIo && (/^ID 19 \(/.test(txt) || /^fuel 97%/.test(txt)))
+          ) {
             el.textContent =
               this.mode === "apriltag"
-                ? "ID 14 (2.14m) · ID 18 (2.68m) · ID 24 (5.42m)"
-                : "coral 96% · algae 94% · robot 92% · NEON 4.1ms";
+                ? "ID 19 (2.78m) · ID 20 (2.82m) · ID 17 (3.62m)"
+                : "fuel 97% · fuel 95% · fuel 94% · robot 92% · NEON 4.1ms";
             el.style.color = "#a7f3d0";
           } else if (/^No cameras detected on this board\.?$/i.test(txt)) {
             el.textContent = "raze-front (Global Shutter · 1280×800 @ 120 FPS)";
           }
         });
+        this._forceSyncIo = false;
       }
 
       document.querySelectorAll("[data-pipeline-preview-pane]").forEach((pane, idx) => {

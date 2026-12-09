@@ -119,10 +119,16 @@ export const ATLAS_PAGES: DocPage[] = [
 </ul>`,
         media: [
           {
-            file: "demo-fleet-overview.mp4",
-            alt: "Animated walkthrough of Atlas fleet discovery, Raze overview vitals, 3D IMU orbit, Locate, and Ctrl+K Quick Jump",
-            caption: "Walkthrough — Fleet discovery, opening Raze Overview vitals, orbiting live 3D Orientation, triggering Locate, and Ctrl+K Quick Jump.",
-            badge: "Walkthrough · Fleet & Overview",
+            file: "demo-device-overview.mp4",
+            alt: "Open Raze from the fleet sidebar, inspect live vitals sparklines, and orbit the 3D IMU",
+            caption: "Walkthrough — Open Raze from the fleet sidebar, inspect live vitals, and orbit the 3D IMU pose.",
+            badge: "Walkthrough · Board Overview",
+          },
+          {
+            file: "demo-quick-jump.mp4",
+            alt: "Open Ctrl+K Quick Jump command palette, type led, and jump straight to LED Studio",
+            caption: "Walkthrough — Press Ctrl+K from anywhere in Atlas to jump instantly to any device, workspace, or tool.",
+            badge: "Walkthrough · Quick Jump",
           },
         ],
       },
@@ -171,10 +177,10 @@ export const ATLAS_PAGES: DocPage[] = [
 </ol>`,
         media: [
           {
-            file: "demo-cameras-controls.mp4",
-            alt: "Animated walkthrough of Cameras & Pipelines Simple View, Overlay toggle, camera & pipeline controls, and switching active pipelines",
-            caption: "Walkthrough — Unified Cameras & Pipelines Simple View: live feed, Overlay toggle, Camera & Pipeline Controls, and 1-click pipeline switching.",
-            badge: "Walkthrough · Cameras & Controls",
+            file: "demo-camera-exposure.mp4",
+            alt: "Tune exposure and gain controls live on the 2026 REBUILT Blue Hub camera feed",
+            caption: "Walkthrough — Tune manual exposure & pipeline controls live on the FRC 2026 REBUILT™ Blue Hub camera feed.",
+            badge: "Walkthrough · Exposure & Controls",
           },
         ],
       },
@@ -182,7 +188,7 @@ export const ATLAS_PAGES: DocPage[] = [
         id: "blur-budget",
         heading: "Global-Shutter Exposure Math & Motion-Blur Budget",
         html: `
-<p>AprilTag detection fails in FRC matches far more often from <strong>motion blur</strong> than from image noise. A blurry tag edge collapses the adaptive threshold contrast needed for subpixel quad fitting, causing detections to drop right as your swerve robot strafes past the Reef or turns toward a scoring target.</p>
+<p>AprilTag detection fails in FRC matches far more often from <strong>motion blur</strong> than from image noise. A blurry tag edge collapses the adaptive threshold contrast needed for subpixel quad fitting, causing detections to drop right as your swerve robot strafes past the Hub or turns toward a scoring target.</p>
 <p>With Raze's <strong>global shutter</strong>, every pixel integrates light over the exact same time window <code>t_exp</code>, so image smear is governed cleanly by pinhole kinematics:</p>
 <div class="pd-callout info">
   <div class="pd-callout-title">Exact Motion-Blur Pixel Formulas</div>
@@ -395,10 +401,16 @@ styx-record replay \\
 </ol>`,
         media: [
           {
-            file: "demo-calibration-charuco.mp4",
-            alt: "Animated walkthrough of ChArUco calibration studio setup, coverage capture, and reprojection RMS verification",
-            caption: "Walkthrough — Configure ChArUco target geometry, capture views across the coverage grid, and verify camera intrinsics & reprojection RMS.",
-            badge: "Walkthrough · ChArUco Calibration",
+            file: "demo-charuco-print.mp4",
+            alt: "Open Board & Resolution in Calibration Studio to preview, export SVG, or print a 100%-scale ChArUco target",
+            caption: "Walkthrough — Configure & print a 100%-scale PD-CH-9×6 ChArUco calibration target directly from Atlas.",
+            badge: "Walkthrough · ChArUco Target",
+          },
+          {
+            file: "demo-charuco-capture.mp4",
+            alt: "Tilt 3D ChArUco board with 40/40 emerald saddle corners and fill all 9 spatial coverage zones",
+            caption: "Walkthrough — Sweep 3D-tilted ChArUco poses across all 9 spatial coverage zones for sub-0.25 px RMS intrinsics.",
+            badge: "Walkthrough · 9-Zone Capture",
           },
         ],
         visual: {
@@ -557,9 +569,9 @@ styx-record replay \\
 </ul>`,
         media: [
           {
-            file: "demo-robot-rig-mount.mp4",
-            alt: "Animated walkthrough of 3D Robot Rig and live WPILib FLU camera mount extrinsics editor",
-            caption: "Walkthrough — Orbit the 3D Robot Rig, switch alliance bumpers, rotate/tune WPILib FLU mount extrinsics with live frustum updates, and save to Raze.",
+            file: "demo-robot-mount.mp4",
+            alt: "Adjust WPILib FLU camera pitch on the 3D swerve robot rig, watch the frustum tilt live, and save to Raze",
+            caption: "Walkthrough — Tune WPILib FLU camera pitch on the 3D robot rig, verify the live frustum tilt, and save onto Raze.",
             badge: "Walkthrough · 3D Robot Rig",
           },
         ],
@@ -675,10 +687,10 @@ styx-record replay \\
 </ol>`,
         media: [
           {
-            file: "demo-cameras-controls.mp4",
-            alt: "Animated walkthrough of Cameras & Pipelines Simple view",
-            caption: "Walkthrough — Simple view: live video canvas, Overlay toggle, Pipeline & Camera Controls, and switching active pipelines.",
-            badge: "Walkthrough · Simple View",
+            file: "demo-switch-pipeline.mp4",
+            alt: "Switch live from 2026 REBUILT Blue Hub AprilTag tracking to FUEL and Robot detection with 1 click",
+            caption: "Walkthrough — Switch active vision pipelines live and watch the FRC 2026 REBUILT™ camera feed and Live Output update immediately.",
+            badge: "Walkthrough · Switch Pipeline",
           },
         ],
       },
@@ -723,7 +735,7 @@ styx-record replay \\
         "frame": "styx.Frame",
         "detections": "eidos.TagDetections",
         "poses": "eidos.TagPoses3d",
-        "has_reef_lock": "bool"
+        "has_hub_lock": "bool"
       }
     },
     {
@@ -751,10 +763,10 @@ styx-record replay \\
       }
     },
     {
-      "id": "reef_gate",
+      "id": "hub_gate",
       "op": "eidos:logic.tag_id_present",
       "params": {
-        "ids": [6, 7, 8, 9, 10, 11, 17, 18, 19, 20, 21, 22]
+        "ids": [2, 3, 4, 5, 8, 9, 10, 11, 18, 19, 20, 21, 24, 25, 26, 27]
       }
     }
   ],
@@ -765,7 +777,7 @@ styx-record replay \\
     { "from": { "node": 2, "port": "detections" }, "to": { "node": 4, "port": "detections" },    "policy": "Latest" },
     { "from": { "node": 2, "port": "detections" }, "to": { "node": 0, "port": "detections" },    "policy": "Latest" },
     { "from": { "node": 3, "port": "poses" },      "to": { "node": 0, "port": "poses" },         "policy": "Latest" },
-    { "from": { "node": 4, "port": "present" },    "to": { "node": 0, "port": "has_reef_lock" }, "policy": "Latest" }
+    { "from": { "node": 4, "port": "present" },    "to": { "node": 0, "port": "has_hub_lock" },  "policy": "Latest" }
   ],
   "groups": []
 }`,
@@ -825,10 +837,16 @@ styx-record replay \\
 </ul>`,
         media: [
           {
-            file: "demo-pipeline-graph.mp4",
-            alt: "Animated walkthrough of Pipeline Graph Editor, auto-arrange, node inspector, microsecond Heatmap, and inline preview",
-            caption: "Walkthrough — Toggle Simple → Graph, inspect typed DAG nodes & wires, enable per-node microsecond Heatmaps, and preview live output.",
-            badge: "Walkthrough · Graph & Heatmap",
+            file: "demo-graph-editor.mp4",
+            alt: "Switch from Simple View to the visual DAG Graph Editor and inspect typed nodes and wires",
+            caption: "Walkthrough — Switch from Simple View to the visual DAG Graph Editor and inspect typed nodes & parameters.",
+            badge: "Walkthrough · Graph Editor",
+          },
+          {
+            file: "demo-graph-heatmap.mp4",
+            alt: "Enable Microsecond Heatmap profiler inside Graph Editor to inspect per-node timing budgets",
+            caption: "Walkthrough — Enable the Microsecond Heatmap profiler to inspect per-node avg/p50/p90/p99/max timing budgets.",
+            badge: "Walkthrough · Heatmap Profiler",
           },
         ],
       },
@@ -836,11 +854,11 @@ styx-record replay \\
         id: "ai-models-manager",
         heading: "AI & Models Manager: Board Dropdowns, Stage Instrumentation & INT8 Quantization",
         html: `
-<p>Atlas includes a complete on-board neural inference workflow for FRC game-piece detection, coral/algae classification, and obstacle segmentation without writing custom C++ inference boilerplate.</p>
+<p>Atlas includes a complete on-board neural inference workflow for FRC 2026 REBUILT game-piece detection (yellow FUEL balls), robot tracking, and obstacle segmentation without writing custom C++ inference boilerplate.</p>
 <h3>1. Uploading Models &amp; Selecting Them in <code>Simple → Pipeline Controls</code></h3>
 <p>Upload and manage on-board models stored under <code>/data/models/</code> (up to <code>64 MiB</code> per model) via <strong>System ▾ → Files &amp; Models</strong> (or the <strong>Models</strong> dialog in <strong>Cameras &amp; Pipelines</strong>):</p>
 <ol class="pd-steps">
-  <li><strong>Upload Model &amp; Labels:</strong> Click <strong>Upload</strong> and select your quantized <code>.tflite</code> (or <code>.onnx</code>) file along with a 0-indexed <code>labels.txt</code> file (one class name per line, e.g., <code>coral</code>, <code>algae</code>, <code>robot</code>). Atlas discovers installed model and label files automatically and surfaces them as clean <code>&lt;select&gt;</code> dropdowns inside <strong>Pipeline Controls</strong>.</li>
+  <li><strong>Upload Model &amp; Labels:</strong> Click <strong>Upload</strong> and select your quantized <code>.tflite</code> (or <code>.onnx</code>) file along with a 0-indexed <code>labels.txt</code> file (one class name per line, e.g., <code>fuel</code>, <code>robot</code>). Atlas discovers installed model and label files automatically and surfaces them as clean <code>&lt;select&gt;</code> dropdowns inside <strong>Pipeline Controls</strong>.</li>
   <li><strong>Click <em>Run on Camera</em> or Pick in <code>Pipeline Controls</code>:</strong> Deploy a 2D object detection graph (<code>ml-detect-live</code>) or Top-K classifier graph (<code>ml-classify-live</code>) immediately — displaying color-coded 2D bounding boxes (<code>label 92%</code>) on the unobstructed video canvas while Top-K probability bars and class scores stream calmly inside the right-hand <strong>Live Output</strong> section (never an opaque card blocking the video) and inside <strong>Results → Detections</strong>.</li>
   <li><strong>Tune Confidence &amp; NMS Live:</strong> Swap models/labels from the dropdowns and adjust confidence cutoffs, NMS IoU, or target class filters directly in <strong>Simple → Pipeline Controls</strong> while watching live stage timing in <strong>Live Output</strong>.</li>
 </ol>
@@ -866,9 +884,9 @@ styx-record replay \\
 </ul>`,
         media: [
           {
-            file: "demo-ai-models.mp4",
-            alt: "Animated walkthrough of on-device AI Model Manager, 1-click Run on Camera, and live inference metrics",
-            caption: "Walkthrough — Open /data/models Manager, browse INT8 TFLite models & labels, deploy YOLOv8n with 1-click Run on Camera, and inspect live timing.",
+            file: "demo-ai-deploy-model.mp4",
+            alt: "Open /data/models AI Model Manager and deploy YOLOv8n INT8 for live yellow FUEL and robot detection",
+            caption: "Walkthrough — Open /data/models Manager and deploy YOLOv8n INT8 with 1-click Run on Camera for live yellow FUEL & robot detection.",
             badge: "Walkthrough · AI Models",
           },
         ],
@@ -1000,10 +1018,16 @@ curl -s http://raze-front.local:5800/api/models | jq .`,
 </div>`,
         media: [
           {
-            file: "demo-results-localization.mp4",
-            alt: "Animated walkthrough of Results 3D Field & Localization orbit and Field, Robot, Tag, Camera POV presets",
-            badge: "Walkthrough · 3D Field & Localization",
-            caption: "Walkthrough — Orbit the live 2026 FRC field, inspect robot pose & AprilTag sightlines, and cycle Field / Robot / Tag / Camera POV presets.",
+            file: "demo-field-orbit.mp4",
+            alt: "Orbit the official 3D FRC 2026 REBUILT field with 32 official AprilTags, Hubs, Bumps, Trenches, and yellow FUEL balls",
+            badge: "Walkthrough · 2026 REBUILT Field",
+            caption: "Walkthrough — Orbit the official 16.541 × 8.069 m FRC 2026 REBUILT™ 3D field with all 32 official AprilTags.",
+          },
+          {
+            file: "demo-field-viewpoints.mp4",
+            alt: "Cycle between FRC 2026 REBUILT Field, Robot Space, Hub Tag #20 Space, and Camera POV",
+            badge: "Walkthrough · Viewpoints",
+            caption: "Walkthrough — Switch cleanly between 2026 REBUILT Field, Robot Space, Tag Space (Hub #20), and Camera POV.",
           },
           {
             file: "ui-localization-robot.webp",
@@ -1176,7 +1200,7 @@ public final class VisionFusion {
     </thead>
     <tbody>
       <tr><td><code>60 mm</code> (<code>0.06 m</code>)</td><td><code>0.42 m</code></td><td><code>±0.9 cm</code></td><td><code>±3.7 cm</code></td><td><code>±14.8 cm</code></td><td><code>±33.3 cm</code></td><td>Close-range intake &amp; manipulation (0.4–2.5 m)</td></tr>
-      <tr><td><code>90 mm</code> (<code>0.09 m</code>)</td><td><code>0.63 m</code></td><td><code>±0.6 cm</code></td><td><code>±2.5 cm</code></td><td><code>±9.9 cm</code></td><td><code>±22.2 cm</code></td><td>General-purpose FRC obstacle &amp; Reef mapping (0.7–4.0 m)</td></tr>
+      <tr><td><code>90 mm</code> (<code>0.09 m</code>)</td><td><code>0.63 m</code></td><td><code>±0.6 cm</code></td><td><code>±2.5 cm</code></td><td><code>±9.9 cm</code></td><td><code>±22.2 cm</code></td><td>General-purpose FRC 2026 REBUILT Hub, Bump &amp; obstacle mapping (0.7–4.0 m)</td></tr>
       <tr><td><code>120 mm</code> (<code>0.12 m</code>)</td><td><code>0.84 m</code></td><td><code>±0.5 cm</code></td><td><code>±1.9 cm</code></td><td><code>±7.4 cm</code></td><td><code>±16.7 cm</code></td><td>Mid-field defense avoidance &amp; 3D SLAM (1.0–6.0 m)</td></tr>
     </tbody>
   </table>
@@ -1201,10 +1225,16 @@ public final class VisionFusion {
 </ul>`,
         media: [
           {
-            file: "demo-results-depth3d.mp4",
-            alt: "Animated walkthrough of Results 3D Depth dense point cloud orbit, quality selector, Detections table, and Split mode",
-            badge: "Walkthrough · 3D Depth & Split",
-            caption: "Walkthrough — Orbit the dense colorized stereo 3D point cloud, switch quality tiers, inspect Detections telemetry, and compare in Split view.",
+            file: "demo-depth-pointcloud.mp4",
+            alt: "Switch from metric Turbo Depth Overlay to 3D Point Cloud and orbit the REBUILT Hub, Bump, and swerve robot",
+            badge: "Walkthrough · 3D Point Cloud",
+            caption: "Walkthrough — Switch from metric Turbo Depth Overlay to 3D Point Cloud and orbit the FRC 2026 REBUILT™ Hub, Bumps & robot.",
+          },
+          {
+            file: "demo-results-split.mp4",
+            alt: "Switch Results into Split mode comparing 2026 REBUILT 3D Field and 3D Depth side-by-side",
+            badge: "Walkthrough · Split View",
+            caption: "Walkthrough — Enable Split mode to compare the 2026 REBUILT 3D Field and 3D Depth side-by-side.",
           },
           {
             file: "ui-depth3d.webp",
@@ -1454,10 +1484,10 @@ atlas leds raze-front dark`,
 </div>`,
         media: [
           {
-            file: "demo-diagnostics-logs.mp4",
-            alt: "Animated walkthrough of System Logs unit filtering, Diagnostics Bundle export, and interactive Terminal",
+            file: "demo-diagnostics-bundle.mp4",
+            alt: "Open System menu Logs to inspect live systemd unit logs and export a 1-click Diagnostics Bundle (.zip)",
             badge: "Walkthrough · Logs & Diagnostics",
-            caption: "Walkthrough — Open System ▾ → Logs, filter by systemd unit, export a 1-click Diagnostics (.zip) bundle, and launch interactive Orion Terminal.",
+            caption: "Walkthrough — Open System ▾ → Logs to inspect real-time systemd unit output and export a 1-click offline Diagnostics Bundle (.zip).",
           },
         ],
         visual: {
