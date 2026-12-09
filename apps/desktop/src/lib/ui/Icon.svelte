@@ -63,6 +63,7 @@
     sidebar: "M4 5h16v14H4z M9 5v14",
     sidebarOpen: "M4 5h16v14H4z M9 5v14 M13 9.5l3 2.5-3 2.5",
     sidebarClose: "M4 5h16v14H4z M9 5v14 M16 9.5l-3 2.5 3 2.5",
+    ruler: "M21.3 8.7l-6-6a1 1 0 0 0-1.4 0l-11 11a1 1 0 0 0 0 1.4l6 6a1 1 0 0 0 1.4 0l11-11a1 1 0 0 0 0-1.4z M7.5 10.5l2 2 M10.5 7.5l2 2 M13.5 13.5l2 2",
   } as const;
   export type IconName = keyof typeof ICONS;
 </script>

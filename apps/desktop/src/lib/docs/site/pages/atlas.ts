@@ -1030,6 +1030,12 @@ curl -s http://raze-front.local:5800/api/models | jq .`,
             caption: "Walkthrough — Switch cleanly between 2026 REBUILT Field, Robot Space, Tag Space (Hub #20), and Camera POV.",
           },
           {
+            file: "demo-3d-measure.mp4",
+            alt: "Interactive 3D Tape Measure tool on the official 2026 REBUILT field showing dual metric/imperial distance and ΔX/ΔY/ΔZ readout",
+            badge: "Walkthrough · 3D Measure (M)",
+            caption: "Walkthrough — Press M or click Measure to snap onto AprilTags, Robot, field CAD, or Floor for live 3D, 2D & ΔXYZ distances.",
+          },
+          {
             file: "ui-localization-robot.webp",
             alt: "Atlas 3D Localization Robot Space view showing camera frustums and local coordinate frame",
             badge: "Robot Space",

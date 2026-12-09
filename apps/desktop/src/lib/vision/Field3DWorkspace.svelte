@@ -53,6 +53,17 @@
   } from "./depthMath";
   import ActivePipelinesBar, { type ResultTab } from "./ActivePipelinesBar.svelte";
   import {
+    MeasureOverlay3D,
+    computeMeasurement,
+    formatInches,
+    formatMeters,
+    formatSignedMeters,
+    snapColorCss,
+    type MeasureAnchor,
+    type MeasureEntry,
+    type ProjectedLabel,
+  } from "../3d/measure3d";
+  import {
     OPTICAL_TO_ROBOT_Q,
     extractQuat,
     extractVec3,
@@ -1459,9 +1470,43 @@
     return canvas;
   }
 
+  // Interactive 3D Measurement / Tape-Measure Tool (`M` hotkey, `Esc` to exit)
+  let measureMode = $state(false);
+  let measurePendingA = $state<MeasureAnchor | null>(null);
+  let measureHover = $state<MeasureAnchor | null>(null);
+  let measurements = $state<MeasureEntry[]>([]);
+  let projectedMeasureLabels = $state<ProjectedLabel[]>([]);
+  let nextMeasureId = 1;
+  let syncMeasureLockedFn: (() => void) | null = null;
+
+  function toggleMeasureMode() {
+    measureMode = !measureMode;
+    if (!measureMode) {
+      measurePendingA = null;
+      measureHover = null;
+    }
+    markDirtyFn?.(false);
+  }
+
+  function deleteMeasurement(id: number) {
+    measurements = measurements.filter((m) => m.id !== id);
+    syncMeasureLockedFn?.();
+    markDirtyFn?.(false);
+  }
+
+  function clearMeasurements() {
+    measurements = [];
+    measurePendingA = null;
+    syncMeasureLockedFn?.();
+    markDirtyFn?.(false);
+  }
+
   function setWorkspaceMode(next: WorkspaceMode) {
     workspaceMode = next;
     if (next === "editor") {
+      measureMode = false;
+      measurePendingA = null;
+      measureHover = null;
       if (camView === "cam0" || camView === "cam1") camView = "orbit";
       if (selectedTagKey === null || !tags.some((t) => tagKeyOf(t) === selectedTagKey)) {
         selectedTagKey = tags[0] ? tagKeyOf(tags[0]) : null;
@@ -1477,6 +1522,14 @@
   }
 
   function setCoordSpace(next: CoordSpace) {
+    if (coordSpace !== next) {
+      measurePendingA = null;
+      measureHover = null;
+      if (measurements.length > 0) {
+        measurements = [];
+        syncMeasureLockedFn?.();
+      }
+    }
     coordSpace = next;
     if (next === "tag") {
       if (!tags.some((t) => tagKeyOf(t) === focusedTagKey)) {
@@ -2102,10 +2155,31 @@
     let teardown = () => {};
 
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (workspaceMode !== "editor" || showAssets) return;
+      if (!active || showAssets) return;
       const target = ev.target as HTMLElement | null;
       const inInput =
         target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT");
+
+      if (!inInput && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
+        if (workspaceMode === "live" && (ev.key === "m" || ev.key === "M")) {
+          ev.preventDefault();
+          toggleMeasureMode();
+          return;
+        }
+        if (ev.key === "Escape" && (measurePendingA || measureMode)) {
+          ev.preventDefault();
+          if (measurePendingA) {
+            measurePendingA = null;
+          } else {
+            measureMode = false;
+            measureHover = null;
+          }
+          markDirtyFn?.(false);
+          return;
+        }
+      }
+
+      if (workspaceMode !== "editor") return;
 
       if (ev.metaKey || ev.ctrlKey) {
         if (inInput) return;
@@ -3113,18 +3187,165 @@
         robot.add(contact);
         worldRoot.add(robot);
 
-        // Raycaster STRICTLY on click (pointerdown -> pointerup with <= 6px travel; NEVER on pointermove!)
+        // Interactive 3D Tape-Measure overlay (smart magnetic snap + raycast picking)
+        const measureOverlay = new MeasureOverlay3D(THREE, { scale: 1 });
+        scene.add(measureOverlay.group);
+        syncMeasureLockedFn = () => {
+          measureOverlay.syncLocked(measurements);
+          markDirty(false);
+        };
+
+        // Raycaster STRICTLY on click (or pointermove ONLY while Measure mode is active!)
         const raycaster = new THREE.Raycaster();
         const pointerNdc = new THREE.Vector2();
+        const tmpSnapWorld = new THREE.Vector3();
+        const tmpSnapProj = new THREE.Vector3();
+        const tmpGroundPlane = new THREE.Vector3();
         let downX = 0;
         let downY = 0;
+
+        const pickMeasureAnchor = (clientX: number, clientY: number): MeasureAnchor | null => {
+          const rect = renderer.domElement.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) return null;
+          const sx = clientX - rect.left;
+          const sy = clientY - rect.top;
+          pointerNdc.x = (sx / rect.width) * 2 - 1;
+          pointerNdc.y = -(sy / rect.height) * 2 + 1;
+          raycaster.setFromCamera(pointerNdc, camera);
+
+          // Priority 1: Magnetic screen-space snap (<= 22 px) to AprilTags, Cameras, and Robot center
+          const SNAP_PX = 22;
+          let bestMagnetic: { distPx: number; anchor: MeasureAnchor } | null = null;
+          const considerMagnetic = (worldPos: InstanceType<typeof THREE.Vector3>, label: string, kind: MeasureAnchor["kind"]) => {
+            tmpSnapProj.copy(worldPos).project(camera);
+            if (tmpSnapProj.z < -1 || tmpSnapProj.z > 1) return;
+            const px = (tmpSnapProj.x * 0.5 + 0.5) * rect.width;
+            const py = (-tmpSnapProj.y * 0.5 + 0.5) * rect.height;
+            const d = Math.hypot(px - sx, py - sy);
+            if (d <= SNAP_PX && (!bestMagnetic || d < bestMagnetic.distPx)) {
+              bestMagnetic = {
+                distPx: d,
+                anchor: { x: worldPos.x, y: worldPos.y, z: worldPos.z, label, kind },
+              };
+            }
+          };
+
+          // Snap to visible field/tag-space AprilTags
+          for (const meta of tagMeta.values()) {
+            if (!meta.node.visible || !tagsGroup.visible) continue;
+            meta.node.getWorldPosition(tmpSnapWorld);
+            considerMagnetic(tmpSnapWorld, `Tag #${meta.def.id}`, "tag");
+          }
+          // Snap to visible live Robot-space AprilTags
+          if (liveRobotTagsGroup.visible) {
+            for (const [rkey, entry] of liveRobotTagNodes) {
+              if (!entry.node.visible) continue;
+              entry.node.getWorldPosition(tmpSnapWorld);
+              const idMatch = rkey.split(":")[1] ?? "";
+              considerMagnetic(tmpSnapWorld, `Tag #${idMatch}`, "tag");
+            }
+          }
+          // Snap to Direct Tag Space origin AprilTag
+          if (liveFocusTagNode.visible) {
+            liveFocusTagNode.getWorldPosition(tmpSnapWorld);
+            const idPart = focusedTagKey.split(":")[1] ?? "1";
+            considerMagnetic(tmpSnapWorld, `Tag #${idPart}`, "tag");
+          }
+          // Snap to Camera mounts & Robot center
+          if (robot.visible) {
+            for (const [cid, anchorNode] of camAnchors) {
+              const rc = rigCams.find((c) => c.id === cid);
+              anchorNode.getWorldPosition(tmpSnapWorld);
+              considerMagnetic(tmpSnapWorld, rc ? `Cam · ${rc.label}` : "Camera", "camera");
+            }
+            robot.getWorldPosition(tmpSnapWorld);
+            tmpSnapWorld.y += 0.14;
+            considerMagnetic(tmpSnapWorld, "Robot", "robot");
+          }
+
+          if (bestMagnetic) return (bestMagnetic as { anchor: MeasureAnchor }).anchor;
+
+          // Priority 2: Direct raycast against AprilTags (for close-up zoomed clicks > 22 px from tag center)
+          if (tagsGroup.visible) {
+            const visibleTagPickables = tagPickables.filter((o) => o.parent?.visible !== false);
+            const tagHits = raycaster.intersectObjects(visibleTagPickables, false);
+            if (tagHits.length > 0) {
+              const tkey = tagHits[0]!.object.userData?.tagKey as TagKey | undefined;
+              const meta = tkey ? tagMeta.get(tkey) : undefined;
+              if (meta) {
+                meta.node.getWorldPosition(tmpSnapWorld);
+                return { x: tmpSnapWorld.x, y: tmpSnapWorld.y, z: tmpSnapWorld.z, label: `Tag #${meta.def.id}`, kind: "tag" };
+              }
+            }
+          }
+
+          // Priority 3: Official FIRST CAD field meshes & custom GLB meshes
+          if (fieldGroup.visible) {
+            const cadTargets: InstanceType<typeof THREE.Object3D>[] = [];
+            if (officialFieldCadGroup.visible && officialFieldCadGroup.children.length > 0) {
+              cadTargets.push(officialFieldCadGroup);
+            }
+            if (customFieldGroup.children.length > 0) {
+              cadTargets.push(customFieldGroup);
+            }
+            if (cadTargets.length > 0) {
+              const cadHits = raycaster.intersectObjects(cadTargets, true);
+              for (const hit of cadHits) {
+                if (/carpet/i.test(hit.object.name || "")) continue;
+                return { x: hit.point.x, y: hit.point.y, z: hit.point.z, label: "Field CAD", kind: "cad" };
+              }
+            }
+          }
+
+          // Priority 4: Horizontal floor/carpet plane at y = groundY
+          const groundY = studio.groundGroup.position.y;
+          const dy = raycaster.ray.direction.y;
+          if (Math.abs(dy) > 1e-4) {
+            const tHit = (groundY - raycaster.ray.origin.y) / dy;
+            if (tHit > 0.05 && tHit < 45) {
+              tmpGroundPlane.copy(raycaster.ray.origin).addScaledVector(raycaster.ray.direction, tHit);
+              return { x: tmpGroundPlane.x, y: groundY, z: tmpGroundPlane.z, label: "Floor", kind: "floor" };
+            }
+          }
+          return null;
+        };
+
         const onDomDown = (ev: PointerEvent) => {
           downX = ev.clientX;
           downY = ev.clientY;
         };
+        const onDomMove = (ev: PointerEvent) => {
+          if (!measureMode || workspaceMode !== "live") return;
+          if (ev.buttons !== 0) return; // Don't interfere while user is orbiting/panning!
+          const anchor = pickMeasureAnchor(ev.clientX, ev.clientY);
+          measureHover = anchor;
+          markDirty(false);
+        };
+        const onDomLeave = () => {
+          if (measureHover) {
+            measureHover = null;
+            markDirty(false);
+          }
+        };
         const onDomUp = (ev: PointerEvent) => {
           if (gizmoDragging || performance.now() - gizmoDragEndedAt < 140) return;
-          if (Math.hypot(ev.clientX - downX, ev.clientY - downY) > 6) return;
+          const dragDist = Math.hypot(ev.clientX - downX, ev.clientY - downY);
+          if (measureMode && workspaceMode === "live") {
+            if (ev.button !== 0 || dragDist > 5) return;
+            const anchor = pickMeasureAnchor(ev.clientX, ev.clientY);
+            if (!anchor) return;
+            if (!measurePendingA) {
+              measurePendingA = anchor;
+            } else {
+              const entry = computeMeasurement(nextMeasureId++, measurePendingA, anchor, "field");
+              measurements = [...measurements, entry];
+              measurePendingA = null;
+              measureOverlay.syncLocked(measurements);
+            }
+            markDirty(false);
+            return;
+          }
+          if (dragDist > 6) return;
           const rect = renderer.domElement.getBoundingClientRect();
           if (rect.width <= 0 || rect.height <= 0) return;
           pointerNdc.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
@@ -3157,6 +3378,8 @@
           }
         };
         renderer.domElement.addEventListener("pointerdown", onDomDown);
+        renderer.domElement.addEventListener("pointermove", onDomMove);
+        renderer.domElement.addEventListener("pointerleave", onDomLeave);
         renderer.domElement.addEventListener("pointerup", onDomUp);
 
         // Pre-allocated scratch buffers (ZERO per-frame Three.js allocations inside RAF!)
@@ -3759,7 +3982,25 @@
             renderer.shadowMap.needsUpdate = true;
             shadowDirty = false;
           }
+          const showMeasureOverlay = workspaceMode === "live" && (measureMode || measurements.length > 0);
+          measureOverlay.group.visible = showMeasureOverlay;
+          if (showMeasureOverlay) {
+            measureOverlay.updateFrame(camera, measureMode, measurePendingA, measureHover);
+          }
           renderer.render(scene, camera);
+          if (showMeasureOverlay && hostEl) {
+            projectedMeasureLabels = measureOverlay.projectLabels(
+              camera,
+              hostEl.clientWidth,
+              hostEl.clientHeight,
+              measurements,
+              measureMode,
+              measurePendingA,
+              measureHover,
+            );
+          } else if (projectedMeasureLabels.length > 0) {
+            projectedMeasureLabels = [];
+          }
 
           if (workspaceMode === "live" && effectiveSpace === "tag" && robot.visible) {
             robot.getWorldPosition(tmpRobotWorld);
@@ -3834,7 +4075,11 @@
           io.disconnect();
           document.removeEventListener("visibilitychange", syncRun);
           renderer.domElement.removeEventListener("pointerdown", onDomDown);
+          renderer.domElement.removeEventListener("pointermove", onDomMove);
+          renderer.domElement.removeEventListener("pointerleave", onDomLeave);
           renderer.domElement.removeEventListener("pointerup", onDomUp);
+          syncMeasureLockedFn = null;
+          measureOverlay.dispose();
           ro.disconnect();
           transformControls.detach();
           scene.remove(gizmoHelper);
@@ -3980,6 +4225,19 @@
       </button>
     </div>
 
+    {#if workspaceMode === "live"}
+      <button
+        type="button"
+        class="btn sm {measureMode ? 'pri' : 'quiet'}"
+        data-measure-toggle
+        aria-pressed={measureMode}
+        title="3D Tape Measure (M) — Click any two points, tags, robot, or field CAD (Esc to exit)"
+        onclick={toggleMeasureMode}
+      >
+        <Icon name="ruler" />Measure{#if measurements.length > 0}<span class="mono m-cnt">{measurements.length}</span>{/if}
+      </button>
+    {/if}
+
     <button
       type="button"
       class="btn sm {showAssets ? 'pri' : 'quiet'}"
@@ -4105,8 +4363,91 @@
               data-pov-overlay-bg
             />
           {/if}
-          <div class="three-host" bind:this={hostEl}></div>
+          <div class="three-host" class:measure-cursor={workspaceMode === "live" && measureMode} bind:this={hostEl}></div>
+
+          {#if workspaceMode === "live" && projectedMeasureLabels.length > 0}
+            <div class="measure-labels" aria-hidden="true">
+              {#each projectedMeasureLabels as lbl (lbl.id)}
+                {#if lbl.kind === "hover"}
+                  <div
+                    class="m-hover-chip mono"
+                    style="left:{lbl.xPx.toFixed(1)}px;top:{lbl.yPx.toFixed(1)}px"
+                    data-measure-hover
+                  >
+                    <span class="m-dot" style="background:{snapColorCss(lbl.snapKind ?? 'floor')}"></span>
+                    {lbl.text}
+                  </div>
+                {:else}
+                  <div
+                    class="m-pill mono"
+                    class:is-preview={lbl.kind === "preview"}
+                    style="left:{lbl.xPx.toFixed(1)}px;top:{lbl.yPx.toFixed(1)}px"
+                    data-measure-label={lbl.kind}
+                  >
+                    <span class="m-pill-val">{lbl.text}</span>
+                    {#if lbl.sub}
+                      <span class="m-pill-sub">{lbl.sub}</span>
+                    {/if}
+                  </div>
+                {/if}
+              {/each}
+            </div>
+          {/if}
         </div>
+
+        {#if workspaceMode === "live" && (measureMode || measurements.length > 0)}
+          <div class="measure-drawer mono" data-measure-drawer>
+            <div class="md-head">
+              <Icon name="ruler" />
+              <b>3D MEASURE</b>
+              <span class="md-hint">
+                {#if measureMode}
+                  {measurePendingA ? `From ${measurePendingA.label} → click Point B` : "Click Point A (tag, robot, CAD or floor)"}
+                {:else}
+                  {measurements.length} ruler{measurements.length === 1 ? "" : "s"}
+                {/if}
+              </span>
+              <span class="sp"></span>
+              {#if measurements.length > 0}
+                <button type="button" class="md-act" data-measure-clear onclick={clearMeasurements}>Clear</button>
+              {/if}
+              {#if measureMode}
+                <button type="button" class="md-act" onclick={toggleMeasureMode} title="Exit Measure mode (Esc)">Done</button>
+              {/if}
+            </div>
+            {#if measurements.length > 0}
+              <div class="md-list">
+                {#each measurements as entry (entry.id)}
+                  <div class="md-row" data-measure-entry>
+                    <div class="md-main">
+                      <span class="md-route">
+                        <span class="m-dot" style="background:{snapColorCss(entry.a.kind)}"></span>
+                        {entry.a.label}
+                        <span class="faint">→</span>
+                        <span class="m-dot" style="background:{snapColorCss(entry.b.kind)}"></span>
+                        {entry.b.label}
+                      </span>
+                      <span class="md-total">{formatMeters(entry.dist3d)} <span class="faint">({formatInches(entry.dist3d)})</span></span>
+                    </div>
+                    <div class="md-deltas faint">
+                      <span>2D {formatMeters(entry.dist2d)}</span>
+                      <span>ΔX {formatSignedMeters(entry.dx)}</span>
+                      <span>ΔY {formatSignedMeters(entry.dy)}</span>
+                      <span>ΔZ {formatSignedMeters(entry.dz)}</span>
+                    </div>
+                    <button
+                      type="button"
+                      class="md-del"
+                      title="Remove measurement"
+                      aria-label="Remove measurement"
+                      onclick={() => deleteMeasurement(entry.id)}
+                    >×</button>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </div>
+        {/if}
 
         {#if workspaceMode === "live" && !hasLivePose && detections.length === 0 && mapPointCount === 0 && depthPointCount === 0}
           <div class="loc-standby" data-loc-standby>
@@ -5566,5 +5907,174 @@
     flex: 1 1 auto;
     min-width: 0;
     accent-color: var(--accent);
+  }
+  .m-cnt {
+    font-size: 10px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.16);
+    margin-left: 2px;
+  }
+  .three-host.measure-cursor {
+    cursor: crosshair;
+  }
+  .measure-labels {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    overflow: hidden;
+    z-index: 4;
+  }
+  .m-pill {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: rgba(9, 13, 20, 0.92);
+    border: 1px solid rgba(56, 189, 248, 0.78);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.48);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1px;
+    white-space: nowrap;
+  }
+  .m-pill.is-preview {
+    border-color: rgba(251, 191, 36, 0.88);
+  }
+  .m-pill-val {
+    font-size: 11px;
+    font-weight: 700;
+    color: #f8fafc;
+    line-height: 1.2;
+  }
+  .m-pill-sub {
+    font-size: 9.5px;
+    color: #94a3b8;
+    line-height: 1.15;
+  }
+  .m-hover-chip {
+    position: absolute;
+    transform: translate(-50%, -100%);
+    padding: 2px 7px;
+    border-radius: 4px;
+    background: rgba(9, 13, 20, 0.9);
+    border: 1px solid rgba(148, 163, 184, 0.42);
+    color: #e2e8f0;
+    font-size: 10px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .m-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    flex-shrink: 0;
+    display: inline-block;
+  }
+  .measure-drawer {
+    position: absolute;
+    left: 10px;
+    bottom: 60px;
+    z-index: 6;
+    min-width: 280px;
+    max-width: min(410px, calc(100% - 318px));
+    padding: 7px 9px;
+    border-radius: var(--r);
+    border: 1px solid rgba(56, 189, 248, 0.45);
+    background: var(--glass-strong);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 10.5px;
+  }
+  .md-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--fg);
+  }
+  .md-hint {
+    color: var(--fg-muted);
+    font-size: 10px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .md-act {
+    border: 1px solid var(--border);
+    background: var(--bg-soft);
+    color: var(--fg);
+    border-radius: 4px;
+    padding: 1px 6px;
+    font-size: 10px;
+    cursor: pointer;
+  }
+  .md-act:hover {
+    border-color: var(--accent);
+    color: var(--accent-text);
+  }
+  .md-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 150px;
+    overflow-y: auto;
+  }
+  .md-row {
+    position: relative;
+    padding: 5px 24px 5px 7px;
+    border-radius: 4px;
+    background: rgba(15, 23, 42, 0.55);
+    border: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .md-main {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .md-route {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .md-total {
+    font-weight: 700;
+    color: #38bdf8;
+    white-space: nowrap;
+  }
+  .md-deltas {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 9.5px;
+  }
+  .md-del {
+    position: absolute;
+    right: 4px;
+    top: 4px;
+    width: 18px;
+    height: 18px;
+    border: none;
+    background: transparent;
+    color: var(--fg-muted);
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+    border-radius: 3px;
+  }
+  .md-del:hover {
+    background: rgba(244, 63, 94, 0.2);
+    color: #fb7185;
   }
 </style>

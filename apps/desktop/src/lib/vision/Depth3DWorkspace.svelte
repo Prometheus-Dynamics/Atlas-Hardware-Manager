@@ -21,6 +21,17 @@
   import PrefsControls from "../ui/PrefsControls.svelte";
   import ActivePipelinesBar, { type ResultTab } from "./ActivePipelinesBar.svelte";
   import {
+    MeasureOverlay3D,
+    computeMeasurement,
+    formatInches,
+    formatMeters,
+    formatSignedMeters,
+    snapColorCss,
+    type MeasureAnchor,
+    type MeasureEntry,
+    type ProjectedLabel,
+  } from "../3d/measure3d";
+  import {
     cameraMatchesTarget,
     filterRealCameras,
     findMatchingCamera,
@@ -518,6 +529,38 @@
   let rawMapCount = 0;
 
   let lastSensorPose: { pos: [number, number, number]; quat: [number, number, number, number] } | null = null;
+
+  // Interactive 3D Measurement Tool (`M` hotkey, `Esc` to exit)
+  let measureMode = $state(false);
+  let measurePendingA = $state<MeasureAnchor | null>(null);
+  let measureHover = $state<MeasureAnchor | null>(null);
+  let measurements = $state<MeasureEntry[]>([]);
+  let projectedMeasureLabels = $state<ProjectedLabel[]>([]);
+  let nextMeasureId = 1;
+  let syncMeasureLockedFn: (() => void) | null = null;
+
+  function toggleMeasureMode() {
+    if (viewMode === "overlay") viewMode = "cloud";
+    measureMode = !measureMode;
+    if (!measureMode) {
+      measurePendingA = null;
+      measureHover = null;
+    }
+    markDirtyFn?.();
+  }
+
+  function deleteMeasurement(id: number) {
+    measurements = measurements.filter((m) => m.id !== id);
+    syncMeasureLockedFn?.();
+    markDirtyFn?.();
+  }
+
+  function clearMeasurements() {
+    measurements = [];
+    measurePendingA = null;
+    syncMeasureLockedFn?.();
+    markDirtyFn?.();
+  }
 
   // Three.js runtime hooks wired inside onMount
   let uploadCloudFn: ((count: number) => void) | null = null;
@@ -1290,6 +1333,142 @@
         kfDots.frustumCulled = false;
         scene.add(trajLine, kfDots);
 
+        // Interactive 3D Measurement overlay for Depth Cloud & SLAM landmarks
+        const measureOverlay = new MeasureOverlay3D(THREE, { scale: 0.62 });
+        scene.add(measureOverlay.group);
+        syncMeasureLockedFn = () => {
+          measureOverlay.syncLocked(measurements);
+          invalidate();
+        };
+
+        const raycaster = new THREE.Raycaster();
+        const pointerNdc = new THREE.Vector2();
+        const tmpWorld = new THREE.Vector3();
+        const tmpProj = new THREE.Vector3();
+        const tmpFloor = new THREE.Vector3();
+        let downX = 0;
+        let downY = 0;
+
+        const pickDepthAnchor = (clientX: number, clientY: number): MeasureAnchor | null => {
+          const rect = renderer.domElement.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) return null;
+          const sx = clientX - rect.left;
+          const sy = clientY - rect.top;
+          pointerNdc.x = (sx / rect.width) * 2 - 1;
+          pointerNdc.y = -(sy / rect.height) * 2 + 1;
+          raycaster.setFromCamera(pointerNdc, camera);
+
+          // Priority 1: Snap to Camera Optical Origin / live sensor pose (<= 22 px)
+          tmpWorld.copy(sensorGroup.position);
+          tmpProj.copy(tmpWorld).project(camera);
+          if (tmpProj.z >= -1 && tmpProj.z <= 1) {
+            const ox = (tmpProj.x * 0.5 + 0.5) * rect.width;
+            const oy = (-tmpProj.y * 0.5 + 0.5) * rect.height;
+            if (Math.hypot(ox - sx, oy - sy) <= 22) {
+              return { x: tmpWorld.x, y: tmpWorld.y, z: tmpWorld.z, label: "Camera Origin", kind: "origin" };
+            }
+          }
+
+          // Priority 2: Nearest 3D depth point or SLAM landmark to the cursor ray
+          const ro = raycaster.ray.origin;
+          const rd = raycaster.ray.direction;
+          let bestDistSq = Infinity;
+          let bestPt: MeasureAnchor | null = null;
+          const scanBuffer = (buf: Float32Array, count: number, label: string, maxRayDist: number) => {
+            if (count <= 0) return;
+            const step = count > 24000 ? Math.ceil(count / 24000) : 1;
+            const threshSq = maxRayDist * maxRayDist;
+            for (let i = 0; i < count; i += step) {
+              const b = i * 3;
+              const px = buf[b]!;
+              const py = buf[b + 1]!;
+              const pz = buf[b + 2]!;
+              const vx = px - ro.x;
+              const vy = py - ro.y;
+              const vz = pz - ro.z;
+              const t = vx * rd.x + vy * rd.y + vz * rd.z;
+              if (t <= 0.05) continue;
+              const cx = ro.x + rd.x * t - px;
+              const cy = ro.y + rd.y * t - py;
+              const cz = ro.z + rd.z * t - pz;
+              const perpSq = cx * cx + cy * cy + cz * cz;
+              const tolSq = threshSq * Math.max(0.5, t * 0.55);
+              if (perpSq < tolSq && t * t < bestDistSq) {
+                bestDistSq = t * t;
+                bestPt = { x: px, y: py, z: pz, label, kind: "cloud" };
+              }
+            }
+          };
+          if (showDepthCloud && gpuCloudCount > 0) scanBuffer(stageCloudPos, gpuCloudCount, "Depth Pt", 0.09);
+          if (showMapLandmarks && gpuMapCount > 0) scanBuffer(stageMapPos, gpuMapCount, "Landmark", 0.11);
+          if (bestPt) return bestPt;
+
+          // Priority 3: Studio floor plane y = -0.6
+          if (Math.abs(rd.y) > 1e-4) {
+            const tHit = (-0.6 - ro.y) / rd.y;
+            if (tHit > 0.05 && tHit < 30) {
+              tmpFloor.copy(ro).addScaledVector(rd, tHit);
+              return { x: tmpFloor.x, y: -0.6, z: tmpFloor.z, label: "Floor", kind: "floor" };
+            }
+          }
+          return null;
+        };
+
+        const onDomDown = (ev: PointerEvent) => {
+          downX = ev.clientX;
+          downY = ev.clientY;
+        };
+        const onDomMove = (ev: PointerEvent) => {
+          if (!measureMode || viewMode === "overlay" || ev.buttons !== 0) return;
+          measureHover = pickDepthAnchor(ev.clientX, ev.clientY);
+          invalidate();
+        };
+        const onDomLeave = () => {
+          if (measureHover) {
+            measureHover = null;
+            invalidate();
+          }
+        };
+        const onDomUp = (ev: PointerEvent) => {
+          if (!measureMode || viewMode === "overlay" || ev.button !== 0) return;
+          if (Math.hypot(ev.clientX - downX, ev.clientY - downY) > 5) return;
+          const anchor = pickDepthAnchor(ev.clientX, ev.clientY);
+          if (!anchor) return;
+          if (!measurePendingA) {
+            measurePendingA = anchor;
+          } else {
+            const entry = computeMeasurement(nextMeasureId++, measurePendingA, anchor, "optical");
+            measurements = [...measurements, entry];
+            measurePendingA = null;
+            measureOverlay.syncLocked(measurements);
+          }
+          invalidate();
+        };
+        renderer.domElement.addEventListener("pointerdown", onDomDown);
+        renderer.domElement.addEventListener("pointermove", onDomMove);
+        renderer.domElement.addEventListener("pointerleave", onDomLeave);
+        renderer.domElement.addEventListener("pointerup", onDomUp);
+
+        const onKeyDown = (ev: KeyboardEvent) => {
+          if (!active || viewMode === "overlay") return;
+          const target = ev.target as HTMLElement | null;
+          if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")) return;
+          if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+          if (ev.key === "m" || ev.key === "M") {
+            ev.preventDefault();
+            toggleMeasureMode();
+          } else if (ev.key === "Escape" && (measurePendingA || measureMode)) {
+            ev.preventDefault();
+            if (measurePendingA) measurePendingA = null;
+            else {
+              measureMode = false;
+              measureHover = null;
+            }
+            invalidate();
+          }
+        };
+        window.addEventListener("keydown", onKeyDown);
+
         let gpuCloudCount = 0;
         let gpuMapCount = 0;
         let gpuTrajCount = 0;
@@ -1442,7 +1621,25 @@
           }
 
           if (dirty || isOrbiting || dampingActive) {
+            const showMeasure = measureMode || measurements.length > 0;
+            measureOverlay.group.visible = showMeasure;
+            if (showMeasure) {
+              measureOverlay.updateFrame(camera, measureMode, measurePendingA, measureHover);
+            }
             renderer.render(scene, camera);
+            if (showMeasure && hostEl) {
+              projectedMeasureLabels = measureOverlay.projectLabels(
+                camera,
+                hostEl.clientWidth,
+                hostEl.clientHeight,
+                measurements,
+                measureMode,
+                measurePendingA,
+                measureHover,
+              );
+            } else if (projectedMeasureLabels.length > 0) {
+              projectedMeasureLabels = [];
+            }
             dirty = false;
           }
 
@@ -1465,6 +1662,13 @@
           ro.disconnect();
           io.disconnect();
           document.removeEventListener("visibilitychange", syncRun);
+          window.removeEventListener("keydown", onKeyDown);
+          renderer.domElement.removeEventListener("pointerdown", onDomDown);
+          renderer.domElement.removeEventListener("pointermove", onDomMove);
+          renderer.domElement.removeEventListener("pointerleave", onDomLeave);
+          renderer.domElement.removeEventListener("pointerup", onDomUp);
+          syncMeasureLockedFn = null;
+          measureOverlay.dispose();
           uploadCloudFn = null;
           uploadMapFn = null;
           uploadTrajFn = null;
@@ -1561,6 +1765,17 @@
 
     <button type="button" class="btn sm quiet" data-depth-reset title="Reset 3D camera framing" onclick={() => resetViewFn?.()}>
       <Icon name="locate" />Reset
+    </button>
+
+    <button
+      type="button"
+      class="btn sm {measureMode ? 'pri' : 'quiet'}"
+      data-depth-measure-toggle
+      aria-pressed={measureMode}
+      title="3D Tape Measure (M) — Measure between depth cloud points or Camera Origin (Esc to exit)"
+      onclick={toggleMeasureMode}
+    >
+      <Icon name="ruler" />Measure{#if measurements.length > 0}<span class="mono m-cnt">{measurements.length}</span>{/if}
     </button>
 
     <button type="button" class="btn sm pri" data-depth-export-ply title="Download reconstructed 3D point cloud as ASCII .PLY" onclick={exportPly}>
@@ -1701,7 +1916,90 @@
             <div>WebGL unavailable in this renderer. Depth points: {depthPointCount.toLocaleString()}, Map landmarks: {mapLandmarkCount.toLocaleString()}.</div>
           </div>
         {:else}
-          <div class="three-host" bind:this={hostEl}></div>
+          <div class="three-host" class:measure-cursor={measureMode} bind:this={hostEl}></div>
+
+          {#if projectedMeasureLabels.length > 0}
+            <div class="measure-labels" aria-hidden="true">
+              {#each projectedMeasureLabels as lbl (lbl.id)}
+                {#if lbl.kind === "hover"}
+                  <div
+                    class="m-hover-chip mono"
+                    style="left:{lbl.xPx.toFixed(1)}px;top:{lbl.yPx.toFixed(1)}px"
+                    data-measure-hover
+                  >
+                    <span class="m-dot" style="background:{snapColorCss(lbl.snapKind ?? 'cloud')}"></span>
+                    {lbl.text}
+                  </div>
+                {:else}
+                  <div
+                    class="m-pill mono"
+                    class:is-preview={lbl.kind === "preview"}
+                    style="left:{lbl.xPx.toFixed(1)}px;top:{lbl.yPx.toFixed(1)}px"
+                    data-measure-label={lbl.kind}
+                  >
+                    <span class="m-pill-val">{lbl.text}</span>
+                    {#if lbl.sub}
+                      <span class="m-pill-sub">{lbl.sub}</span>
+                    {/if}
+                  </div>
+                {/if}
+              {/each}
+            </div>
+          {/if}
+
+          {#if measureMode || measurements.length > 0}
+            <div class="measure-drawer mono" data-depth-measure-drawer>
+              <div class="md-head">
+                <Icon name="ruler" />
+                <b>3D MEASURE</b>
+                <span class="md-hint">
+                  {#if measureMode}
+                    {measurePendingA ? `From ${measurePendingA.label} → click Point B` : "Click Depth Pt, Camera Origin or Floor"}
+                  {:else}
+                    {measurements.length} ruler{measurements.length === 1 ? "" : "s"}
+                  {/if}
+                </span>
+                <span class="sp"></span>
+                {#if measurements.length > 0}
+                  <button type="button" class="md-act" data-depth-measure-clear onclick={clearMeasurements}>Clear</button>
+                {/if}
+                {#if measureMode}
+                  <button type="button" class="md-act" onclick={toggleMeasureMode} title="Exit Measure mode (Esc)">Done</button>
+                {/if}
+              </div>
+              {#if measurements.length > 0}
+                <div class="md-list">
+                  {#each measurements as entry (entry.id)}
+                    <div class="md-row" data-measure-entry>
+                      <div class="md-main">
+                        <span class="md-route">
+                          <span class="m-dot" style="background:{snapColorCss(entry.a.kind)}"></span>
+                          {entry.a.label}
+                          <span class="faint">→</span>
+                          <span class="m-dot" style="background:{snapColorCss(entry.b.kind)}"></span>
+                          {entry.b.label}
+                        </span>
+                        <span class="md-total">{formatMeters(entry.dist3d)} <span class="faint">({formatInches(entry.dist3d)})</span></span>
+                      </div>
+                      <div class="md-deltas faint">
+                        <span>2D {formatMeters(entry.dist2d)}</span>
+                        <span>ΔX {formatSignedMeters(entry.dx)}</span>
+                        <span>ΔY {formatSignedMeters(entry.dy)}</span>
+                        <span>ΔZ {formatSignedMeters(entry.dz)}</span>
+                      </div>
+                      <button
+                        type="button"
+                        class="md-del"
+                        title="Remove measurement"
+                        aria-label="Remove measurement"
+                        onclick={() => deleteMeasurement(entry.id)}
+                      >×</button>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+            </div>
+          {/if}
 
           {#if depthPointCount === 0 && mapLandmarkCount === 0 && viewMode === "cloud"}
             <div class="depth-standby" data-depth-standby>
@@ -2301,5 +2599,174 @@
   .dd-kv b {
     color: var(--fg);
     text-align: right;
+  }
+  .m-cnt {
+    font-size: 10px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.16);
+    margin-left: 2px;
+  }
+  .three-host.measure-cursor {
+    cursor: crosshair;
+  }
+  .measure-labels {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    overflow: hidden;
+    z-index: 4;
+  }
+  .m-pill {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: rgba(9, 13, 20, 0.92);
+    border: 1px solid rgba(56, 189, 248, 0.78);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.48);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1px;
+    white-space: nowrap;
+  }
+  .m-pill.is-preview {
+    border-color: rgba(251, 191, 36, 0.88);
+  }
+  .m-pill-val {
+    font-size: 11px;
+    font-weight: 700;
+    color: #f8fafc;
+    line-height: 1.2;
+  }
+  .m-pill-sub {
+    font-size: 9.5px;
+    color: #94a3b8;
+    line-height: 1.15;
+  }
+  .m-hover-chip {
+    position: absolute;
+    transform: translate(-50%, -100%);
+    padding: 2px 7px;
+    border-radius: 4px;
+    background: rgba(9, 13, 20, 0.9);
+    border: 1px solid rgba(148, 163, 184, 0.42);
+    color: #e2e8f0;
+    font-size: 10px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .m-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    flex-shrink: 0;
+    display: inline-block;
+  }
+  .measure-drawer {
+    position: absolute;
+    left: 10px;
+    bottom: 44px;
+    z-index: 6;
+    min-width: 270px;
+    max-width: min(390px, calc(100% - 20px));
+    padding: 7px 9px;
+    border-radius: var(--r);
+    border: 1px solid rgba(56, 189, 248, 0.45);
+    background: var(--glass-strong);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 10.5px;
+  }
+  .md-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--fg);
+  }
+  .md-hint {
+    color: var(--fg-muted);
+    font-size: 10px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .md-act {
+    border: 1px solid var(--border);
+    background: var(--bg-soft);
+    color: var(--fg);
+    border-radius: 4px;
+    padding: 1px 6px;
+    font-size: 10px;
+    cursor: pointer;
+  }
+  .md-act:hover {
+    border-color: var(--accent);
+    color: var(--accent-text);
+  }
+  .md-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 140px;
+    overflow-y: auto;
+  }
+  .md-row {
+    position: relative;
+    padding: 5px 24px 5px 7px;
+    border-radius: 4px;
+    background: rgba(15, 23, 42, 0.55);
+    border: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .md-main {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .md-route {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .md-total {
+    font-weight: 700;
+    color: #38bdf8;
+    white-space: nowrap;
+  }
+  .md-deltas {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 9.5px;
+  }
+  .md-del {
+    position: absolute;
+    right: 4px;
+    top: 4px;
+    width: 18px;
+    height: 18px;
+    border: none;
+    background: transparent;
+    color: var(--fg-muted);
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+    border-radius: 3px;
+  }
+  .md-del:hover {
+    background: rgba(244, 63, 94, 0.2);
+    color: #fb7185;
   }
 </style>

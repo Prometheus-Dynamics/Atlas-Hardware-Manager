@@ -337,42 +337,14 @@ function buildSwerveRobot() {
   return g;
 }
 
-function createAprilTagScene(cadField) {
-  const scene = new THREE.Scene();
-  buildFrcArenaBase(scene, cadField);
-
-  // Scattered glossy yellow FRC 2026 REBUILT FUEL foam balls on the Neutral Zone carpet
-  const fuelMat = new THREE.MeshStandardMaterial({
-    color: 0xfacc15,
-    roughness: 0.36,
-    metalness: 0.04,
-    emissive: 0xca8a04,
-    emissiveIntensity: 0.14,
-  });
-  const fuelGeo = new THREE.SphereGeometry(0.075, 20, 16);
-  for (const [fx, fz] of [
-    [6.15, 3.62],
-    [6.42, 4.18],
-    [5.98, 4.74],
-    [6.68, 4.95],
-    [6.28, 5.25],
-    [5.85, 3.35],
-  ]) {
-    const ball = new THREE.Mesh(fuelGeo, fuelMat);
-    ball.position.set(fx, 0.075, fz);
-    ball.castShadow = true;
-    ball.receiveShadow = true;
-    scene.add(ball);
-  }
-
+function mountBlueHubTags(parent) {
   // Exact Official WPILib FRC 2026 REBUILT Blue Hub Tags (ID 20, ID 19 on East +X face; ID 18 on South +Z face)
-  // Flush on the real FIRST CAD Hub surfaces (+0.008 m along outward normal so zero Z-fighting!)
+  // Physically bolted flush on the real FIRST CAD Hub surfaces (+0.008 m along outward normal so zero Z-fighting!)
   const tags = [
     { id: 20, pos: new THREE.Vector3(5.237, 1.124, FIELD_W - 4.0346), rotY: Math.PI / 2, size: 0.1651, labelBelow: false },
     { id: 19, pos: new THREE.Vector3(5.237, 1.124, FIELD_W - 3.6790), rotY: Math.PI / 2, size: 0.1651, labelBelow: true },
     { id: 18, pos: new THREE.Vector3(4.6256, 1.124, FIELD_W - 3.4312 + 0.008), rotY: 0, size: 0.1651, labelBelow: false },
   ];
-
   const plateMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.42, metalness: 0.35 });
   for (const tg of tags) {
     const group = new THREE.Group();
@@ -388,133 +360,27 @@ function createAprilTagScene(cadField) {
     );
     face.position.z = 0.007;
     group.add(face);
-    scene.add(group);
+    parent.add(group);
     tg.group = group;
   }
-
-  const camera = new THREE.PerspectiveCamera(54, 16 / 9, 0.08, 40);
-
-  return {
-    scene,
-    camera,
-    update(t) {
-      // Smooth realistic robot swerve camera in Neutral Zone tracking the real CAD Blue Hub + Bump + Trench
-      const cx = 7.65 + Math.cos(t * 0.42) * 0.16;
-      const cy = 0.96 + Math.sin(t * 0.65) * 0.03;
-      const cz = 5.38 + Math.sin(t * 0.44) * 0.28;
-      camera.position.set(cx, cy, cz);
-      camera.lookAt(4.92, 0.96, 4.18 + Math.sin(t * 0.30) * 0.08);
-      camera.updateMatrixWorld();
-    },
-    drawHud(ctx, w, h, t, showOverlay) {
-      ctx.clearRect(0, 0, w, h);
-      // Subtle realistic camera lens vignette
-      const vig = ctx.createRadialGradient(w * 0.5, h * 0.5, w * 0.34, w * 0.5, h * 0.5, w * 0.72);
-      vig.addColorStop(0, "rgba(0,0,0,0)");
-      vig.addColorStop(1, "rgba(4,7,12,0.34)");
-      ctx.fillStyle = vig;
-      ctx.fillRect(0, 0, w, h);
-
-      if (showOverlay) {
-        for (const tg of tags) {
-          const hs = tg.size * 0.5;
-          const corners = [
-            new THREE.Vector3(-hs, hs, 0.01),
-            new THREE.Vector3(hs, hs, 0.01),
-            new THREE.Vector3(hs, -hs, 0.01),
-            new THREE.Vector3(-hs, -hs, 0.01),
-          ].map((v) => projectPoint(v.applyMatrix4(tg.group.matrixWorld), camera, w, h));
-
-          // Crisp glowing emerald AprilTag quad
-          ctx.save();
-          ctx.strokeStyle = "#10b981";
-          ctx.lineWidth = 2.6;
-          ctx.shadowColor = "rgba(16, 185, 129, 0.85)";
-          ctx.shadowBlur = 10;
-          ctx.beginPath();
-          ctx.moveTo(corners[0].x, corners[0].y);
-          for (let k = 1; k < 4; k++) ctx.lineTo(corners[k].x, corners[k].y);
-          ctx.closePath();
-          ctx.stroke();
-          ctx.restore();
-
-          // Corner sub-pixel reticle dots
-          ctx.fillStyle = "#34d399";
-          for (const cp of corners) {
-            ctx.beginPath();
-            ctx.arc(cp.x, cp.y, 2.8, 0, Math.PI * 2);
-            ctx.fill();
-          }
-
-          // 3D RGB Pose Axes (X=red, Y=green, Z=blue normal)
-          const oW = new THREE.Vector3(0, 0, 0.01).applyMatrix4(tg.group.matrixWorld);
-          const xW = new THREE.Vector3(tg.size * 0.62, 0, 0.01).applyMatrix4(tg.group.matrixWorld);
-          const yW = new THREE.Vector3(0, tg.size * 0.62, 0.01).applyMatrix4(tg.group.matrixWorld);
-          const zW = new THREE.Vector3(0, 0, tg.size * 0.65).applyMatrix4(tg.group.matrixWorld);
-          const oP = projectPoint(oW, camera, w, h);
-          const xP = projectPoint(xW, camera, w, h);
-          const yP = projectPoint(yW, camera, w, h);
-          const zP = projectPoint(zW, camera, w, h);
-
-          ctx.lineWidth = 2.4;
-          for (const [endP, color] of [
-            [xP, "#ef4444"],
-            [yP, "#22c55e"],
-            [zP, "#38bdf8"],
-          ]) {
-            ctx.strokeStyle = color;
-            ctx.beginPath();
-            ctx.moveTo(oP.x, oP.y);
-            ctx.lineTo(endP.x, endP.y);
-            ctx.stroke();
-          }
-
-          // Crisp ID + Metric Range Pill (staggered above/below so adjacent Hub tags NEVER collide!)
-          const dist = camera.position.distanceTo(tg.pos);
-          const label = `ID ${tg.id} · ${dist.toFixed(2)}m`;
-          ctx.font = '700 11px "JetBrains Mono", ui-monospace, monospace';
-          const tw = ctx.measureText(label).width + 14;
-          const bx = Math.max(8, Math.min(w - tw - 8, Math.min(corners[0].x, corners[3].x)));
-          const by = tg.labelBelow
-            ? Math.min(h - 26, Math.max(corners[2].y, corners[3].y) + 8)
-            : Math.max(38, Math.min(corners[0].y, corners[1].y) - 25);
-          ctx.fillStyle = "rgba(8, 12, 18, 0.92)";
-          ctx.strokeStyle = "rgba(16, 185, 129, 0.82)";
-          ctx.lineWidth = 1.2;
-          ctx.beginPath();
-          ctx.roundRect(bx, by, tw, 19, 4);
-          ctx.fill();
-          ctx.stroke();
-          ctx.fillStyle = "#ecfdf5";
-          ctx.fillText(label, bx + 7, by + 13);
-        }
-      }
-
-      // Live camera stream status chip top-left
-      ctx.font = '600 10.5px "JetBrains Mono", ui-monospace, monospace';
-      const hudTxt = showOverlay
-        ? "raze-front · 1280×800 @ 120 FPS · 3 AprilTags · 1.8 ms"
-        : "raze-front · 1280×800 @ 120 FPS · RAW SENSOR FEED";
-      const hw = ctx.measureText(hudTxt).width + 28;
-      ctx.fillStyle = "rgba(9, 12, 18, 0.82)";
-      ctx.beginPath();
-      ctx.roundRect(10, 10, hw, 22, 5);
-      ctx.fill();
-      ctx.fillStyle = showOverlay ? "#10b981" : "#94a3b8";
-      ctx.beginPath();
-      ctx.arc(21, 21, 3.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = "#e2e8f0";
-      ctx.fillText(hudTxt, 31, 24.5);
-    },
-  };
+  return tags;
 }
 
-function createAiModelsScene(cadField) {
+/**
+ * ONE physically continuous FRC 2026 REBUILT™ arena shared seamlessly across both
+ * `apriltag` and `ai-models` camera views:
+ * - Physical AprilTag stickers (ID 20, 19, 18) ALWAYS remain mounted on the real FIRST CAD Blue Hub.
+ * - Real 5.91-in (0.075 m radius) yellow FUEL balls and the 4201 swerve robot ALWAYS sit in the Neutral Zone.
+ * - Switching pipelines ONLY changes the software vision overlay (zero teleporting, zero vanishing tags!).
+ */
+function createUnifiedCameraScene(cadField, initialOverlayMode = "apriltag") {
   const scene = new THREE.Scene();
   buildFrcArenaBase(scene, cadField);
 
-  // Authentic FRC 2026 REBUILT™ yellow 5.91-in (0.150 m) FUEL foam balls in the Neutral Zone in front of the real CAD Blue Hub
+  // Permanent physical AprilTags bolted to the real CAD Blue Hub
+  const tags = mountBlueHubTags(scene);
+
+  // Permanent real 5.91-in (0.075 m radius) glossy yellow FRC 2026 REBUILT FUEL foam balls
   const fuelMat = new THREE.MeshStandardMaterial({
     color: 0xfacc15,
     roughness: 0.34,
@@ -522,7 +388,7 @@ function createAiModelsScene(cadField) {
     emissive: 0xca8a04,
     emissiveIntensity: 0.16,
   });
-  const fuelGeo = new THREE.SphereGeometry(0.105, 28, 22);
+  const fuelGeo = new THREE.SphereGeometry(0.075, 24, 18);
   const fuelA = new THREE.Mesh(fuelGeo, fuelMat);
   const fuelB = new THREE.Mesh(fuelGeo, fuelMat);
   const fuelC = new THREE.Mesh(fuelGeo, fuelMat);
@@ -531,30 +397,48 @@ function createAiModelsScene(cadField) {
     f.receiveShadow = true;
     scene.add(f);
   }
+  // Additional scattered background FUEL balls
+  for (const [fx, fz] of [
+    [5.92, 3.35],
+    [6.18, 5.38],
+    [6.72, 5.18],
+  ]) {
+    const b = new THREE.Mesh(fuelGeo, fuelMat);
+    b.position.set(fx, 0.075, fz);
+    b.castShadow = true;
+    b.receiveShadow = true;
+    scene.add(b);
+  }
 
-  // Detailed 3D blue-bumper FRC swerve robot driving smoothly on the real CAD arena carpet
+  // Permanent 4201 blue-bumper FRC swerve robot driving smoothly in the Neutral Zone beside the Blue Hub
   const robot = buildSwerveRobot();
   scene.add(robot);
 
   const camera = new THREE.PerspectiveCamera(54, 16 / 9, 0.08, 40);
 
-  return {
+  const obj = {
     scene,
     camera,
+    overlayMode: initialOverlayMode,
     update(t) {
-      camera.position.set(8.25, 0.88, 4.35 + Math.sin(t * 0.32) * 0.14);
-      camera.lookAt(5.25, 0.46, 4.10);
+      // ONE continuous realistic swerve camera framing the real CAD Blue Hub (ID 18/19/20),
+      // yellow FUEL balls in foreground-left/center, and 4201 swerve robot in foreground-right!
+      const cx = 7.95 + Math.cos(t * 0.42) * 0.14;
+      const cy = 0.96 + Math.sin(t * 0.65) * 0.03;
+      const cz = 5.20 + Math.sin(t * 0.44) * 0.20;
+      camera.position.set(cx, cy, cz);
+      camera.lookAt(5.20, 0.68, 4.18 + Math.sin(t * 0.30) * 0.06);
       camera.updateMatrixWorld();
 
-      fuelA.position.set(6.95, 0.105 + Math.abs(Math.sin(t * 1.5)) * 0.012, 4.92 + Math.sin(t * 0.8) * 0.04);
-      fuelB.position.set(7.16, 0.105, 4.48 + Math.cos(t * 0.65) * 0.04);
-      fuelC.position.set(6.48, 0.105, 4.62 + Math.sin(t * 0.55) * 0.04);
+      fuelA.position.set(6.58, 0.075 + Math.abs(Math.sin(t * 1.4)) * 0.008, 4.92 + Math.sin(t * 0.75) * 0.03);
+      fuelB.position.set(6.84, 0.075, 4.48 + Math.cos(t * 0.65) * 0.03);
+      fuelC.position.set(6.18, 0.075, 4.65 + Math.sin(t * 0.55) * 0.03);
 
-      robot.position.set(6.28 + Math.cos(t * 0.50) * 0.08, 0.0, 3.68 + Math.sin(t * 0.60) * 0.10);
-      robot.rotation.y = Math.PI / 2 - 0.36 + Math.sin(t * 0.60) * 0.14;
+      robot.position.set(6.18 + Math.cos(t * 0.50) * 0.07, 0.0, 3.55 + Math.sin(t * 0.60) * 0.08);
+      robot.rotation.y = Math.PI / 2 - 0.42 + Math.sin(t * 0.60) * 0.10;
       robot.updateMatrixWorld(true);
     },
-    drawHud(ctx, w, h, t, showOverlay) {
+    drawHud(ctx, w, h, _t, showOverlay) {
       ctx.clearRect(0, 0, w, h);
       const vig = ctx.createRadialGradient(w * 0.5, h * 0.5, w * 0.34, w * 0.5, h * 0.5, w * 0.72);
       vig.addColorStop(0, "rgba(0,0,0,0)");
@@ -562,199 +446,386 @@ function createAiModelsScene(cadField) {
       ctx.fillStyle = vig;
       ctx.fillRect(0, 0, w, h);
 
-      if (showOverlay) {
-        const objects = [
-          { obj: fuelA, label: "fuel 97%", color: "#facc15", pad: 6 },
-          { obj: fuelB, label: "fuel 95%", color: "#facc15", pad: 6 },
-          { obj: fuelC, label: "fuel 94%", color: "#fbbf24", pad: 6 },
-          { obj: robot, label: "robot 92%", color: "#60a5fa", pad: 6 },
-        ];
-        for (const item of objects) {
-          const box = new THREE.Box3().setFromObject(item.obj);
-          const pts = [
-            new THREE.Vector3(box.min.x, box.min.y, box.min.z),
-            new THREE.Vector3(box.min.x, box.min.y, box.max.z),
-            new THREE.Vector3(box.min.x, box.max.y, box.min.z),
-            new THREE.Vector3(box.min.x, box.max.y, box.max.z),
-            new THREE.Vector3(box.max.x, box.min.y, box.min.z),
-            new THREE.Vector3(box.max.x, box.min.y, box.max.z),
-            new THREE.Vector3(box.max.x, box.max.y, box.min.z),
-            new THREE.Vector3(box.max.x, box.max.y, box.max.z),
-          ].map((p) => projectPoint(p, camera, w, h));
+      if (obj.overlayMode === "apriltag") {
+        if (showOverlay) {
+          for (const tg of tags) {
+            const hs = tg.size * 0.5;
+            const corners = [
+              new THREE.Vector3(-hs, hs, 0.01),
+              new THREE.Vector3(hs, hs, 0.01),
+              new THREE.Vector3(hs, -hs, 0.01),
+              new THREE.Vector3(-hs, -hs, 0.01),
+            ].map((v) => projectPoint(v.applyMatrix4(tg.group.matrixWorld), camera, w, h));
 
-          const minX = Math.max(8, Math.min(...pts.map((p) => p.x)) - item.pad);
-          const maxX = Math.min(w - 8, Math.max(...pts.map((p) => p.x)) + item.pad);
-          const minY = Math.max(36, Math.min(...pts.map((p) => p.y)) - item.pad);
-          const maxY = Math.min(h - 8, Math.max(...pts.map((p) => p.y)) + item.pad);
-          const bw = maxX - minX;
-          const bh = maxY - minY;
+            ctx.save();
+            ctx.strokeStyle = "#10b981";
+            ctx.lineWidth = 2.6;
+            ctx.shadowColor = "rgba(16, 185, 129, 0.85)";
+            ctx.shadowBlur = 10;
+            ctx.beginPath();
+            ctx.moveTo(corners[0].x, corners[0].y);
+            for (let k = 1; k < 4; k++) ctx.lineTo(corners[k].x, corners[k].y);
+            ctx.closePath();
+            ctx.stroke();
+            ctx.restore();
 
-          ctx.save();
-          ctx.strokeStyle = item.color;
-          ctx.lineWidth = 2.2;
-          ctx.shadowColor = item.color;
-          ctx.shadowBlur = 8;
-          ctx.strokeRect(minX, minY, bw, bh);
-          ctx.restore();
+            ctx.fillStyle = "#34d399";
+            for (const cp of corners) {
+              ctx.beginPath();
+              ctx.arc(cp.x, cp.y, 2.8, 0, Math.PI * 2);
+              ctx.fill();
+            }
 
-          // Crisp corner ticks
-          ctx.strokeStyle = "#ffffff";
-          ctx.lineWidth = 2;
-          const tk = 8;
-          ctx.beginPath();
-          ctx.moveTo(minX, minY + tk); ctx.lineTo(minX, minY); ctx.lineTo(minX + tk, minY);
-          ctx.moveTo(maxX - tk, minY); ctx.lineTo(maxX, minY); ctx.lineTo(maxX, minY + tk);
-          ctx.moveTo(minX, maxY - tk); ctx.lineTo(minX, maxY); ctx.lineTo(minX + tk, maxY);
-          ctx.moveTo(maxX - tk, maxY); ctx.lineTo(maxX, maxY); ctx.lineTo(maxX, maxY - tk);
-          ctx.stroke();
+            const oW = new THREE.Vector3(0, 0, 0.01).applyMatrix4(tg.group.matrixWorld);
+            const xW = new THREE.Vector3(tg.size * 0.62, 0, 0.01).applyMatrix4(tg.group.matrixWorld);
+            const yW = new THREE.Vector3(0, tg.size * 0.62, 0.01).applyMatrix4(tg.group.matrixWorld);
+            const zW = new THREE.Vector3(0, 0, tg.size * 0.65).applyMatrix4(tg.group.matrixWorld);
+            const oP = projectPoint(oW, camera, w, h);
+            const xP = projectPoint(xW, camera, w, h);
+            const yP = projectPoint(yW, camera, w, h);
+            const zP = projectPoint(zW, camera, w, h);
 
-          ctx.font = '700 11px "JetBrains Mono", ui-monospace, monospace';
-          const tw = ctx.measureText(item.label).width + 12;
-          ctx.fillStyle = "rgba(8, 12, 18, 0.90)";
-          ctx.strokeStyle = item.color;
-          ctx.lineWidth = 1.2;
-          ctx.beginPath();
-          ctx.roundRect(minX, Math.max(36, minY - 22), tw, 19, 4);
-          ctx.fill();
-          ctx.stroke();
-          ctx.fillStyle = "#f8fafc";
-          ctx.fillText(item.label, minX + 6, Math.max(36, minY - 22) + 13);
+            ctx.lineWidth = 2.4;
+            for (const [endP, color] of [
+              [xP, "#ef4444"],
+              [yP, "#22c55e"],
+              [zP, "#38bdf8"],
+            ]) {
+              ctx.strokeStyle = color;
+              ctx.beginPath();
+              ctx.moveTo(oP.x, oP.y);
+              ctx.lineTo(endP.x, endP.y);
+              ctx.stroke();
+            }
+
+            const dist = camera.position.distanceTo(tg.pos);
+            const label = `ID ${tg.id} · ${dist.toFixed(2)}m`;
+            ctx.font = '700 11px "JetBrains Mono", ui-monospace, monospace';
+            const tw = ctx.measureText(label).width + 14;
+            const bx = Math.max(8, Math.min(w - tw - 8, Math.min(corners[0].x, corners[3].x)));
+            const by = tg.labelBelow
+              ? Math.min(h - 26, Math.max(corners[2].y, corners[3].y) + 8)
+              : Math.max(38, Math.min(corners[0].y, corners[1].y) - 25);
+            ctx.fillStyle = "rgba(8, 12, 18, 0.92)";
+            ctx.strokeStyle = "rgba(16, 185, 129, 0.82)";
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.roundRect(bx, by, tw, 19, 4);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = "#ecfdf5";
+            ctx.fillText(label, bx + 7, by + 13);
+          }
         }
-      }
 
-      ctx.font = '600 10.5px "JetBrains Mono", ui-monospace, monospace';
-      const hudTxt = "YOLOv8n INT8 · NEON · H2D 0.2ms · Invoke 4.1ms · 120 FPS";
-      const hw = ctx.measureText(hudTxt).width + 28;
-      ctx.fillStyle = "rgba(9, 12, 18, 0.84)";
-      ctx.beginPath();
-      ctx.roundRect(10, 10, hw, 22, 5);
-      ctx.fill();
-      ctx.fillStyle = "#10b981";
-      ctx.beginPath();
-      ctx.arc(21, 21, 3.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = "#e2e8f0";
-      ctx.fillText(hudTxt, 31, 24.5);
+        ctx.font = '600 10.5px "JetBrains Mono", ui-monospace, monospace';
+        const hudTxt = showOverlay
+          ? "raze-front · 1280×800 @ 120 FPS · 3 AprilTags · 1.8 ms"
+          : "raze-front · 1280×800 @ 120 FPS · RAW SENSOR FEED";
+        const hw = ctx.measureText(hudTxt).width + 28;
+        ctx.fillStyle = "rgba(9, 12, 18, 0.82)";
+        ctx.beginPath();
+        ctx.roundRect(10, 10, hw, 22, 5);
+        ctx.fill();
+        ctx.fillStyle = showOverlay ? "#10b981" : "#94a3b8";
+        ctx.beginPath();
+        ctx.arc(21, 21, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#e2e8f0";
+        ctx.fillText(hudTxt, 31, 24.5);
+      } else {
+        if (showOverlay) {
+          const objects = [
+            { obj: fuelA, label: "fuel 97%", color: "#facc15", pad: 6 },
+            { obj: fuelB, label: "fuel 95%", color: "#facc15", pad: 6 },
+            { obj: fuelC, label: "fuel 94%", color: "#fbbf24", pad: 6 },
+            { obj: robot, label: "robot 92%", color: "#60a5fa", pad: 6 },
+          ];
+          for (const item of objects) {
+            const box = new THREE.Box3().setFromObject(item.obj);
+            const pts = [
+              new THREE.Vector3(box.min.x, box.min.y, box.min.z),
+              new THREE.Vector3(box.min.x, box.min.y, box.max.z),
+              new THREE.Vector3(box.min.x, box.max.y, box.min.z),
+              new THREE.Vector3(box.min.x, box.max.y, box.max.z),
+              new THREE.Vector3(box.max.x, box.min.y, box.min.z),
+              new THREE.Vector3(box.max.x, box.min.y, box.max.z),
+              new THREE.Vector3(box.max.x, box.max.y, box.min.z),
+              new THREE.Vector3(box.max.x, box.max.y, box.max.z),
+            ].map((p) => projectPoint(p, camera, w, h));
+
+            const minX = Math.max(8, Math.min(...pts.map((p) => p.x)) - item.pad);
+            const maxX = Math.min(w - 8, Math.max(...pts.map((p) => p.x)) + item.pad);
+            const minY = Math.max(36, Math.min(...pts.map((p) => p.y)) - item.pad);
+            const maxY = Math.min(h - 8, Math.max(...pts.map((p) => p.y)) + item.pad);
+            const bw = maxX - minX;
+            const bh = maxY - minY;
+
+            ctx.save();
+            ctx.strokeStyle = item.color;
+            ctx.lineWidth = 2.2;
+            ctx.shadowColor = item.color;
+            ctx.shadowBlur = 8;
+            ctx.strokeRect(minX, minY, bw, bh);
+            ctx.restore();
+
+            ctx.strokeStyle = "#ffffff";
+            ctx.lineWidth = 2;
+            const tk = 8;
+            ctx.beginPath();
+            ctx.moveTo(minX, minY + tk); ctx.lineTo(minX, minY); ctx.lineTo(minX + tk, minY);
+            ctx.moveTo(maxX - tk, minY); ctx.lineTo(maxX, minY); ctx.lineTo(maxX, minY + tk);
+            ctx.moveTo(minX, maxY - tk); ctx.lineTo(minX, maxY); ctx.lineTo(minX + tk, maxY);
+            ctx.moveTo(maxX - tk, maxY); ctx.lineTo(maxX, maxY); ctx.lineTo(maxX, maxY - tk);
+            ctx.stroke();
+
+            ctx.font = '700 11px "JetBrains Mono", ui-monospace, monospace';
+            const tw = ctx.measureText(item.label).width + 12;
+            ctx.fillStyle = "rgba(8, 12, 18, 0.90)";
+            ctx.strokeStyle = item.color;
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.roundRect(minX, Math.max(36, minY - 22), tw, 19, 4);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = "#f8fafc";
+            ctx.fillText(item.label, minX + 6, Math.max(36, minY - 22) + 13);
+          }
+        }
+
+        ctx.font = '600 10.5px "JetBrains Mono", ui-monospace, monospace';
+        const hudTxt = "YOLOv8n INT8 · NEON · H2D 0.2ms · Invoke 4.1ms · 120 FPS";
+        const hw = ctx.measureText(hudTxt).width + 28;
+        ctx.fillStyle = "rgba(9, 12, 18, 0.84)";
+        ctx.beginPath();
+        ctx.roundRect(10, 10, hw, 22, 5);
+        ctx.fill();
+        ctx.fillStyle = "#10b981";
+        ctx.beginPath();
+        ctx.arc(21, 21, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#e2e8f0";
+        ctx.fillText(hudTxt, 31, 24.5);
+      }
     },
   };
+  return obj;
 }
 
-function createDepth3DScene(cadField) {
-  const scene = new THREE.Scene();
-  scene.background = new THREE.Color("#0b0f16");
+/**
+ * Dual-view Depth Studio scene:
+ * 1. `st.depthView === "overlay"` -> Real 2D RGB camera view of the official FIRST CAD Blue Hub
+ *    + physical AprilTags + Sloped Bump + 5 FUEL balls + 4201 swerve robot WITH a pixel-exact
+ *    52% translucent Turbo depth-map heatmap composited on top via a GPU depth shader pass.
+ * 2. `st.depthView === "cloud"` -> Tight, dense, front-facing-only GPU-unprojected stereo depth
+ *    point cloud captured from that exact stereo camera (72 deg HFOV, 176x110 grid, ~0.022 m
+ *    coherent spacing, zero X-ray back-faces, zero 8.5 cm polka-dot floor gaps, 100% aspect-true!).
+ */
+function createDepth3DScene(cadField, renderer) {
+  // --- 1. Local optical-frame RGB arena scene (Blue Hub East face at z ~ -0.60, centered x = 0) ---
+  const rgbScene = new THREE.Scene();
+  rgbScene.background = new THREE.Color("#111622");
+  rgbScene.fog = new THREE.Fog("#111622", 6.5, 18);
 
-  // Sample a dense ~30,000-point metric Turbo 3D point cloud DIRECTLY from the REAL Official FIRST
-  // FRC 2026 REBUILT™ CAD GLB (Blue Hub + Hexagonal Funnel + Catcher Net + Bumps + Trench) + Robot + FUEL!
+  const hemi = new THREE.HemisphereLight(0xf8fafc, 0x1e293b, 0.92);
+  rgbScene.add(hemi);
+  const key = new THREE.DirectionalLight(0xffffff, 1.35);
+  key.position.set(2.4, 5.2, 3.8);
+  key.castShadow = true;
+  key.shadow.mapSize.set(1024, 1024);
+  rgbScene.add(key);
+  const fill = new THREE.DirectionalLight(0x93c5fd, 0.45);
+  fill.position.set(-2.5, 3.0, 2.2);
+  rgbScene.add(fill);
+
+  const floor = new THREE.Mesh(
+    new THREE.PlaneGeometry(14, 14),
+    new THREE.MeshStandardMaterial({ map: createArenaCarpetTexture(), roughness: 0.92, metalness: 0.04 }),
+  );
+  floor.rotation.x = -Math.PI / 2;
+  floor.receiveShadow = true;
+  rgbScene.add(floor);
+
+  // Transform real FIRST CAD arena + physical Hub AprilTags into local optical frame:
+  //   lx = -(wz - 4.0345), ly = wy, lz = (wx - 4.6256) - 0.58  ==  rotateY(-PI/2) + translate
+  const arenaGroup = new THREE.Group();
+  arenaGroup.rotation.y = -Math.PI / 2;
+  arenaGroup.position.set(4.0345, 0, -4.6256 - 0.58);
+  if (cadField) {
+    const cadClone = cadField.clone(true);
+    arenaGroup.add(cadClone);
+  }
+  mountBlueHubTags(arenaGroup);
+  rgbScene.add(arenaGroup);
+
+  // 5 real 0.075 m-radius yellow FUEL balls on the carpet in front of the Blue Hub
+  const fuelMat = new THREE.MeshStandardMaterial({
+    color: 0xfacc15,
+    roughness: 0.34,
+    metalness: 0.04,
+    emissive: 0xca8a04,
+    emissiveIntensity: 0.14,
+  });
+  const fuelGeo = new THREE.SphereGeometry(0.075, 24, 18);
+  for (const [fx, fz] of [
+    [-0.78, 0.66],
+    [-0.50, 0.82],
+    [-0.24, 0.62],
+    [-0.04, 0.90],
+    [-0.60, 0.38],
+  ]) {
+    const ball = new THREE.Mesh(fuelGeo, fuelMat);
+    ball.position.set(fx, 0.075, fz);
+    ball.castShadow = true;
+    ball.receiveShadow = true;
+    rgbScene.add(ball);
+  }
+
+  // Real 4201 swerve robot at front-right
+  const robot = buildSwerveRobot();
+  robot.position.set(0.74, 0.0, 0.72);
+  robot.rotation.y = -0.35;
+  rgbScene.add(robot);
+
+  // --- 2. GPU Depth Shaders (Linear 16-bit pack for unprojection + Translucent Turbo Overlay) ---
+  const DEPTH_NEAR = 0.20;
+  const DEPTH_FAR = 6.00;
+  const depthPackMat = new THREE.ShaderMaterial({
+    vertexShader: `
+      varying float vViewZ;
+      void main() {
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vViewZ = -mv.z;
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      varying float vViewZ;
+      void main() {
+        float d = clamp((vViewZ - 0.20) / 5.80, 0.0, 1.0);
+        float scaled = d * 255.0;
+        float hi = floor(scaled) / 255.0;
+        float lo = fract(scaled);
+        gl_FragColor = vec4(hi, lo, 1.0, 1.0);
+      }
+    `,
+    side: THREE.FrontSide,
+  });
+
+  const turboOverlayMat = new THREE.ShaderMaterial({
+    vertexShader: `
+      varying float vViewZ;
+      void main() {
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vViewZ = -mv.z;
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      varying float vViewZ;
+      vec3 turbo(float x) {
+        float t = clamp(x, 0.0, 1.0);
+        float r = clamp(0.1357 + t * (4.6153 + t * (-42.6603 + t * (132.1310 + t * (-152.9423 + t * 59.2863)))), 0.0, 1.0);
+        float g = clamp(0.0914 + t * (2.1941 + t * (4.8429 + t * (-14.1850 + t * (4.2772 + t * 2.8295)))), 0.0, 1.0);
+        float b = clamp(0.1066 + t * (12.6419 + t * (-60.5820 + t * (110.3627 + t * (-89.9031 + t * 27.3482)))), 0.0, 1.0);
+        return vec3(r, g, b);
+      }
+      void main() {
+        // Warm near (0.5m -> red/orange) to cool far (3.8m -> cyan/blue)
+        float norm = clamp((vViewZ - 0.50) / 3.30, 0.0, 1.0);
+        vec3 col = turbo(1.0 - norm);
+        gl_FragColor = vec4(col, 0.52);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    depthFunc: THREE.LessEqualDepth,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+    side: THREE.FrontSide,
+  });
+
+  // --- 3. One-shot GPU Stereo Depth Unprojection into a tight, front-facing-only 3D Point Cloud ---
+  const cloudScene = new THREE.Scene();
+  cloudScene.background = new THREE.Color("#0b0f16");
+
+  const stereoCam = new THREE.PerspectiveCamera(48, 176 / 110, DEPTH_NEAR, DEPTH_FAR);
+  stereoCam.position.set(0.0, 0.62, 2.38);
+  stereoCam.lookAt(0.0, 0.50, -0.45);
+  stereoCam.updateMatrixWorld(true);
+  stereoCam.updateProjectionMatrix();
+
+  const RW = 176;
+  const RH = 110;
   const positions = [];
   const colors = [];
-  const addPt = (x, y, z) => {
-    positions.push(x, y, z);
-    const dist = Math.hypot(x, y - 0.55, z - 2.6);
-    const norm = (dist - 0.65) / 4.4;
-    const [r, g, b] = turboColor(1.0 - norm);
-    colors.push(r, g, b);
-  };
 
-  // Floor carpet grid
-  for (let x = -2.45; x <= 2.45; x += 0.085) {
-    for (let z = -2.15; z <= 1.9; z += 0.085) {
-      addPt(x, 0.0, z);
-    }
-  }
-
-  // Deterministic area-weighted surface sampling directly from the real official FIRST CAD GLB!
-  // Transform Blue Hub neighborhood (x_three ~ 4.626, z_three ~ 4.034) into local optical scene frame:
-  //   local_x = -(z_three - 4.034), local_y = y_three, local_z = (x_three - 4.626) - 0.55
-  if (cadField) {
-    cadField.updateMatrixWorld(true);
-    const vA = new THREE.Vector3();
-    const vB = new THREE.Vector3();
-    const vC = new THREE.Vector3();
-    const e1 = new THREE.Vector3();
-    const e2 = new THREE.Vector3();
-    const cr = new THREE.Vector3();
-    let rng = 20260401;
-    const rand = () => {
-      rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
-      return rng / 4294967296;
-    };
-    const sampledTris = [];
-    let totalArea = 0;
-    cadField.traverse((node) => {
-      if (!node.isMesh || /carpet/i.test(node.name || "")) return;
-      const posAttr = node.geometry.attributes.position;
-      const idxAttr = node.geometry.index;
-      if (!posAttr || !idxAttr) return;
-      const m = node.matrixWorld;
-      for (let i = 0; i < idxAttr.count; i += 3) {
-        vA.fromBufferAttribute(posAttr, idxAttr.getX(i)).applyMatrix4(m);
-        if (vA.x < 3.4 || vA.x > 6.0 || vA.z < 1.2 || vA.z > 7.8 || vA.y > 2.4) continue;
-        vB.fromBufferAttribute(posAttr, idxAttr.getX(i + 1)).applyMatrix4(m);
-        vC.fromBufferAttribute(posAttr, idxAttr.getX(i + 2)).applyMatrix4(m);
-        e1.subVectors(vB, vA);
-        e2.subVectors(vC, vA);
-        const area = cr.crossVectors(e1, e2).length() * 0.5;
-        if (area < 1e-6) continue;
-        totalArea += area;
-        sampledTris.push([vA.x, vA.y, vA.z, vB.x, vB.y, vB.z, vC.x, vC.y, vC.z, totalArea]);
-      }
+  if (renderer) {
+    const rt = new THREE.WebGLRenderTarget(RW, RH, {
+      minFilter: THREE.NearestFilter,
+      magFilter: THREE.NearestFilter,
+      format: THREE.RGBAFormat,
+      type: THREE.UnsignedByteType,
+      depthBuffer: true,
     });
-    const targetCadPts = 14500;
-    if (sampledTris.length > 0 && totalArea > 0) {
-      for (let k = 0; k < targetCadPts; k++) {
-        const pick = rand() * totalArea;
-        let lo = 0, hi = sampledTris.length - 1;
-        while (lo < hi) {
-          const mid = (lo + hi) >> 1;
-          if (sampledTris[mid][9] < pick) lo = mid + 1;
-          else hi = mid;
+    const prevTarget = renderer.getRenderTarget();
+    const prevBg = rgbScene.background;
+    const prevFog = rgbScene.fog;
+    const prevTone = renderer.toneMapping;
+    const prevClearColor = new THREE.Color();
+    renderer.getClearColor(prevClearColor);
+    const prevClearAlpha = renderer.getClearAlpha();
+
+    rgbScene.background = null;
+    rgbScene.fog = null;
+    rgbScene.overrideMaterial = depthPackMat;
+    renderer.toneMapping = THREE.NoToneMapping;
+    renderer.setRenderTarget(rt);
+    renderer.setClearColor(0x000000, 0);
+    renderer.clear(true, true, false);
+    renderer.render(rgbScene, stereoCam);
+
+    const buf = new Uint8Array(RW * RH * 4);
+    renderer.readRenderTargetPixels(rt, 0, 0, RW, RH, buf);
+
+    rgbScene.overrideMaterial = null;
+    rgbScene.background = prevBg;
+    rgbScene.fog = prevFog;
+    renderer.toneMapping = prevTone;
+    renderer.setRenderTarget(prevTarget);
+    renderer.setClearColor(prevClearColor, prevClearAlpha);
+    rt.dispose();
+
+    const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(stereoCam.fov * 0.5));
+    const aspect = stereoCam.aspect;
+    const camWorld = stereoCam.matrixWorld;
+    const tmpP = new THREE.Vector3();
+
+    for (let py = 0; py < RH; py++) {
+      const ndcY = ((py + 0.5) / RH) * 2 - 1;
+      for (let px = 0; px < RW; px++) {
+        const idx = (py * RW + px) * 4;
+        if (buf[idx + 2] < 128) continue;
+        const dNorm = (buf[idx] + buf[idx + 1] / 255.0) / 255.0;
+        const viewZ = DEPTH_NEAR + dNorm * (DEPTH_FAR - DEPTH_NEAR);
+        if (viewZ < 0.35 || viewZ > 4.25) continue;
+
+        const ndcX = ((px + 0.5) / RW) * 2 - 1;
+        tmpP.set(
+          ndcX * viewZ * tanHalfFov * aspect,
+          ndcY * viewZ * tanHalfFov,
+          -viewZ,
+        ).applyMatrix4(camWorld);
+
+        // Tight focused camera-frustum stereo footprint (Hub face + Bump + 5 FUEL spheres + 4201 Robot)
+        if (Math.abs(tmpP.x) > 1.55 || tmpP.z < -1.25 || tmpP.z > 1.35 || tmpP.y < -0.02 || tmpP.y > 1.65) {
+          continue;
         }
-        const t = sampledTris[lo];
-        let u = rand(), v = rand();
-        if (u + v > 1) { u = 1 - u; v = 1 - v; }
-        const w0 = 1 - u - v;
-        const wx = t[0] * w0 + t[3] * u + t[6] * v;
-        const wy = t[1] * w0 + t[4] * u + t[7] * v;
-        const wz = t[2] * w0 + t[5] * u + t[8] * v;
-        const lx = -(wz - 4.0345);
-        const lz = (wx - 4.6256) - 0.58;
-        if (Math.abs(lx) <= 2.65 && Math.abs(lz) <= 2.25) {
-          addPt(lx, wy, lz);
-        }
-      }
-    }
-  }
-  // Swerve robot bumper box + elevator frame at front-right
-  for (let x = 0.36; x <= 1.16; x += 0.036) {
-    for (let y = 0.04; y <= 0.22; y += 0.034) {
-      addPt(x, y, 0.58);
-      addPt(x, y, 1.34);
-    }
-  }
-  for (let z = 0.58; z <= 1.34; z += 0.036) {
-    for (let y = 0.04; y <= 0.22; y += 0.034) {
-      addPt(0.36, y, z);
-      addPt(1.16, y, z);
-    }
-  }
-  for (const sx of [0.58, 0.94]) {
-    for (let y = 0.22; y <= 0.86; y += 0.032) {
-      addPt(sx, y, 0.92);
-      addPt(sx + 0.03, y, 0.92);
-    }
-  }
-  // Cluster of FRC 2026 REBUILT yellow FUEL spheres at front-left & center-front
-  for (const [fx, fz] of [
-    [-0.86, 0.72],
-    [-0.58, 0.84],
-    [-0.32, 0.66],
-    [-0.12, 0.96],
-    [-0.68, 0.48],
-  ]) {
-    for (let lat = -Math.PI / 2; lat <= Math.PI / 2; lat += 0.26) {
-      for (let lon = 0; lon < Math.PI * 2; lon += 0.28) {
-        const r = 0.09;
-        addPt(fx + Math.cos(lat) * Math.cos(lon) * r, 0.09 + Math.sin(lat) * r, fz + Math.cos(lat) * Math.sin(lon) * r);
+        positions.push(tmpP.x, tmpP.y, tmpP.z);
+        const cNorm = Math.max(0, Math.min(1, (viewZ - 0.50) / 3.30));
+        const [r, g, b] = turboColor(1.0 - cNorm);
+        colors.push(r, g, b);
       }
     }
   }
@@ -762,65 +833,92 @@ function createDepth3DScene(cadField) {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
-  const ptsMat = new THREE.PointsMaterial({ size: 0.032, vertexColors: true, sizeAttenuation: true });
-  const cloud = new THREE.Points(geo, ptsMat);
-  scene.add(cloud);
+  const ptsMat = new THREE.PointsMaterial({ size: 0.022, vertexColors: true, sizeAttenuation: true });
+  cloudScene.add(new THREE.Points(geo, ptsMat));
 
-  // Subtle concentric metric distance rings (0.5m, 1m, 2m, 3m)
+  // Subtle concentric metric distance rings (0.5m, 1m, 2m)
   const ringMat = new THREE.LineBasicMaterial({ color: 0x334155, transparent: true, opacity: 0.55 });
-  for (const rad of [0.5, 1.0, 2.0, 3.0]) {
+  for (const rad of [0.5, 1.0, 2.0]) {
     const rPts = [];
     for (let i = 0; i <= 72; i++) {
       const a = (i / 72) * Math.PI * 2;
-      rPts.push(new THREE.Vector3(Math.cos(a) * rad, 0.005, Math.sin(a) * rad));
+      rPts.push(new THREE.Vector3(Math.cos(a) * rad, 0.004, Math.sin(a) * rad));
     }
-    scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(rPts), ringMat));
+    cloudScene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(rPts), ringMat));
   }
 
-  // Camera optical frustum wireframe
+  // Camera optical frustum wireframe at stereoCam origin (0, 0.62, 2.38)
   const frustumGeo = new THREE.BufferGeometry().setFromPoints([
-    new THREE.Vector3(0, 0.55, 2.15), new THREE.Vector3(-0.42, 0.85, 1.35),
-    new THREE.Vector3(0, 0.55, 2.15), new THREE.Vector3(0.42, 0.85, 1.35),
-    new THREE.Vector3(0, 0.55, 2.15), new THREE.Vector3(-0.42, 0.25, 1.35),
-    new THREE.Vector3(0, 0.55, 2.15), new THREE.Vector3(0.42, 0.25, 1.35),
-    new THREE.Vector3(-0.42, 0.85, 1.35), new THREE.Vector3(0.42, 0.85, 1.35),
-    new THREE.Vector3(0.42, 0.85, 1.35), new THREE.Vector3(0.42, 0.25, 1.35),
-    new THREE.Vector3(0.42, 0.25, 1.35), new THREE.Vector3(-0.42, 0.25, 1.35),
-    new THREE.Vector3(-0.42, 0.25, 1.35), new THREE.Vector3(-0.42, 0.85, 1.35),
+    new THREE.Vector3(0, 0.62, 2.38), new THREE.Vector3(-0.42, 0.88, 1.62),
+    new THREE.Vector3(0, 0.62, 2.38), new THREE.Vector3(0.42, 0.88, 1.62),
+    new THREE.Vector3(0, 0.62, 2.38), new THREE.Vector3(-0.42, 0.34, 1.62),
+    new THREE.Vector3(0, 0.62, 2.38), new THREE.Vector3(0.42, 0.34, 1.62),
+    new THREE.Vector3(-0.42, 0.88, 1.62), new THREE.Vector3(0.42, 0.88, 1.62),
+    new THREE.Vector3(0.42, 0.88, 1.62), new THREE.Vector3(0.42, 0.34, 1.62),
+    new THREE.Vector3(0.42, 0.34, 1.62), new THREE.Vector3(-0.42, 0.34, 1.62),
+    new THREE.Vector3(-0.42, 0.34, 1.62), new THREE.Vector3(-0.42, 0.88, 1.62),
   ]);
   const frustum = new THREE.LineSegments(frustumGeo, new THREE.LineBasicMaterial({ color: 0xf43f5e }));
-  scene.add(frustum);
+  cloudScene.add(frustum);
 
-  const camera = new THREE.PerspectiveCamera(50, 16 / 9, 0.08, 30);
+  const overlayCam = new THREE.PerspectiveCamera(48, 16 / 9, DEPTH_NEAR, 30);
+  const cloudCam = new THREE.PerspectiveCamera(48, 16 / 9, 0.08, 30);
 
   return {
-    scene,
-    camera,
+    scene: cloudScene,
+    camera: cloudCam,
     update(t, st) {
       if (st.depthView === "overlay") {
-        frustum.visible = false;
-        ptsMat.size = 0.028;
-        camera.position.set(Math.sin(t * 0.45) * 0.14, 1.05, 3.45);
-        camera.lookAt(0, 0.84, -0.35);
+        overlayCam.position.set(Math.sin(t * 0.45) * 0.09, 0.62 + Math.cos(t * 0.55) * 0.02, 2.38);
+        overlayCam.lookAt(0.0, 0.50, -0.45);
+        overlayCam.updateMatrixWorld();
       } else {
-        frustum.visible = true;
-        ptsMat.size = 0.026;
-        const yaw = st.orbitYaw + Math.sin(t * 0.65) * 0.035;
+        const yaw = st.orbitYaw + Math.sin(t * 0.65) * 0.032;
         const pitch = st.orbitPitch + Math.cos(t * 0.5) * 0.012;
-        const dist = 4.65;
-        camera.position.set(
+        const aspect = cloudCam.aspect || 1.5;
+        // Pull back gently in narrow Split panes so the compact stereo cloud frames cleanly with zero stretching!
+        const dist = aspect < 1.15 ? 3.85 : 3.25;
+        cloudCam.position.set(
           Math.sin(yaw) * Math.cos(pitch) * dist,
-          0.62 + Math.sin(pitch) * dist,
-          Math.cos(yaw) * Math.cos(pitch) * dist + 0.15,
+          0.52 + Math.sin(pitch) * dist,
+          Math.cos(yaw) * Math.cos(pitch) * dist + 0.25,
         );
-        camera.lookAt(0, 0.78, 0.05);
+        cloudCam.lookAt(0.0, 0.48, 0.12);
+        cloudCam.updateMatrixWorld();
       }
-      camera.updateMatrixWorld();
+    },
+    render(glRenderer, w, h, t, st) {
+      const aspect = Math.max(0.2, w / Math.max(1, h));
+      if (st.depthView === "overlay") {
+        overlayCam.aspect = aspect;
+        overlayCam.updateProjectionMatrix();
+        this.update(t, st);
+        // Pass 1: Real lit PBR RGB camera view of the FIRST CAD Blue Hub, Tags, Bump, FUEL & Robot
+        glRenderer.autoClear = true;
+        glRenderer.render(rgbScene, overlayCam);
+        // Pass 2: Crisp 52% translucent pixel-exact Turbo depth heatmap overlay
+        const prevAuto = glRenderer.autoClear;
+        const prevBg = rgbScene.background;
+        const prevFog = rgbScene.fog;
+        glRenderer.autoClear = false;
+        rgbScene.background = null;
+        rgbScene.fog = null;
+        rgbScene.overrideMaterial = turboOverlayMat;
+        glRenderer.render(rgbScene, overlayCam);
+        rgbScene.overrideMaterial = null;
+        rgbScene.background = prevBg;
+        rgbScene.fog = prevFog;
+        glRenderer.autoClear = prevAuto;
+      } else {
+        cloudCam.aspect = aspect;
+        cloudCam.updateProjectionMatrix();
+        this.update(t, st);
+        glRenderer.autoClear = true;
+        glRenderer.render(cloudScene, cloudCam);
+      }
     },
     drawHud(ctx, w, h, _t, _showOverlay, st) {
       ctx.clearRect(0, 0, w, h);
-      // In Depth Overlay mode, Atlas's Depth3DWorkspace renders its own bottom-right colorbar;
-      // only draw our compact legend in 3D Point Cloud / Split views.
       if (st.depthView === "overlay") return;
       const lx = w - 190;
       const ly = h - 28;
@@ -837,8 +935,8 @@ function createDepth3DScene(cadField) {
       ctx.fillRect(lx + 34, ly + 2, 96, 7);
       ctx.fillStyle = "#cbd5e1";
       ctx.font = '600 9.5px "JetBrains Mono", ui-monospace, monospace';
-      ctx.fillText("0.2m", lx + 2, ly + 9);
-      ctx.fillText("6.0m", lx + 136, ly + 9);
+      ctx.fillText("0.5m", lx + 2, ly + 9);
+      ctx.fillText("3.8m", lx + 136, ly + 9);
     },
   };
 }
@@ -1010,24 +1108,36 @@ class FrcSimController {
       exposureLabel: "",
       coveredZones: new Set([4]),
     };
-    this.ensureRenderer();
+    const renderer = this.ensureRenderer();
     const cadField = mode !== "charuco" ? await loadOfficialFieldCad() : null;
     this._cachedCad = cadField;
-    if (mode === "apriltag") this.sceneObj = createAprilTagScene(cadField);
-    else if (mode === "ai-models") this.sceneObj = createAiModelsScene(cadField);
-    else if (mode === "depth3d") this.sceneObj = createDepth3DScene(cadField);
-    else if (mode === "charuco") this.sceneObj = createCharucoScene();
+    if (mode === "apriltag" || mode === "ai-models") {
+      this.sceneObj = createUnifiedCameraScene(cadField, mode);
+    } else if (mode === "depth3d") {
+      this.sceneObj = createDepth3DScene(cadField, renderer);
+    } else if (mode === "charuco") {
+      this.sceneObj = createCharucoScene();
+    }
     this.renderAt(0);
   }
 
   switchMode(newMode) {
     this.mode = newMode;
-    this.ensureRenderer();
+    const renderer = this.ensureRenderer();
+    // Keep the exact same continuous physical arena when switching between apriltag <-> ai-models!
+    if ((newMode === "apriltag" || newMode === "ai-models") && this.sceneObj && "overlayMode" in this.sceneObj) {
+      this.sceneObj.overlayMode = newMode;
+      this._forceSyncIo = true;
+      return;
+    }
     const cadClone = this._cachedCad ? this._cachedCad.clone(true) : null;
-    if (newMode === "apriltag") this.sceneObj = createAprilTagScene(cadClone);
-    else if (newMode === "ai-models") this.sceneObj = createAiModelsScene(cadClone);
-    else if (newMode === "depth3d") this.sceneObj = createDepth3DScene(cadClone);
-    else if (newMode === "charuco") this.sceneObj = createCharucoScene();
+    if (newMode === "apriltag" || newMode === "ai-models") {
+      this.sceneObj = createUnifiedCameraScene(cadClone, newMode);
+    } else if (newMode === "depth3d") {
+      this.sceneObj = createDepth3DScene(cadClone, renderer);
+    } else if (newMode === "charuco") {
+      this.sceneObj = createCharucoScene();
+    }
     this._forceSyncIo = true;
   }
 
@@ -1065,10 +1175,14 @@ class FrcSimController {
       renderer.setSize(w, h, false);
     }
     renderer.toneMappingExposure = 1.12 * (this.state.exposureGain || 1.0);
-    this.sceneObj.camera.aspect = w / h;
-    this.sceneObj.camera.updateProjectionMatrix();
-    this.sceneObj.update(t, this.state);
-    renderer.render(this.sceneObj.scene, this.sceneObj.camera);
+    if (typeof this.sceneObj.render === "function") {
+      this.sceneObj.render(renderer, w, h, t, this.state);
+    } else {
+      this.sceneObj.camera.aspect = w / h;
+      this.sceneObj.camera.updateProjectionMatrix();
+      this.sceneObj.update(t, this.state);
+      renderer.render(this.sceneObj.scene, this.sceneObj.camera);
+    }
 
     const ctx = targetCanvas.getContext("2d");
     if (!ctx) return;

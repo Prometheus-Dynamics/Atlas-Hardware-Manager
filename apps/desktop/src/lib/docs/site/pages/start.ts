@@ -389,6 +389,13 @@ next: run \`atlas flash --image <file.img.xz>\` to flash this board`,
             badge: "Walkthrough · 11",
             guidePage: "atlas-localization",
           },
+          {
+            file: "demo-3d-measure.mp4",
+            alt: "Use the interactive 3D Tape Measure tool (M) on the 2026 REBUILT field for live 3D, 2D, and ΔXYZ distances",
+            caption: "12 · Measure 3D Distances on the 2026 REBUILT Field (M)",
+            badge: "Walkthrough · 12",
+            guidePage: "atlas-localization",
+          },
         ],
       },
       {

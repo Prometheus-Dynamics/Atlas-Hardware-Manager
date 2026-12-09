@@ -228,11 +228,11 @@ test("Tools -> Docs mounts directly with 1 hierarchical collapsible tree (6 sect
   await expect(docs.locator(".pd-article h1")).toHaveText("Welcome & Ecosystem Overview");
   await expectAllImagesLoaded(docs.locator(".pd-article"));
 
-  // Start -> Visual Walkthroughs renders all 18 focused studio 30 FPS MP4 cards and opens the video lightbox cleanly
+  // Start -> Visual Walkthroughs renders all 19 focused studio 30 FPS MP4 cards and opens the video lightbox cleanly
   await docs.locator('.pd-sidebar [data-nav-page="visual-walkthroughs"]').click();
   await expect(docs.locator(".pd-article h1")).toContainText("Visual Walkthroughs");
-  await expect(docs.locator("figure.pd-media-card.is-video")).toHaveCount(18);
-  await expect(docs.locator('figure.pd-media-card.is-video video[src$=".mp4"]')).toHaveCount(18);
+  await expect(docs.locator("figure.pd-media-card.is-video")).toHaveCount(19);
+  await expect(docs.locator('figure.pd-media-card.is-video video[src$=".mp4"]')).toHaveCount(19);
   await docs.locator("figure.pd-media-card.is-video [data-zoom-src]").first().click();
   await expect(docs.locator(".pd-lightbox.is-video")).toBeVisible();
   await expect(docs.locator("[data-lb-video]")).toBeVisible();
@@ -431,4 +431,59 @@ test("Pipelines node palette exposes external MJPEG, stereo SBS, Limelight, Phot
   await modal.locator('[data-model-use="yolov8n_gamepiece_int8.tflite"]').click();
   await modal.getByRole("button", { name: "Done" }).click();
   await expect(modal).toBeHidden();
+});
+
+test("3D Field & 3D Depth workspaces provide an interactive 3D Measure tool with point placement and clear", async ({ app }) => {
+  await demoSettled(app);
+  await app.locator("aside.side").getByText(DEMO.running.name).click();
+  await app.locator('[data-ws="results"]').click();
+  await expect(app.locator('[data-workspace="field"]')).toBeVisible();
+
+  const toggle = app.locator('[data-workspace="field"] [data-measure-toggle]');
+  await expect(toggle).toBeVisible();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  const drawer = app.locator('[data-workspace="field"] [data-measure-drawer]');
+  await expect(drawer).toBeVisible();
+
+  // Click two points on the 3D field canvas to lock a 3D measurement
+  const canvas = app.locator('[data-results-pane="field"] canvas').first();
+  await expect(canvas).toBeVisible();
+  const box = await canvas.boundingBox();
+  expect(box).not.toBeNull();
+  if (box) {
+    const ax = box.x + box.width * 0.36;
+    const ay = box.y + box.height * 0.48;
+    const bx = box.x + box.width * 0.62;
+    const by = box.y + box.height * 0.48;
+    await app.mouse.move(ax, ay);
+    await app.mouse.click(ax, ay);
+    await app.mouse.move(bx, by);
+    await app.mouse.click(bx, by);
+  }
+
+  const entry = drawer.locator("[data-measure-entry]").first();
+  await expect(entry).toBeVisible();
+  await expect(entry).toContainText("m");
+  await expect(entry).toContainText('"');
+  await expect(entry).toContainText("ΔX");
+  await expect(app.locator('[data-workspace="field"] [data-measure-label="locked"]').first()).toBeVisible();
+
+  // Clear removes locked measurements cleanly
+  await drawer.locator("[data-measure-clear]").click();
+  await expect(drawer.locator("[data-measure-entry]")).toHaveCount(0);
+
+  // Escape exits Measure mode cleanly
+  await app.keyboard.press("Escape");
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect(drawer).toBeHidden();
+
+  // Depth 3D workspace also exposes its Measure toggle in 3D Point Cloud mode
+  await app.locator('[data-results-mode="depth"]').click();
+  await expect(app.locator('[data-workspace="depth3d"]')).toBeVisible();
+  const depthMeasure = app.locator('[data-workspace="depth3d"] [data-depth-measure-toggle]');
+  await expect(depthMeasure).toBeVisible();
+  await depthMeasure.click();
+  await expect(depthMeasure).toHaveAttribute("aria-pressed", "true");
+  await expect(app.locator('[data-workspace="depth3d"] [data-depth-measure-drawer]')).toBeVisible();
 });

@@ -1051,6 +1051,68 @@ const SCENARIOS = [
   },
 
   {
+    name: "demo-3d-measure",
+    badge: "RESULTS · 3D TAPE MEASURE TOOL",
+    hasRealTimeAnim: true,
+    run: async (page, dir, baseUrl) => {
+      await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=results`);
+      await page.waitForSelector('[data-results-pane="field"] canvas', { timeout: 15000 });
+      await page.waitForTimeout(1150);
+      await dir.begin(640, 390);
+
+      dir.beat(1, 2, "Enable 3D Measure (M) to snap to AprilTags, Robot, CAD or Floor");
+      await dir.holdFrames(24);
+      const measureBtn = page.locator('[data-workspace="field"] [data-measure-toggle]').first();
+      await dir.focusAndClick(measureBtn, "3D Measure (M)", { zoom: 1.46, moveFrames: 24, preHoldFrames: 30, revealFrames: 24 });
+
+      dir.beat(2, 2, "Click two points on the 2026 REBUILT field for live 3D, 2D & ΔXYZ");
+      const canvas = page.locator('[data-results-pane="field"] canvas').first();
+      const cbox = await dir.boxOf(canvas);
+      if (cbox) {
+        // Point A: Blue Hub / Tag #20 region on the left-center of the default overview
+        const ax = cbox.x + cbox.width * 0.35;
+        const ay = cbox.y + cbox.height * 0.44;
+        await dir.moveTo(ax, ay, 24);
+        await page.mouse.move(ax, ay);
+        await dir.holdFrames(14);
+        await page.evaluate(([px, py, tNow]) => {
+          window.__pdDirector?.setPos(px, py, true, false);
+          window.__pdDirector?.spawnDualRipples(px, py, tNow);
+        }, [ax, ay, dir.simTime]);
+        await page.mouse.click(ax, ay);
+        await dir.holdFrames(10);
+        await page.evaluate(([px, py]) => window.__pdDirector?.setPos(px, py, false, false), [ax, ay]);
+
+        // Smooth rubber-band sweep across the yellow FUEL zone to Red Hub / Tag #4 region
+        const bx = cbox.x + cbox.width * 0.62;
+        const by = cbox.y + cbox.height * 0.44;
+        const sweepFrames = 46;
+        for (let i = 1; i <= sweepFrames; i++) {
+          const u = easeInOutCubic(i / sweepFrames);
+          const px = ax + (bx - ax) * u;
+          const py = ay + (by - ay) * u;
+          await page.mouse.move(px, py);
+          await page.evaluate(([x, y]) => window.__pdDirector?.setPos(x, y, false, false), [px, py]);
+          await dir.stepFrame({ motion: true });
+        }
+        await dir.holdFrames(14);
+        await page.evaluate(([px, py, tNow]) => {
+          window.__pdDirector?.setPos(px, py, true, false);
+          window.__pdDirector?.spawnDualRipples(px, py, tNow);
+        }, [bx, by, dir.simTime]);
+        await page.mouse.click(bx, by);
+        await dir.holdFrames(10);
+        await page.evaluate(([px, py]) => window.__pdDirector?.setPos(px, py, false, false), [bx, by]);
+
+        // Gentle orbit to show the locked 3D ruler, orthogonal ΔXYZ guides & floating m/in pill in 3D!
+        await dir.dragCanvas(canvas, -110, -24, { moveFrames: 18, dragFrames: 48, afterFrames: 52 });
+      } else {
+        await dir.holdFrames(80);
+      }
+    },
+  },
+
+  {
     name: "demo-depth-pointcloud",
     badge: "RESULTS · 3D DEPTH POINT CLOUD",
     simMode: "depth3d",
