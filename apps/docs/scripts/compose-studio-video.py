@@ -171,7 +171,7 @@ def main() -> None:
     max_consec_dup_motion = 0
 
     for i in range(n_frames):
-        fpath = frames_dir / f"frame_{i:04d}.png"
+        fpath = frames_dir / f"frame_{i:05d}.png"
         bgr = cv2.imread(str(fpath), cv2.IMREAD_COLOR)
         if bgr is None:
             raise RuntimeError(f"Missing captured frame: {fpath}")

@@ -19,7 +19,7 @@ import { spawn, execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "../../..");
@@ -68,9 +68,9 @@ const DT = 1 / FPS;
 // END_HOLD_FRAMES of its final state before it loops.
 const PACE = { move: 1.2, hold: 1.5 };
 const END_HOLD_FRAMES = 50;
-const DEMO_BOARD_ID = "simulated:0123456789abcdef";
+export const DEMO_BOARD_ID = "simulated:0123456789abcdef";
 
-function buildSimFrcBundle() {
+export function buildSimFrcBundle() {
   const bundleOut = join(targetRoot, "tmp-sim-frc-bundle.js");
   execFileSync("bun", ["build", simEntry, "--target=browser", "--format=iife", "--outfile", bundleOut], {
     cwd: repoRoot,
@@ -81,7 +81,7 @@ function buildSimFrcBundle() {
   return js;
 }
 
-function startBridge(dataDir) {
+export function startBridge(dataDir) {
   return new Promise((resolveReady, rejectReady) => {
     const child = spawn(
       bridgeBin,
@@ -258,7 +258,7 @@ const STUDIO_PILL_HTML = (stepNum, stepText) => `<!doctype html>
 // Deterministic Studio Overlay (38px cursor, crimson halo, pre-click spotlight
 // + dimming scrim + floating action chip + deterministic 30 FPS dual ripples)
 // ---------------------------------------------------------------------------
-async function installStudioOverlay(page) {
+export async function installStudioOverlay(page) {
   await page.evaluate(() => {
     if (document.getElementById("pd-studio-overlay")) return;
     const style = document.createElement("style");
@@ -423,23 +423,38 @@ async function installStudioOverlay(page) {
   });
 }
 
-function easeInOutCubic(t) {
+export function easeInOutCubic(t) {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 }
 
-class DeterministicDirector {
-  constructor(page, cdp, framesDir, { hasSimCamera = false, hasRealTimeAnim = false } = {}) {
+// `fps` is the capture rate; every frame count a walkthrough names is at 25 FPS and is scaled to it, so a
+// scenario lasts as long at 60 FPS (the showcase, capture-showcase.mjs) as in its GIF. `width`/`height` are the
+// Atlas viewport in CSS px; `format` is the frame file type (png, or jpeg at `quality`).
+export class DeterministicDirector {
+  constructor(
+    page,
+    cdp,
+    framesDir,
+    { hasSimCamera = false, hasRealTimeAnim = false, fps = FPS, width = ATLAS_W, height = ATLAS_H, format = "png", quality = 92, pace = PACE } = {},
+  ) {
     this.page = page;
     this.cdp = cdp;
     this.framesDir = framesDir;
     this.hasSimCamera = hasSimCamera;
     this.hasRealTimeAnim = hasRealTimeAnim;
+    this.dt = 1 / fps;
+    this.rate = fps / FPS;
+    this.width = width;
+    this.height = height;
+    this.format = format;
+    this.quality = quality;
+    this.pace = pace;
 
-    this.curX = ATLAS_W * 0.5;
-    this.curY = ATLAS_H * 0.5;
+    this.curX = width * 0.5;
+    this.curY = height * 0.5;
     this.curZoom = 1.0;
-    this.curFx = ATLAS_W * 0.5;
-    this.curFy = ATLAS_H * 0.5;
+    this.curFx = width * 0.5;
+    this.curFy = height * 0.5;
     this.curBeatIdx = 0;
 
     this.steps = [];
@@ -453,8 +468,8 @@ class DeterministicDirector {
     this.curX = x;
     this.curY = y;
     this.curZoom = 1.0;
-    this.curFx = ATLAS_W * 0.5;
-    this.curFy = ATLAS_H * 0.5;
+    this.curFx = this.width * 0.5;
+    this.curFy = this.height * 0.5;
     await this.page.mouse.move(x, y);
     await this.page.evaluate(([px, py]) => window.__pdDirector?.setPos(px, py, false, false), [x, y]);
   }
@@ -467,7 +482,7 @@ class DeterministicDirector {
   }
 
   async stepFrame({ motion = false, settleRafs = 1 } = {}) {
-    this.simTime += DT;
+    this.simTime += this.dt;
     const t = this.simTime;
 
     const simVisible = await this.page.evaluate(
@@ -499,8 +514,9 @@ class DeterministicDirector {
       await this.page.waitForTimeout(16);
     }
 
-    const { data } = await this.cdp.send("Page.captureScreenshot", { format: "png" });
-    const fpath = join(this.framesDir, `frame_${String(this.frameIdx).padStart(4, "0")}.png`);
+    const shot = this.format === "jpeg" ? { format: "jpeg", quality: this.quality } : { format: "png" };
+    const { data } = await this.cdp.send("Page.captureScreenshot", shot);
+    const fpath = join(this.framesDir, `frame_${String(this.frameIdx).padStart(5, "0")}.${this.format === "jpeg" ? "jpg" : "png"}`);
     writeFileSync(fpath, Buffer.from(data, "base64"));
 
     this.frameMeta.push({
@@ -513,12 +529,17 @@ class DeterministicDirector {
     this.frameIdx += 1;
   }
 
+  /** A 25 FPS frame count at the capture rate. */
+  fr(n) {
+    return Math.max(1, Math.round(n * this.rate));
+  }
+
   mv(n) {
-    return Math.max(1, Math.round(n * PACE.move));
+    return Math.max(1, Math.round(n * this.pace.move * this.rate));
   }
 
   hd(n) {
-    return Math.max(1, Math.round(n * PACE.hold));
+    return Math.max(1, Math.round(n * this.pace.hold * this.rate));
   }
 
   async holdFrames(nFrames, { motion = false } = {}) {
@@ -531,10 +552,10 @@ class DeterministicDirector {
   async zoomOut(nFrames = 60) {
     nFrames = this.hd(nFrames);
     this.curZoom = 1.0;
-    this.curFx = ATLAS_W * 0.5;
-    this.curFy = ATLAS_H * 0.5;
+    this.curFx = this.width * 0.5;
+    this.curFy = this.height * 0.5;
     for (let i = 0; i < nFrames; i++) {
-      await this.stepFrame({ motion: i < 20 });
+      await this.stepFrame({ motion: i < this.fr(20) });
     }
   }
 
@@ -609,7 +630,7 @@ class DeterministicDirector {
     await this.moveTo(hx, hy, moveFrames, { followZoom: zoom });
 
     // 2. Smooth 5-frame spotlight fade-in + calm pre-click hold
-    const fadeIn = 5;
+    const fadeIn = this.fr(5);
     for (let i = 1; i <= preHoldFrames; i++) {
       const op = Math.min(1, i / fadeIn);
       await this.page.evaluate(
@@ -631,8 +652,7 @@ class DeterministicDirector {
     if (beforeClick) await beforeClick();
     await this.page.mouse.click(cx, cy);
     await this.stepFrame({ motion: true, settleRafs: 2 });
-    await this.stepFrame({ motion: true });
-    await this.stepFrame({ motion: true });
+    for (let i = 1; i < this.fr(3); i++) await this.stepFrame({ motion: true });
 
     // Release press & settle reaction while ripples expand smoothly
     await this.page.evaluate(
@@ -642,8 +662,9 @@ class DeterministicDirector {
       },
       [hx, hy, box, chipLabel],
     );
-    for (let i = 0; i < Math.max(3, afterFrames - 3); i++) {
-      const fadeOut = Math.max(0, 0.85 * (1 - (i + 1) / Math.max(3, afterFrames - 3)));
+    const fadeFrames = this.fr(Math.max(3, afterFrames - 3));
+    for (let i = 0; i < fadeFrames; i++) {
+      const fadeOut = Math.max(0, 0.85 * (1 - (i + 1) / fadeFrames));
       await this.page.evaluate(
         ([rect, label, o]) => window.__pdDirector?.setSpotlight(rect, label, o, false),
         [box, chipLabel, fadeOut],
@@ -668,8 +689,8 @@ class DeterministicDirector {
     const box = { x: x - 14, y: y - 14, width: 28, height: 28 };
     const pre = this.hd(preHoldFrames);
     for (let i = 1; i <= pre; i++) {
-      await this.page.evaluate(([r, l, o]) => window.__pdDirector?.setSpotlight(r, l, o, false), [box, chipLabel, Math.min(1, i / 5)]);
-      await this.stepFrame({ motion: i <= 5 });
+      await this.page.evaluate(([r, l, o]) => window.__pdDirector?.setSpotlight(r, l, o, false), [box, chipLabel, Math.min(1, i / this.fr(5))]);
+      await this.stepFrame({ motion: i <= this.fr(5) });
     }
     await this.page.evaluate(
       ([px, py, r, l, tNow]) => {
@@ -681,8 +702,9 @@ class DeterministicDirector {
     );
     await this.page.mouse.click(x, y);
     await this.stepFrame({ motion: true, settleRafs: 2 });
-    await this.stepFrame({ motion: true });
+    for (let i = 1; i < this.fr(2); i++) await this.stepFrame({ motion: true });
     await this.page.evaluate(([px, py]) => window.__pdDirector?.setPos(px, py, false, false), [x, y]);
+    afterFrames = this.fr(afterFrames);
     for (let i = 0; i < afterFrames; i++) {
       await this.page.evaluate(([r, l, o]) => window.__pdDirector?.setSpotlight(r, l, o, false), [box, chipLabel, 0.85 * (1 - (i + 1) / afterFrames)]);
       await this.stepFrame({ motion: true });
@@ -703,12 +725,14 @@ class DeterministicDirector {
     await this.moveTo(hx, hy, moveFrames, { followZoom: zoom });
 
     for (let i = 1; i <= holdFrames; i++) {
-      const op = i <= 5 ? i / 5 : i > holdFrames - 4 ? Math.max(0, (holdFrames - i) / 4) : 1.0;
+      const fi = this.fr(5);
+      const fo = this.fr(4);
+      const op = i <= fi ? i / fi : i > holdFrames - fo ? Math.max(0, (holdFrames - i) / fo) : 1.0;
       await this.page.evaluate(
         ([rect, label, o]) => window.__pdDirector?.setSpotlight(rect, label, o, false),
         [box, chipLabel, op],
       );
-      await this.stepFrame({ motion: i <= 5 || i > holdFrames - 4 });
+      await this.stepFrame({ motion: i <= fi || i > holdFrames - fo });
     }
     await this.page.evaluate(() => window.__pdDirector?.setSpotlight(null, "", 0, false));
 
@@ -734,8 +758,8 @@ class DeterministicDirector {
     const mark = { x: sx - 16, y: sy - 16, width: 32, height: 32 };
     const pre = this.hd(18);
     for (let i = 1; i <= pre; i++) {
-      await this.page.evaluate(([r, l, o]) => window.__pdDirector?.setSpotlight(r, l, o, false), [mark, label, Math.min(1, i / 5)]);
-      await this.stepFrame({ motion: i <= 5 });
+      await this.page.evaluate(([r, l, o]) => window.__pdDirector?.setSpotlight(r, l, o, false), [mark, label, Math.min(1, i / this.fr(5))]);
+      await this.stepFrame({ motion: i <= this.fr(5) });
     }
     await this.page.evaluate(() => window.__pdDirector?.setSpotlight(null, "", 0, false));
 
@@ -787,14 +811,14 @@ class DeterministicDirector {
   }
 }
 
-async function waitAppReady(page) {
+export async function waitAppReady(page) {
   await page.waitForSelector("aside.side a.nav .dot", { timeout: 15000 });
   await page.waitForFunction(() => document.querySelectorAll("aside.side a.nav .dot").length >= 5, { timeout: 15000 });
   await page.waitForTimeout(350);
 }
 
 /** A call on the bridge's simulated world, as the e2e tests make (e2e/bridge.ts). */
-async function bridgeCall(baseUrl, name, args) {
+export async function bridgeCall(baseUrl, name, args) {
   const reply = await (
     await fetch(`${baseUrl}/call`, {
       method: "POST",
@@ -808,7 +832,7 @@ async function bridgeCall(baseUrl, name, args) {
 
 /** Gives the demo board a vision catalog, so the 3D Depth page can start a real depth run: Atlas's own
  *  status, legend and HUD then describe a live stream, under the simulated camera picture. */
-async function enableBoardVision(baseUrl) {
+export async function enableBoardVision(baseUrl) {
   await bridgeCall(baseUrl, "sim.node", { helios_catalog: 3, styx: false });
   for (let i = 0; i < 100; i++) {
     const offers = await bridgeCall(baseUrl, "board.helios.offers", { id: DEMO_BOARD_ID }).catch(() => null);
@@ -820,7 +844,7 @@ async function enableBoardVision(baseUrl) {
 
 /** Starts the board's stored AprilTag pipeline (off camera, before the walkthrough begins), so the 3D field shows a
  *  live tag, a localized robot and its trail rather than an empty state. */
-async function startLiveTags(page, baseUrl) {
+export async function startLiveTags(page, baseUrl) {
   await enableBoardVision(baseUrl);
   await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=pipelines`);
   const row = page.locator('[data-workspace="pipelines"] .pipe-list .pipe-wrap', { hasText: "sim-apriltag" });
@@ -829,13 +853,13 @@ async function startLiveTags(page, baseUrl) {
   await row.locator(".state-pill.running").waitFor({ state: "visible", timeout: 15000 });
 }
 
-async function startLiveDepth(page) {
+export async function startLiveDepth(page) {
   const ws = page.locator('[data-workspace="depth3d"]');
   await ws.locator('[data-depth-preset="stereo-depth-live"]').click();
   await ws.locator('[data-depth-status="live"]').waitFor({ state: "visible", timeout: 15000 });
 }
 
-async function mountSimCamera(page, simBundleJs, mode) {
+export async function mountSimCamera(page, simBundleJs, mode) {
   await page.addScriptTag({ content: simBundleJs });
   await page.evaluate(async (m) => {
     await window.__pdFrcSim?.mount(m);
@@ -1440,7 +1464,7 @@ async function renderStudioChrome(studioPage, workflowBadge, steps, workDir) {
   return { bgPng, rimPng, pills };
 }
 
-async function verifyHardwareGpu(page) {
+export async function verifyHardwareGpu(page) {
   const info = await page.evaluate(() => {
     const c = document.createElement("canvas");
     const gl = c.getContext("webgl2") || c.getContext("webgl");
@@ -1561,7 +1585,10 @@ async function main() {
   execFileSync("python3", [join(__dirname, "gif-posters.py"), outDir], { stdio: "inherit" });
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+// The showcase (capture-showcase.mjs) imports the engine above; only a direct run records the GIFs.
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}
