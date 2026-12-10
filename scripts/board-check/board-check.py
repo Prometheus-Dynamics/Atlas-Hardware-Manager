@@ -57,12 +57,17 @@ Items:
               docs/diagnostics.md) before anything is restarted: fetched, checked against its hash and saved under
               <state>/captures (else beside this check's JSON report, else the working folder), each part's outcome
               listed. The board's state before the restarts, for a stall found by them.
-  restart-lemnosd / restart-styx / kill-lemnosd  (unless --no-restarts; they change the board's state, so they run
+  results     the running pipeline's results come: the newest value on the board's `detections` topic (helios-api) goes on
+              changing, at least RESULTS_NEW (5) new ones with their timestamp moving. A camera's frames do not say it:
+              vision can be dead behind a camera that streams (dev.1277, 2026-12-10). Not checked when the board runs no
+              pipeline. Read-only.
+  restart-lemnosd / restart-styx / kill-lemnosd / kill-styx  (unless --no-restarts; they change the board's state, so they run
               after every read-only item and before settings) `systemctl restart lemnosd`, then styx-service, then
-              `systemctl kill -s KILL lemnosd`. After each, every camera the check's first styx.list named must give
+              `systemctl kill -s KILL lemnosd`, then styx-service the same. After each, every camera the check's first styx.list named must give
               frames (its frame id going up between two reads made after the unit is active) within RESTART_FRAMES_S
               (15 s) of the unit being active again, and go on giving them for RESTART_STEADY_S (2 s); the time is
-              printed per camera. Else RED, naming the camera and its state. A RED that KNOWN_RESTART_RED names is
+              printed per camera. When a pipeline was running before the first of them, its results must come again too,
+              as the results item says, within the same 15 s. Else RED, naming the camera and its state. A RED that KNOWN_RESTART_RED names is
               still RED, with its known owner and fix beside it, so it is not read as a new fault. A kill-lemnosd that
               is RED restarts styx-service after it, so the board is left with its cameras.
   app         the application answers on --app (HTTP 200).
@@ -361,6 +366,7 @@ def check_camera(rep, board, want):
     return True
 
 
+RESTART_ITEMS = ("capture", "restart-lemnosd", "restart-styx", "kill-lemnosd", "kill-styx")
 # A restart's frames must come back within this of the unit being active again (coordinator 2026-12-10).
 RESTART_FRAMES_S = 15.0
 # How often styx.list is read while frames are waited for after a restart.
@@ -435,9 +441,94 @@ def restart_lines(item, unit, came, deadline_s):
     return ok, lines
 
 
-def check_restart(rep, board, item, unit, how="systemctl restart"):
+# A pipeline's results are coming when this many new ones came, none more than RESULTS_GAP_S after the last, over at
+# least RESTART_STEADY_S.
+RESULTS_NEW = 5
+RESULTS_GAP_S = 2.0
+
+
+def detections_line(line):
+    """(sequence, timestamp_ns, graph) of one `orion-run --watch-whole` line of a detections topic, or None."""
+    m = re.match(r"t=\S+ field=\d+ bytes=\d+ (\{.*)$", line)
+    try:
+        doc = json.loads(m[1]) if m else None
+    except ValueError:
+        return None
+    if not isinstance(doc, dict) or not isinstance(doc.get("sequence"), int) or not isinstance(doc.get("timestamp_ns"), int):
+        return None
+    return doc["sequence"], doc["timestamp_ns"], doc.get("graph")
+
+
+def results_coming(samples, deadline_s):
+    """When a pipeline's results are coming, from `samples` [(seconds, sequence, timestamp_ns, graph)], oldest first:
+    (seconds to the RESULTS_NEWth new one, the graph), or None. The first sample is the newest from before, which the
+    topic keeps; a result is new when its sequence changed and its timestamp moved on."""
+    run, last = [], None
+    for at, sequence, timestamp, graph in samples:
+        if last is not None and sequence != last[0] and timestamp > last[1]:
+            run = run + [at] if run and at - run[-1] <= RESULTS_GAP_S else [at]
+            if len(run) >= RESULTS_NEW and run[RESULTS_NEW - 1] <= deadline_s and at - run[0] >= RESTART_STEADY_S:
+                return run[RESULTS_NEW - 1], graph
+        last = (sequence, timestamp)
+    return None
+
+
+class ResultWatch:
+    """The results on a board's detections topic from now on, read beside whatever else the check does."""
+    def __init__(self, board, resource, since, seconds):
+        import threading
+        self.samples, self.refused = [], ""
+        self.since, self.end = since, time.monotonic() + seconds
+        self.proc = subprocess.Popen([ORION_RUN, board, "--watch-whole", f"{resource}.detections", f"{seconds:.0f}"],
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        for line in self.proc.stdout:
+            got = detections_line(line.rstrip("\n"))
+            if got:
+                self.samples.append((time.monotonic() - self.since, *got))
+        self.refused = self.proc.stderr.read().strip()
+
+    def lines(self, deadline_s):
+        """(ok, line): waits until the results are coming, or until the watch has run its time."""
+        while True:
+            came = results_coming(list(self.samples), deadline_s)
+            if came or self.proc.poll() is not None or time.monotonic() > self.end:
+                break
+            time.sleep(0.2)
+        if self.proc.poll() is None:
+            self.proc.kill()
+        self.proc.wait()
+        came = came or results_coming(list(self.samples), deadline_s)
+        if came:
+            return True, f"results: {RESULTS_NEW} new in {came[0]:.1f} s, and steady (graph {came[1]})"
+        new = len({s[1:3] for s in self.samples})
+        seen = f"{new} different, the last {self.samples[-1][0]:.1f} s in" if self.samples else f"none{f': {self.refused}' if self.refused else ''}"
+        return False, f"results: a pipeline runs, and its results do not come within {deadline_s:.0f} s ({seen}) (owner HeliOS)"
+
+
+def check_results(rep, board, family, serial):
+    """The results item. Returns the resource whose results every restart must bring back, or None when no pipeline
+    runs."""
+    resource = helios_resource(family, serial)
+    listed, why = orion_call_on(board, resource, "board.pipeline.list", {})
+    if listed is None:
+        rep.skip("results", f"board.pipeline.list on {resource}: {why}")
+        return None
+    runs = listed.get("active_runs") or ([listed["active"]] if listed.get("active") else [])
+    if not runs:
+        rep.skip("results", "the board runs no pipeline")
+        return None
+    ok, line = ResultWatch(board, resource, time.monotonic(), 10.0).lines(10.0)
+    rep.add("results", ok, [f"running: {', '.join(str(r.get('graph')) for r in runs)}", line])
+    return resource
+
+
+def check_restart(rep, board, item, unit, how="systemctl restart", results=None):
     """restart-<unit>: end it (`how`), then every camera of the check's first styx.list must give frames again within
-    RESTART_FRAMES_S of the unit being active, and go on giving them. False when they did not."""
+    RESTART_FRAMES_S of the unit being active, and go on giving them; so must the pipeline's results on the resource
+    `results` (None: no pipeline ran before the restarts). False when they did not."""
     if board not in FIRST_CAMERAS:
         rep.add(item, False, ["styx.list has not succeeded yet, so which cameras must come back is not known (owner Styx)"])
         return True
@@ -453,6 +544,7 @@ def check_restart(rep, board, item, unit, how="systemctl restart"):
             return False
         time.sleep(RESTART_POLL_S)
     active = time.monotonic()
+    watch = ResultWatch(board, results, active, RESTART_FRAMES_S + 2 * RESTART_STEADY_S) if results else None
 
     failed = []
 
@@ -469,6 +561,12 @@ def check_restart(rep, board, item, unit, how="systemctl restart"):
     if failed:
         # Not the frames' verdict: Styx could not be asked (e.g. Orion refusing its actions), named apart from no frames.
         lines.append(f"styx.list did not succeed {len(failed)} times after the restart, last: {failed[-1]} (owner Styx)")
+    if watch:
+        coming, line = watch.lines(RESTART_FRAMES_S)
+        ok &= coming
+        lines.append(line)
+    else:
+        lines.append("results: not checked, no pipeline ran before the restarts")
     rep.add(item, ok, lines)
     return ok
 
@@ -1781,6 +1879,19 @@ def self_test():
     assert restart_lines("restart-styx", "styx-service", {}, 15.0)[0], "no camera was named: nothing to wait for"
     assert helios_resource("raze", "e5226d57") == "helios-raze-e5226d57"
 
+    # A pipeline's results: new ones that go on coming, whatever the topic kept from before.
+    line = 't=1.250 field=0 bytes=99 {"active":true,"graph":"apriltag","sequence":812,"timestamp_ns":5000000,"detections":[]}'
+    assert detections_line(line) == (812, 5000000, "apriltag")
+    assert detections_line('t=1.250 field=0 bytes=16 {"active":false}') is None and detections_line("field 0: 1 samples, 0.00/s") is None
+    flow = [(0.1 * n, 800 + n, 1000 * n, "apriltag") for n in range(1, 60)]
+    assert results_coming([(0.0, 800, 900, "apriltag")] + flow, 15.0)[0] < 1.0
+    assert results_coming([(0.0, 800, 900, "apriltag")], 15.0) is None, "the kept result alone is not a new one"
+    assert results_coming(flow[:15], 15.0) is None, "results that stop again (1.4 s of them) are not coming"
+    assert results_coming([(t, seq, 5000, g) for t, seq, _ts, g in flow], 15.0) is None, "the timestamp stands"
+    assert results_coming([(t + 14.8, *rest) for t, *rest in flow], 15.0) is None, "past the bound"
+    # A graph started again counts from 0: its sequence goes down, its timestamps go on.
+    assert results_coming([(0.0, 9000, 900, "a")] + [(3 + 0.1 * n, n, 1000 * n, "a") for n in range(1, 60)], 15.0)[0] > 3.0
+
     # data-clean: no recovery on /data's own partition after a planned restart.
     mount = "EXT4-fs (mmcblk0p2): mounted filesystem 5ade-01 r/w with ordered data mode. Quota mode: none."
     assert data_recovery("/dev/mmcblk0p2", mount)[0]
@@ -1793,7 +1904,7 @@ def self_test():
     assert link_target("lrwxrwxrwx 1 root root 15 Dec 10 12:00 /dev/disk/by-label/data -> ../../mmcblk0p2\n") == "../../mmcblk0p2"
     assert link_target("brw-rw---- 1 root disk 179, 2 Dec 10 12:00 /dev/mmcblk0p2") is None
 
-    print("board-check: self-test passed (5.0 V floor, AVG/P50/P90/P99/MAX stats, zero-min guard, slot-init KNOWN, plain-line table, acceleration, slot's app items, camera frames advancing, restart frames, /data clean, bench supply verdict)")
+    print("board-check: self-test passed (5.0 V floor, AVG/P50/P90/P99/MAX stats, zero-min guard, slot-init KNOWN, plain-line table, acceleration, slot's app items, camera frames advancing, restart frames, pipeline results, /data clean, bench supply verdict)")
     return 0
 
 
@@ -1809,7 +1920,7 @@ def main():
     ap.add_argument("--persist", action="store_true", help="the settings item: write a marker, restart the board, read it back, remove it")
     ap.add_argument("--no-load", action="store_true", help="skip the supply item's one-core load")
     ap.add_argument("--no-restarts", action="store_true",
-                    help="skip the capture, the two restart items and kill-lemnosd (they change the board's state)")
+                    help="skip the capture and the restart and kill items (they change the board's state)")
     ap.add_argument("--camera", help="a camera that must be listed with frames flowing, or * for any: Styx's camera id "
                                      "(the camera item), and on a PV slot the app's nickname for it (app-info)")
     ap.add_argument("--json-out", help="write a structured zero-min Gaia-compatible JSON report to this path")
@@ -1847,6 +1958,7 @@ def checks(rep, a, host):
         check_data(rep, a.board, app_dir=None)
     check_mdns(rep, a.board, host)
     styx = check_camera(rep, a.board, a.camera)
+    results = check_results(rep, a.board, a.family, a.serial)
     if styx:
         check_supply(rep, a.board, load=not a.no_load, styx=True, bench=bench)
     elif pv or not a.app:
@@ -1866,19 +1978,21 @@ def checks(rep, a, host):
     # What changes the board's state comes after every read-only item: the capture first (the board as it was), then the
     # restarts, then the settings item's reboot.
     if a.no_restarts:
-        for name in ("capture", "restart-lemnosd", "restart-styx", "kill-lemnosd"):
+        for name in RESTART_ITEMS:
             rep.skip(name, "--no-restarts")
     elif not styx:
-        for name in ("capture", "restart-lemnosd", "restart-styx", "kill-lemnosd"):
+        for name in RESTART_ITEMS:
             rep.skip(name, f"no {STYX_BRIDGE} runs on this image: no camera's frames to read after a restart")
     else:
         folder = (os.path.join(a.state, "captures") if a.state
                   else os.path.dirname(os.path.abspath(a.json_out)) if a.json_out else os.getcwd())
         check_capture(rep, a.board, a.family, a.serial, folder)
-        check_restart(rep, a.board, "restart-lemnosd", "lemnosd")
-        check_restart(rep, a.board, "restart-styx", "styx-service")
-        if not check_restart(rep, a.board, "kill-lemnosd", "lemnosd", how="systemctl kill -s KILL"):
+        kill = "systemctl kill -s KILL"
+        check_restart(rep, a.board, "restart-lemnosd", "lemnosd", results=results)
+        check_restart(rep, a.board, "restart-styx", "styx-service", results=results)
+        if not check_restart(rep, a.board, "kill-lemnosd", "lemnosd", how=kill, results=results):
             run(a.board, "systemctl restart styx-service")
+        check_restart(rep, a.board, "kill-styx", "styx-service", how=kill, results=results)
     if a.persist:
         if pv and not a.app:
             rep.add("settings", False, ["a PhotonVision slot's settings item needs --app (the app's own setting)"])

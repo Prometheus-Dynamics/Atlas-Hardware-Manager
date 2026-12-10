@@ -35,7 +35,7 @@
 //!
 //! `orion-run <orion address> --watch <name> <seconds>`: follows the topic for that long and prints each sample (when
 //! it came, its field, its size and its text where it is UTF-8), then how many came of each field and how often: a
-//! board check reads a topic's rate and contents with it (see `watch`).
+//! board check reads a topic's rate and contents with it (see `watch`). `--watch-whole` prints each text whole.
 use std::io::{Cursor, Write};
 use std::str::FromStr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -58,10 +58,10 @@ const SECOND_WAIT: Duration = Duration::from_secs(2);
 /// from its capture time as the app does (the offset added to this computer's time gives the board's), or
 /// `offset_ns = unknown: <why>` where the node does not offer its clock. Exits 2 when no sample came within
 /// SAMPLE_WAIT.
-/// Follows topic `name` for `seconds`, printing every sample as `t=<s> field=<n> bytes=<n> <text>` (the text cut at 400
+/// Follows topic `name` for `seconds`, printing every sample as `t=<s> field=<n> bytes=<n> <text>` (the text cut at `cut`
 /// characters, `<binary>` when not UTF-8), then one `field <n>: <count> samples, <rate>/s` line per field, the rate
 /// between the first and last sample. Exits 2 when none came.
-fn watch(orion: &Orion, name: &str, seconds: f64, fail: &dyn Fn(&str, String) -> !) {
+fn watch(orion: &Orion, name: &str, seconds: f64, cut: usize, fail: &dyn Fn(&str, String) -> !) {
     let mut subscriber = orion
         .subscribe(name)
         .unwrap_or_else(|e| fail("subscribe", e.to_string()));
@@ -78,7 +78,7 @@ fn watch(orion: &Orion, name: &str, seconds: f64, fail: &dyn Fn(&str, String) ->
                     let t = start.elapsed().as_secs_f64();
                     let text = std::str::from_utf8(sample.payload).map_or_else(
                         |_| "<binary>".to_owned(),
-                        |text| text.chars().take(400).collect(),
+                        |text| text.chars().take(cut).collect(),
                     );
                     println!(
                         "t={t:.3} field={} bytes={} {text}",
@@ -201,7 +201,7 @@ fn main() {
         [address, call, action, arguments] if call == "--call" => {
             (address, call, action, arguments.as_str(), "")
         }
-        [address, flag, name, seconds] if flag == "--watch" => {
+        [address, flag, name, seconds] if flag == "--watch" || flag == "--watch-whole" => {
             (address, flag, name, seconds.as_str(), "")
         }
         [address, flag, name, field, out] if flag == "--topic" => {
@@ -313,11 +313,16 @@ fn main() {
         println!("said = {}", now.said);
         return;
     }
-    if account == "--watch" {
+    if account == "--watch" || account == "--watch-whole" {
         let seconds: f64 = arguments
             .parse()
             .unwrap_or_else(|_| fail("watch", format!("{arguments:?} is not a number of seconds")));
-        watch(&orion, command, seconds, &fail);
+        let cut = if account == "--watch" {
+            400
+        } else {
+            usize::MAX
+        };
+        watch(&orion, command, seconds, cut, &fail);
         return;
     }
     if account == "--topic" {
