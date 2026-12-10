@@ -122,6 +122,18 @@ test("an unreachable core reports clearly and recovers automatically", async ({ 
   await expect(page.locator(".tr.dev")).toHaveCount(6);
 });
 
+// One lost file left the page blank until Atlas was started again.
+for (const kind of ["js", "css"]) {
+  test(`a page whose ${kind} file does not arrive is asked for again until it is there`, async ({ page, bridge }) => {
+    let lost = 0;
+    await page.route(new RegExp(`/assets/Board-.*\\.${kind}$`), (route) => (lost++ < 2 ? route.abort() : route.continue()));
+    await page.goto(`${bridge.url}/#/board/${encodeURIComponent(DEMO.running.id)}`);
+    await expect(page.locator(".main [data-board-heading]")).toBeVisible(SETTLE);
+    await expect.poll(() => page.evaluate(() => [...document.styleSheets].some((s) => /Board-/.test(s.href ?? "") && s.cssRules.length > 0)), SETTLE).toBe(true);
+    expect(lost).toBeGreaterThan(2);
+  });
+}
+
 for (const size of SIZES) {
   test(`nothing overflows at ${size.width}x${size.height}`, async ({ app }) => {
     await app.setViewportSize(size);

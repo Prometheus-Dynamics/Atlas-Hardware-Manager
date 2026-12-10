@@ -4,7 +4,7 @@
 // "—", or is not drawn (the user, 2026-12-10).
 //
 // Any text with a digit in it, or that is a state word, fails, unless ALLOWED names it and says why it is not a reading.
-import type { Page, Route } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { DEMO, SETTLE, expect, test } from "./bridge";
 
 const ID = DEMO.running.id;
@@ -131,29 +131,11 @@ const VIEW = {
 
 type Silence = "lists its devices, with no value" | "is not read at all" | "never answers";
 
-/** The app's core, with every device silent. The topics that are the app's own (what it is doing itself) are real. */
+/** The app's core, with every device silent. The topics that are the app's own (what it is doing itself) are real. The
+ *  page's own `fetch` is what is changed: Playwright's routes would stand between the page and all its files too. */
 async function silence(page: Page, kind: Silence) {
-  const OWN = ["inventory", "scan", "jobs", "settings", "trust", "app.notices", "update", "usb_gateway", "local_server", "device_ports"];
-  const quiet = (topics: Record<string, any>) => {
-    const out: Record<string, any> = Object.fromEntries(Object.entries(topics).filter(([name]) => OWN.includes(name)));
-    const inventory = out["inventory"];
-    if (inventory) {
-      inventory.activity = [];
-      for (const d of inventory.devices) {
-        d.identity.versions = {};
-        d.identity.attributes = {};
-        d.identity.model = null;
-        d.identity.lemnos = { state: "absent" };
-        Object.assign(d, { model_name: null, serial: null, ip: null, mdns_host: null, app_url: null, default_version: null, last_seen_ms: Date.now() });
-        delete d.orion_ready;
-      }
-      for (const robot of inventory.robots) robot.team = null;
-    }
-    if (kind === "lists its devices, with no value") out[`board:${ID}`] = VIEW;
-    return out;
-  };
   // The controller's Orion answers, and its devices say no value.
-  const CONTROLLER_SAYS: Record<string, unknown> = {
+  const controllerSays: Record<string, unknown> = {
     "controller.status": {
       id: DEMO.controller.id,
       host: "controller",
@@ -171,16 +153,44 @@ async function silence(page: Page, kind: Silence) {
     },
     "controller.hardware": { hardware: HARDWARE, hardware_error: null, ts_ms: 0 },
   };
-  const refuse = (route: Route) => (kind === "never answers" ? undefined : route.fulfill({ json: { error: "the board said nothing" } }));
-  await page.route("**/updates?*", () => undefined);
-  await page.route("**/call", async (route) => {
-    const { name } = route.request().postDataJSON() as { name: string };
-    if (kind === "lists its devices, with no value" && name in CONTROLLER_SAYS) return route.fulfill({ json: { ok: CONTROLLER_SAYS[name] } });
-    if (name !== "snapshot") return refuse(route);
-    const reply = await (await route.fetch()).json();
-    reply.ok.topics = quiet(reply.ok.topics);
-    await route.fulfill({ json: reply });
-  });
+  const says = kind === "lists its devices, with no value" ? controllerSays : {};
+  const view = kind === "lists its devices, with no value" ? { [`board:${ID}`]: VIEW } : {};
+  const OWN = ["inventory", "scan", "jobs", "settings", "trust", "app.notices", "update", "usb_gateway", "local_server", "device_ports"];
+  await page.addInitScript(
+    ({ says, view, own, hangs }) => {
+      const real = window.fetch.bind(window);
+      const never = new Promise<Response>(() => {});
+      const quiet = (topics: Record<string, any>) => {
+        const out: Record<string, any> = Object.fromEntries(Object.entries(topics).filter(([name]) => own.includes(name)));
+        const inventory = out["inventory"];
+        if (inventory) {
+          inventory.activity = [];
+          for (const d of inventory.devices) {
+            d.identity.versions = {};
+            d.identity.attributes = {};
+            d.identity.model = null;
+            d.identity.lemnos = { state: "absent" };
+            Object.assign(d, { model_name: null, serial: null, ip: null, mdns_host: null, app_url: null, default_version: null, last_seen_ms: Date.now() });
+            delete d.orion_ready;
+          }
+          for (const robot of inventory.robots) robot.team = null;
+        }
+        return { ...out, ...view };
+      };
+      window.fetch = async (what, init) => {
+        const path = String(what);
+        if (path.startsWith("/updates")) return never;
+        if (path !== "/call") return real(what, init);
+        const { name } = JSON.parse(String(init?.body)) as { name: string };
+        if (name in says) return Response.json({ ok: says[name] });
+        if (name !== "snapshot") return hangs ? never : Response.json({ error: "the board said nothing" });
+        const reply = await (await real(what, init)).json();
+        reply.ok.topics = quiet(reply.ok.topics);
+        return Response.json(reply);
+      };
+    },
+    { says, view, own: OWN, hangs: kind === "never answers" },
+  );
 }
 
 /** The reading-shaped things a person sees inside `scope`, each as `what: text`. */
