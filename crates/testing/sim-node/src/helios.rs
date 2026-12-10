@@ -214,12 +214,17 @@ const TICK: Duration = Duration::from_millis(5);
 /// The live topics after the resource's name, their largest sample and the samples each keeps, as helios-api
 /// declares them (`orion_api.rs` `TOPICS` at HeliOS aad1ad1b): `detections` one sample per tag result, `calibration`
 /// one per calibration frame message or solve result; `imu` one per sensor batch of the IMU's sample stream
-/// (HeliOS 57f10d20 api/board.toml `imu:*`, `imu_batch`).
-const TOPICS: [(&str, u32, u32); 3] = [
+/// (HeliOS 57f10d20 api/board.toml `imu:*`, `imu_batch`); `addons` the add-on list on each change (HeliOS a9dea729).
+const TOPICS: [(&str, u32, u32); 4] = [
     ("detections", 64 * 1024, 8),
     ("calibration", 256 * 1024, 8),
     ("imu", 64 * 1024, 8),
+    ("addons", 256 * 1024, 2),
 ];
+/// [`TOPICS`]' index of `addons`.
+const ADDONS_TOPIC: usize = 3;
+/// How often the add-on list is read again for a change nobody asked for (helios-api's watcher, a9dea729).
+const ADDONS_WATCH: Duration = Duration::from_secs(2);
 /// Each topic's one field: the JSON text.
 const FIELDS: [Field<'static>; 1] = [Field {
     name: "json",
@@ -1087,6 +1092,8 @@ pub struct SimHelios {
     tags: Arc<std::sync::atomic::AtomicU32>,
     /// How a pipeline start or stop is taken ([`PipelineFault`], encoded), shared with the serving thread.
     pipeline_fault: Arc<std::sync::atomic::AtomicU8>,
+    /// Add-ons to make fail by themselves, taken by the serving thread.
+    addon_fail: Arc<Mutex<Vec<String>>>,
 }
 
 impl SimHelios {
@@ -1120,6 +1127,8 @@ impl SimHelios {
             PipelineFault::None.encode(),
         ));
         let served_fault = Arc::clone(&pipeline_fault);
+        let addon_fail: Arc<Mutex<Vec<String>>> = Arc::default();
+        let served_addon_fail = Arc::clone(&addon_fail);
         let imu: Arc<Mutex<crate::imu_cal::ImuCal>> = Arc::default();
         let served_imu = Arc::clone(&imu);
         let socket = socket.to_path_buf();
@@ -1131,7 +1140,13 @@ impl SimHelios {
                 move || match Served::open(&socket, &resource, nodes, served_imu) {
                     Ok(mut served) => {
                         let _ = ready_tx.send(Ok(()));
-                        served.run(&flag, &in_view, &served_tags, &served_fault);
+                        served.run(
+                            &flag,
+                            &in_view,
+                            &served_tags,
+                            &served_fault,
+                            &served_addon_fail,
+                        );
                     }
                     Err(error) => {
                         let _ = ready_tx.send(Err(error));
@@ -1149,7 +1164,16 @@ impl SimHelios {
             imu,
             tags,
             pipeline_fault,
+            addon_fail,
         })
+    }
+
+    /// Makes add-on `name` fail by itself on the board (see [`crate::addons::SimAddons::fail`]).
+    pub fn fail_addon(&self, name: &str) {
+        self.addon_fail
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(name.to_owned());
     }
 
     /// Sets how a pipeline start or stop is taken (see [`PipelineFault`]).
@@ -1201,6 +1225,9 @@ struct Served {
     last_frame: u64,
     /// The add-on manager and the running add-ons' own sessions.
     addons: crate::addons::SimAddons,
+    /// The add-on list last published on `addons`, and when the list was last read.
+    addons_said: Value,
+    addons_looked: Instant,
 }
 
 impl Served {
@@ -1261,6 +1288,8 @@ impl Served {
             topics,
             last_frame: 0,
             addons,
+            addons_said: Value::Null,
+            addons_looked: Instant::now(),
             requests: requests.expect("CALLS is not empty"),
             journal: Journal {
                 catalog: catalog_nodes(nodes),
@@ -1276,8 +1305,18 @@ impl Served {
         target: &AtomicBool,
         tags: &std::sync::atomic::AtomicU32,
         pipeline_fault: &std::sync::atomic::AtomicU8,
+        addon_fail: &Mutex<Vec<String>>,
     ) {
+        self.say_addons();
         while !stop.load(Ordering::SeqCst) {
+            let failing = std::mem::take(
+                &mut *addon_fail
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+            for name in &failing {
+                self.addons.fail(name);
+            }
             self.journal.tags = Tags::decode(tags.load(Ordering::SeqCst));
             self.journal
                 .calibration
@@ -1301,7 +1340,9 @@ impl Served {
                         } else {
                             serde_json::from_slice(&args).unwrap_or(Value::Null)
                         };
-                        self.addons.call(&name, &args)
+                        let answered = self.addons.call(&name, &args);
+                        self.say_addons();
+                        answered
                     } else {
                         self.journal.answer(&name, &args)
                     };
@@ -1328,6 +1369,9 @@ impl Served {
                 Err(_) => return,
             }
             self.addons.serve();
+            if !failing.is_empty() || self.addons_looked.elapsed() >= ADDONS_WATCH {
+                self.say_addons();
+            }
             self.each_frame();
             let batches = self
                 .journal
@@ -1355,6 +1399,18 @@ impl Served {
         }
         if let Some(update) = self.journal.calibration.update_at(at) {
             self.give(1, &update);
+        }
+    }
+
+    /// Publishes the add-on list on `addons` when it differs from the last one published, as helios-api's watcher.
+    fn say_addons(&mut self) {
+        self.addons_looked = Instant::now();
+        let Ok(list) = self.addons.call("addon.list", &json!({})) else {
+            return;
+        };
+        if list != self.addons_said {
+            self.give(ADDONS_TOPIC, &list);
+            self.addons_said = list;
         }
     }
 

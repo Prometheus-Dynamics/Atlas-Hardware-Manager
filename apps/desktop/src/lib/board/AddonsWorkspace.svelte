@@ -114,14 +114,21 @@
     }
   }
 
-  // The list while the view is shown: now, and again every few seconds (the board publishes no add-on topic over
-  // Orion, so a change made elsewhere shows on the next read).
+  // The list: read when the view opens and after each change made here; between, the board's `addons` topic gives
+  // each new list as it changes, also one nobody here asked for (an add-on that stopped or failed by itself).
   $effect(() => {
     if (!online) return;
     void boardId;
     untrack(() => void loadList());
-    const timer = setInterval(() => void loadList(), 4000);
-    return () => clearInterval(timer);
+  });
+  const listSaid = $derived(topic<Item[]>(`addons:${boardId}`));
+  $effect(() => {
+    const now = listSaid;
+    if (!Array.isArray(now)) return;
+    untrack(() => {
+      list = now;
+      if (!now.some((i) => i.name === chosen)) chosen = now[0]?.name ?? "";
+    });
   });
 
   $effect(() => {

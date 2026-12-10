@@ -39,10 +39,12 @@ export type BoardHealthIssue = {
 };
 
 export type BoardHealth = {
-  status: "ok" | "degraded" | "faulted" | "unknown";
+  status: "ok" | "held" | "degraded" | "faulted" | "unknown";
   ok_count: number;
   total_count: number;
   issues: BoardHealthIssue[];
+  /** Devices whose stream is held by its consumer (Lemnos `held`): not a fault, its own state, with the reason. */
+  held?: { device: string; reason: string | null }[];
 };
 
 /** A camera as Styx lists it (`styx.cameras`): its id for `styx.*` calls, and whether it has a processed stream. */

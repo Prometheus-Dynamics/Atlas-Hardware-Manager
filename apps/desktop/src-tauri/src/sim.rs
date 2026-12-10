@@ -1548,6 +1548,13 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         // The simulated node's test hooks: each changes the board's state at once.
         "sim.node" => {
             #[derive(Deserialize)]
+            struct DeviceHealth {
+                device: String,
+                health: String,
+                #[serde(default)]
+                reason: String,
+            }
+            #[derive(Deserialize)]
             struct Hook {
                 /// Seconds to move the board's slot clock on.
                 clock: Option<u64>,
@@ -1568,6 +1575,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 /// board whose file has no such device.
                 remove_device: Option<String>,
                 /// Enables an opt-in simulated device (for example `stats` or `cam0`).
+                /// A device's health and reason on its status topic, as Lemnos says them (`{device, health,
+                /// reason}`, e.g. `held` for a stream whose consumer holds every buffer).
+                device_health: Option<DeviceHealth>,
                 enable_device: Option<String>,
                 /// Starts (`true`) or stops a simulated Styx on the board: its `styx.*` actions, the
                 /// `styx.cameras` listing and two cameras' previews (atlas-sim-node `styx`).
@@ -1591,6 +1601,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 /// How the simulated board takes a pipeline start or stop: `none`, `refuse` (refused with a reason)
                 /// or `silent` (never answered) (atlas-sim-node `helios::PipelineFault`).
                 pipeline_fault: Option<String>,
+                /// An add-on of the simulated helios-api to make fail by itself (atlas-sim-node `addons`): only the
+                /// board's `addons` topic says so.
+                addon_fail: Option<String>,
                 /// What the board is doing for the simulated helios-api's IMU: `still`, `face:+x` … `face:-z`,
                 /// `turn`, `turn-half` or `moving` (atlas-sim-node `imu_cal`).
                 imu_motion: Option<String>,
@@ -1659,6 +1672,15 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                     if let Some(device) = &hook.remove_device {
                         node.remove_device(device);
                     }
+                    if let Some(given) = &hook.device_health {
+                        node.change_device(
+                            &given.device,
+                            atlas_sim_node::readings::Change::Health {
+                                health: given.health.clone(),
+                                reason: given.reason.clone(),
+                            },
+                        );
+                    }
                     if let Some(device) = &hook.enable_device {
                         node.enable_device(device);
                     }
@@ -1696,6 +1718,11 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                         helios.and_then(|()| tags.map_or(Ok(()), |tags| node.set_tags(tags)));
                     let helios = helios.and_then(|()| {
                         pipeline_fault.map_or(Ok(()), |fault| node.set_pipeline_fault(fault))
+                    });
+                    let helios = helios.and_then(|()| {
+                        hook.addon_fail
+                            .as_deref()
+                            .map_or(Ok(()), |name| node.fail_addon(name))
                     });
                     let helios = helios.and_then(|()| {
                         if motion.is_some() || hook.imu_mag.is_some() {

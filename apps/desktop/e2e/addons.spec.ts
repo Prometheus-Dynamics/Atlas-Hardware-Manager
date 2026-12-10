@@ -319,3 +319,23 @@ test("the LED ring says which add-on drives it, from that add-on's claim, and a 
   await app.locator('[data-ws="hardware"]').click();
   await expect(ring.locator("[data-ring-holder]")).toHaveCount(0, SETTLE);
 });
+
+test("an add-on that fails by itself shows as failed at once, from the board's addons topic, with nothing asked", async ({ app, bridge }) => {
+  await openAddons(app, bridge);
+  await choose(app, "every-part");
+  await expect(stateOf(app, "every-part")).toHaveAttribute("data-addon-state", "running");
+  const before = await bridge.ready();
+  await bridge.call("sim.node", { addon_fail: "every-part" });
+  await expect(stateOf(app, "every-part")).toHaveAttribute("data-addon-state", "failed", SETTLE);
+  await expect(entry(app).locator("[data-addon-why]")).toContainText("an instance keeps failing; see its logs");
+  // Shown from the topic: the view read the list no more times than when it opened.
+  const reads = `board.addon.list ${BOARD.id}`;
+  const after = await bridge.ready();
+  expect(before[reads]).toBeGreaterThan(0);
+  expect(after[reads]).toBe(before[reads]);
+  // Enabled again by the person, it runs.
+  await entry(app).locator("[data-addon-disable]").click();
+  await expect(stateOf(app, "every-part")).toHaveAttribute("data-addon-state", "stopped", SETTLE);
+  await entry(app).locator("[data-addon-enable]").click();
+  await expect(stateOf(app, "every-part")).toHaveAttribute("data-addon-state", "running", SETTLE);
+});

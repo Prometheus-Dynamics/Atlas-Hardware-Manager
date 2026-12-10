@@ -670,6 +670,18 @@ impl SimNode {
         Ok(())
     }
 
+    /// Makes add-on `name` of the simulated helios-api fail by itself (see [`crate::addons::SimAddons::fail`]).
+    ///
+    /// # Errors
+    ///
+    /// When no simulated helios-api runs.
+    pub fn fail_addon(&self, name: &str) -> Result<(), String> {
+        let helios = lock(&self.helios);
+        let helios = helios.as_ref().ok_or("no simulated helios-api runs")?;
+        helios.fail_addon(name);
+        Ok(())
+    }
+
     /// Sets how many tags the simulated pipeline finds per frame (see [`crate::helios::Tags`]).
     ///
     /// # Errors

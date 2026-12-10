@@ -80,7 +80,10 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             .await
             .map_err(CallError)?;
         match board_call {
-            "addon.list" => forget_changed(&id, &answer),
+            "addon.list" => {
+                forget_changed(&id, &answer);
+                follow(core, &id);
+            }
             "addon.describe" => remember(&id, &answer),
             _ => {}
         }
@@ -167,6 +170,50 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         }
         _ => Err(CallError(format!("{name} is not a call of Atlas"))),
     }
+}
+
+/// How often the board's `addons` topic is looked at: a read of the newest sample Orion already holds here, no
+/// board traffic, so a change shows as soon as the board says it.
+const LOOK: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// The boards whose `addons` topic is followed.
+fn following() -> &'static Mutex<std::collections::HashSet<String>> {
+    static FOLLOWING: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    FOLLOWING.get_or_init(Mutex::default)
+}
+
+/// Follows board `id`'s `<resource>.addons` topic (HeliOS a9dea729, board.toml `[[topic]] addons`) from the first
+/// list read on until the board is no longer connected: each new list, also one nobody here asked for (an add-on
+/// that stopped or failed by itself), is published as `addons:<id>`. A board that does not publish the topic
+/// leaves it unsaid, and the view shows the lists it reads after its own changes.
+fn follow(core: &Core, id: &str) {
+    if !lock(following()).insert(id.to_owned()) {
+        return;
+    }
+    let core = core.clone();
+    let id = id.to_owned();
+    tokio::spawn(async move {
+        let topic = format!("{}.addons", crate::helios::resource_name(&id));
+        let mut last: Option<Vec<u8>> = None;
+        loop {
+            let Ok(handle) = target(&core, &id).and_then(|at| connected(&core, &at)) else {
+                break;
+            };
+            if let Some(bytes) = crate::board::helios_sample(&handle, topic.clone()).await
+                && last.as_ref() != Some(&bytes)
+            {
+                if let Ok(list) = serde_json::from_slice::<Value>(&bytes)
+                    && list.is_array()
+                {
+                    forget_changed(&id, &list);
+                    core.publish(&format!("addons:{id}"), list);
+                }
+                last = Some(bytes);
+            }
+            tokio::time::sleep(LOOK).await;
+        }
+        lock(following()).remove(&id);
+    });
 }
 
 /// Keeps the declared calls an `addon.describe` answer gives.

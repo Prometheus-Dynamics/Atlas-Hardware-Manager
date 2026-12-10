@@ -914,12 +914,16 @@ fn hardware_json(snapshot: &Snapshot, history: &mut History, live: bool) -> Valu
 }
 
 /// Aggregate board health summary (`lemnos.health`) computed from every listed device's status
-/// topic (`health` and `health_reason`) and state (`retrying`).
+/// topic (`health` and `health_reason`) and state (`retrying`), in HeliOS's `board_health` shape (board.toml at
+/// b641e837). A device whose health is `held` (Lemnos: a stream whose consumer holds every buffer, so no frame can be
+/// made until it gives one back) is not a fault: it is listed in `held` with its reason, not in `issues` nor
+/// `ok_count`, and the status is `held` only when nothing else is wrong.
 fn health_json(snapshot: &Snapshot) -> Value {
     let mut ok_count = 0usize;
     let mut total_count = 0usize;
     let mut worst = "unknown";
     let mut issues = Vec::new();
+    let mut held = Vec::new();
     for device in &snapshot.devices {
         if !device.listed {
             continue;
@@ -933,6 +937,15 @@ fn health_json(snapshot: &Snapshot) -> Value {
                 if worst == "unknown" {
                     worst = "ok";
                 }
+            }
+            Some("held") => {
+                if matches!(worst, "unknown" | "ok") {
+                    worst = "held";
+                }
+                held.push(json!({
+                    "device": shown,
+                    "reason": device.health_reason.get().cloned().or_else(|| device.state_reason.get().cloned()),
+                }));
             }
             Some("degraded" | "warn" | "warning") => {
                 if worst != "faulted" {
@@ -979,6 +992,7 @@ fn health_json(snapshot: &Snapshot) -> Value {
         "ok_count": ok_count,
         "total_count": total_count,
         "issues": issues,
+        "held": held,
     })
 }
 
@@ -2533,7 +2547,7 @@ thread_local! {
 
 /// The newest sample of HeliOS board topic `topic` (`<resource>.<name>`, one JSON field), subscribed at the first
 /// read. None until a sample has come.
-async fn helios_sample(handle: &Handle, topic: String) -> Option<Vec<u8>> {
+pub(crate) async fn helios_sample(handle: &Handle, topic: String) -> Option<Vec<u8>> {
     let key = (handle.address().to_string(), handle.session(), topic);
     handle
         .with_client(move |orion| {

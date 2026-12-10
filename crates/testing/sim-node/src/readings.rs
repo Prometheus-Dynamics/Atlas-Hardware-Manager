@@ -1399,6 +1399,14 @@ pub enum Change {
     },
     /// A new label.
     Label(String),
+    /// A new health and reason on the device's status topic (Lemnos's words: `ok`, `degraded`, `held`, ...). The
+    /// description does not change, so its generation stays.
+    Health {
+        /// The new health.
+        health: String,
+        /// Why.
+        reason: String,
+    },
 }
 
 /// The switches the test holds: while `hold` is set the device resources are withdrawn; while
@@ -1564,6 +1572,8 @@ struct Model {
     spec: &'static Spec,
     device: describe::Device,
     generation: u64,
+    /// The health and reason a test gave the device ([`Change::Health`]), in place of its spec's.
+    health: Option<(String, String)>,
 }
 
 impl Model {
@@ -1572,6 +1582,7 @@ impl Model {
             spec,
             device: described(spec),
             generation: 0,
+            health: None,
         }
     }
 }
@@ -1708,7 +1719,9 @@ impl Devices {
             // Provider topics declare `FromNow` at Orion e51e6dcd (provider lib.rs:124); see the module note.
             // The status and the generation are written on every tick until they can declare Latest.
             // Every declared field, `pushes` too: a reader that subscribes after the first write waits for each one.
-            if let (Some(status), Some(values)) = (&mut listed.status, status_values(spec)) {
+            let health = self.models[listed.model].health.as_ref();
+            if let (Some(status), Some(values)) = (&mut listed.status, status_values(spec, health))
+            {
                 for (index, text) in values.iter().enumerate() {
                     let _ = status.publish(FieldId(index as u16), now, text.as_bytes());
                 }
@@ -1725,6 +1738,10 @@ impl Devices {
     fn apply(&mut self, index: usize, change: Change, now: SampleTime) {
         let model = &mut self.models[index];
         let mut state = None;
+        if let Change::Health { health, reason } = &change {
+            model.health = Some((health.clone(), reason.clone()));
+            return;
+        }
         match &change {
             Change::State {
                 state: word,
@@ -1735,6 +1752,7 @@ impl Devices {
                 state = Some(*word);
             }
             Change::Label(label) => model.device.label.clone_from(label),
+            Change::Health { .. } => {}
         }
         model.generation += 1;
         let generation = model.generation;
@@ -1860,9 +1878,11 @@ fn described_item(item: &Item) -> describe::Item {
 }
 
 /// A device's status fields in their declared order (state, health, reason, refusal, pushes); `None` when it
-/// has no status topic. `pushes` is `accepted` for a device whose contract takes files (it has `accept`).
-fn status_values(spec: &Spec) -> Option<[&'static str; 5]> {
+/// has no status topic. `pushes` is `accepted` for a device whose contract takes files (it has `accept`). A
+/// health a test gave (`given`) stands in for the spec's.
+fn status_values<'a>(spec: &'a Spec, given: Option<&'a (String, String)>) -> Option<[&'a str; 5]> {
     let (health, reason) = spec.status?;
+    let (health, reason) = given.map_or((health, reason), |(h, r)| (h.as_str(), r.as_str()));
     let pushes = if spec.methods.iter().any(|method| method.name == "accept") {
         "accepted"
     } else {
@@ -1983,7 +2003,7 @@ fn list_one(
     description
         .publish(FieldId(0), now, &(model.generation as i64).to_le_bytes())
         .map_err(|error| error.to_string())?;
-    let status = match status_values(spec) {
+    let status = match status_values(spec, None) {
         Some(values) => {
             // The pin's status fields (Lemnos 6716ee04 service/orion/src/publish.rs:318-323): `refusal` is
             // the refusal kind in decimal, 0 for none, which a running device says; `pushes` is empty for a

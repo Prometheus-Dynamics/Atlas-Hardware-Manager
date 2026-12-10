@@ -68,10 +68,12 @@ fn board_api() -> String {
         .to_owned()
 }
 
-/// What the store asks of the board's system, simulated: units run once started, nothing else listens.
+/// What the store asks of the board's system, simulated: units run once started, nothing else listens. An add-on
+/// made to fail ([`SimAddons::fail`]) has its units `failed` until they are started again.
 #[derive(Default)]
 struct SimSystem {
     active: RefCell<BTreeSet<String>>,
+    failed: RefCell<BTreeSet<String>>,
 }
 
 impl System for SimSystem {
@@ -82,6 +84,10 @@ impl System for SimSystem {
         self.stop(units)
     }
     fn start(&self, units: &[String]) -> Result<(), String> {
+        let mut failed = self.failed.borrow_mut();
+        for unit in units {
+            failed.remove(unit);
+        }
         self.active.borrow_mut().extend(units.iter().cloned());
         Ok(())
     }
@@ -99,7 +105,9 @@ impl System for SimSystem {
         Ok(())
     }
     fn unit_state(&self, unit: &str) -> String {
-        if self.active.borrow().contains(unit) {
+        if self.failed.borrow().contains(unit) {
+            "failed"
+        } else if self.active.borrow().contains(unit) {
             "active"
         } else {
             "inactive"
@@ -433,6 +441,26 @@ impl SimAddons {
             self.follow();
         }
         answer
+    }
+
+    /// Makes add-on `name`'s running units fail, as a program that keeps crashing does: nobody asked, so only the
+    /// board's `addons` topic says so.
+    pub fn fail(&mut self, name: &str) {
+        let prefix = format!("helios-addon@{name}_");
+        let active: Vec<String> = self
+            .store
+            .sys
+            .active
+            .borrow()
+            .iter()
+            .filter(|unit| unit.starts_with(&prefix))
+            .cloned()
+            .collect();
+        for unit in active {
+            self.store.sys.active.borrow_mut().remove(&unit);
+            self.store.sys.failed.borrow_mut().insert(unit);
+        }
+        self.follow();
     }
 
     /// Opens a session for each running add-on that declares calls, and ends the others'.

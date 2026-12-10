@@ -30,7 +30,7 @@
   import { clock, dayTime, eventTime, size, uptime } from "../ui/format";
   import { isHosted, nameOf, pageOf, reachedBy, stateOf } from "../devices/state";
   import { tree } from "../devices/tree";
-  import type { BoardCamera, BoardReading, BoardView, Slot } from "./types";
+  import type { BoardCamera, BoardHealth, BoardReading, BoardView, Slot } from "./types";
 
   let { id }: { id: string } = $props();
 
@@ -341,6 +341,10 @@
 
   const stale = $derived(board?.connection && !board.connection.live ? board.connection : undefined);
   const boardHealth = $derived(board?.health);
+  /** A held stream in a person's words: the device and Lemnos's reason, each. */
+  function heldWords(health: BoardHealth): string {
+    return (health.held ?? []).map((h) => (h.reason ? `${h.device} (${h.reason})` : h.device)).join(", ");
+  }
   const webUiUrl = $derived(device?.app_url ?? (device?.ip ? `http://${device.ip}:5800` : null));
 
   let copied = $state("");
@@ -859,29 +863,35 @@
   const journalOffered = $derived(online && heliosCalls.includes("board.journal"));
   const softwareRestartOffered = $derived(online && heliosCalls.includes("board.software.restart"));
   const addonsOffered = $derived(heliosCalls.includes("addon.list"));
-  // Who drives the LED ring: the running add-on holding the `led-ring` hardware claim (HeliOS docs/addons.md 4.5), read from
-  // the board's addon.list when the Hardware page opens. Atlas names no add-on: the holder's title is the board's.
+  // Who drives the LED ring: the running add-on holding the `led-ring` hardware claim (HeliOS docs/addons.md 4.5),
+  // from the board's add-on list (read when the Hardware page opens, then its `addons` topic). Atlas names no
+  // add-on: the holder's title is the board's.
+  type ListedAddon = { title?: string; name: string; state: string; claims?: { kind: string; value?: unknown; met: boolean }[] };
+  function ringHolderOf(list: ListedAddon[] | null | undefined): string {
+    // A running add-on drives what it holds; a stopped one drives nothing.
+    const holder = (list ?? []).find(
+      (a) =>
+        a.state === "running" &&
+        (a.claims ?? []).some((c) => c.kind === "hardware" && c.value === "led-ring" && c.met),
+    );
+    return holder ? holder.title || holder.name : "";
+  }
   let ringHolder = $state("");
   $effect(() => {
     const activeId = id;
     if (!online || !addonsOffered || workspace !== "hardware") return;
     untrack(() => {
-      call<{ title?: string; name: string; state: string; claims?: { kind: string; value?: unknown; met: boolean }[] }[]>(
-        "board.addon.list",
-        { id: activeId },
-      )
+      call<ListedAddon[]>("board.addon.list", { id: activeId })
         .then((list) => {
-          if (id !== activeId) return;
-          // A running add-on drives what it holds; a stopped one drives nothing.
-          const holder = (list ?? []).find(
-            (a) =>
-              a.state === "running" &&
-              (a.claims ?? []).some((c) => c.kind === "hardware" && c.value === "led-ring" && c.met),
-          );
-          ringHolder = holder ? holder.title || holder.name : "";
+          if (id === activeId) ringHolder = ringHolderOf(list);
         })
         .catch((e) => logUiError("board.addon.list", e));
     });
+  });
+  const addonsSaid = $derived(topic<ListedAddon[]>(`addons:${id}`));
+  $effect(() => {
+    const now = addonsSaid;
+    if (Array.isArray(now)) ringHolder = ringHolderOf(now);
   });
 
   $effect(() => {
@@ -1141,11 +1151,14 @@
           key: "health-summary",
           time: "live",
           unit: "lemnosd",
-          level: boardHealth.status === "ok" ? "ok" : boardHealth.status === "faulted" ? "err" : "warn",
+          level:
+            boardHealth.status === "ok" ? "ok" : boardHealth.status === "faulted" ? "err" : boardHealth.status === "held" ? "info" : "warn",
           text:
             boardHealth.status === "ok"
               ? `Board health nominal (${boardHealth.ok_count}/${boardHealth.total_count} devices ok)`
-              : `Board health ${boardHealth.status}: ${boardHealth.issues.map((i) => `${i.device}${i.reason ? ` (${i.reason})` : ""}`).join(", ")}`,
+              : boardHealth.status === "held"
+                ? `Held: ${heldWords(boardHealth)}`
+                : `Board health ${boardHealth.status}: ${boardHealth.issues.map((i) => `${i.device}${i.reason ? ` (${i.reason})` : ""}`).join(", ")}`,
         });
       }
       boardActivity.forEach((act, idx) => {
@@ -1989,11 +2002,18 @@
 
             <div class="board-meta" data-board-info>
               {#if online && boardHealth && boardHealth.total_count > 0}
-                {@const tone = boardHealth.status === "ok" ? "ok" : boardHealth.status === "degraded" ? "warn" : boardHealth.status === "faulted" ? "err" : "neu"}
+                {@const tone = boardHealth.status === "ok" ? "ok" : boardHealth.status === "held" ? "info" : boardHealth.status === "degraded" ? "warn" : boardHealth.status === "faulted" ? "err" : "neu"}
                 <span class="chip {tone}" data-board-health={boardHealth.status}>
                   <span class="dot {tone}"></span>
-                  {boardHealth.status === "ok" ? `Health OK (${boardHealth.ok_count}/${boardHealth.total_count})` : `${boardHealth.status}: ${boardHealth.issues.map((i) => i.device).slice(0, 2).join(", ")}`}
+                  {boardHealth.status === "ok"
+                    ? `Health OK (${boardHealth.ok_count}/${boardHealth.total_count})`
+                    : boardHealth.status === "held"
+                      ? `Held: ${heldWords(boardHealth)}`
+                      : `${boardHealth.status}: ${boardHealth.issues.map((i) => i.device).slice(0, 2).join(", ")}`}
                 </span>
+                {#if boardHealth.status !== "held" && (boardHealth.held ?? []).length > 0}
+                  <span class="chip info" data-board-held>Held: {heldWords(boardHealth)}</span>
+                {/if}
               {/if}
               {#if runningSlot}
                 <span class="chip neu hide-narrow">{slotName(runningSlot.id, true)}</span>
