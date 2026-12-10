@@ -54,13 +54,38 @@ pub fn options_from_env() -> Options {
     Options::new(Dirs::from_env(), Mode::Real)
 }
 
-/// Opens the window and runs until it closes.
+/// Opens the window and runs until it closes. A second start on the same files brings the running app's window to
+/// the front and ends (see `instance`).
 pub fn run() {
+    let options = options_from_env();
+    let listener = match options
+        .dirs
+        .as_ref()
+        .map(|dirs| crate::instance::claim(&dirs.data))
+    {
+        Some(crate::instance::Claim::Running) => {
+            crate::exit::note(
+                "Atlas already runs on these files; its window was brought to the front",
+            );
+            crate::exit::say("Atlas already runs on these files");
+            std::process::exit(0);
+        }
+        Some(crate::instance::Claim::First(listener)) => Some(listener),
+        Some(crate::instance::Claim::Unguarded(why)) => {
+            eprintln!("atlas: running without the one-app guard: {why}");
+            None
+        }
+        None => None,
+    };
+    // Removed when the app ends cleanly; one left by a crash is taken over by the next start.
+    let claimed = listener
+        .as_ref()
+        .map(|listener| listener.path().to_path_buf());
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .setup(|app| {
-            let core = tauri::async_runtime::block_on(Core::open(options_from_env()));
+        .setup(move |app| {
+            let core = tauri::async_runtime::block_on(Core::open(options));
             let mut updates = core.subscribe();
             let handle = app.handle().clone();
             let follower = core.clone();
@@ -88,6 +113,19 @@ pub fn run() {
                 app.handle().clone(),
             )));
             open_main(app)?;
+            if let Some(listener) = listener {
+                let handle = app.handle().clone();
+                listener.serve(move || {
+                    let shown = handle.clone();
+                    let _ = handle.run_on_main_thread(move || {
+                        if let Some(main) = shown.get_webview_window(MAIN) {
+                            let _ = main.unminimize();
+                            let _ = main.show();
+                            let _ = main.set_focus();
+                        }
+                    });
+                });
+            }
             app.manage(core);
             #[cfg(unix)]
             {
@@ -119,7 +157,7 @@ pub fn run() {
             std::process::exit(1);
         }
     };
-    app.run(|handle, event| {
+    app.run(move |handle, event| {
         // Every later activation (a second launch, or the desktop asking) is a `Ready` again: the window comes to
         // the front (see `open_main`).
         if let RunEvent::Ready = event
@@ -141,6 +179,9 @@ pub fn run() {
             _ => {}
         }
         if let RunEvent::Exit = event {
+            if let Some(claimed) = &claimed {
+                let _ = std::fs::remove_file(claimed);
+            }
             if let Some(core) = handle.try_state::<Core>() {
                 tauri::async_runtime::block_on(core.save_now());
             }

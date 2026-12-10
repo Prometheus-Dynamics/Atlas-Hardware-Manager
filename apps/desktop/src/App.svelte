@@ -7,10 +7,15 @@
   import Devices from "./lib/devices/Devices.svelte";
   import Lazy from "./lib/ui/Lazy.svelte";
   import { IS_WEB_MODE } from "./lib/api/mode";
-  import { app, inventory } from "./lib/stores/app.svelte";
+  import { app, inventory, topic } from "./lib/stores/app.svelte";
+  import Notice from "./lib/ui/Notice.svelte";
   import { go, route } from "./lib/stores/route.svelte";
   import { nameOf } from "./lib/devices/state";
   import { sidebarState } from "./lib/shell/sidebarState.svelte";
+
+  /** What the core found opening the saved files (topic `app.notices`); each line goes when dismissed. */
+  const startNotices = $derived(topic<string[]>("app.notices") ?? []);
+  let dismissedNotices = $state<string[]>([]);
 
   const loadBoard = () => import("./lib/board/Board.svelte");
   const loadPalette = () => import("./lib/shell/CommandPalette.svelte");
@@ -111,6 +116,12 @@
     </div>
   {:else}
     {#if !IS_WEB_MODE}<TitleBar />{/if}
+    <!-- What opening the saved files found (settings or device list from another build of Atlas), said once. -->
+    {#each startNotices.filter((line) => !dismissedNotices.includes(line)) as line (line)}
+      <div data-app-notice>
+        <Notice tone="info" text={line} style="margin:4px 8px 0" ondismiss={() => (dismissedNotices = [...dismissedNotices, line])} />
+      </div>
+    {/each}
     <div class="app" class:side-collapsed={sidebarState.collapsed}>
       <Sidebar />
       {#if route.page === "devices"}

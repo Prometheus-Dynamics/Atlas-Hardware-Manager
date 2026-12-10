@@ -317,12 +317,33 @@ impl Core {
             mode.word()
         ));
 
+        // What loading the saved files found that the person is told (topic `app.notices`), besides the log: another
+        // build of Atlas shares these files (the installed release and a dev build), and nothing it wrote is read as
+        // if this build had, unsaid.
+        let mut notices: Vec<String> = Vec::new();
         let store = dirs
             .as_ref()
             .map(|dirs| JsonFileStore::new(dirs.inventory()));
         let inventory = match &store {
             Some(store) => {
+                let newer = std::fs::read(store.path())
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                    .and_then(|value| value.get("version")?.as_u64())
+                    .filter(|version| *version > u64::from(atlas_inventory::FORMAT_VERSION));
                 let (inventory, outcome) = store.load();
+                let mut say = |line: String| {
+                    log.notice(&line);
+                    notices.push(line);
+                };
+                if let Some(version) = newer {
+                    say(format!(
+                        "The device list was saved by a newer Atlas (format {version}; this build reads {}). This build \
+                         shows what it understands of it, and keeps that file as inventory.json.newer-{version} before \
+                         it saves.",
+                        atlas_inventory::FORMAT_VERSION
+                    ));
+                }
                 match outcome {
                     LoadOutcome::Fresh => {}
                     LoadOutcome::Restored {
@@ -330,23 +351,35 @@ impl Core {
                         dropped_values,
                     } => {
                         if skipped_records + dropped_values > 0 {
-                            log.notice(&format!(
-                                "inventory restored: {skipped_records} records and {dropped_values} values this build does not know were left out"
+                            say(format!(
+                                "The device list was restored without {skipped_records} devices and {dropped_values} \
+                                 values this build does not know."
                             ));
                         }
                     }
-                    LoadOutcome::Reset { reason, aside } => log.notice(&format!(
-                        "the saved inventory could not be used ({reason}); starting empty, the file was kept at {aside:?}"
+                    LoadOutcome::Reset { reason, aside } => say(format!(
+                        "The saved device list could not be used ({reason}), so it starts empty.{}",
+                        aside.map_or_else(String::new, |aside| format!(
+                            " The file was moved to {}.",
+                            aside.display()
+                        ))
                     )),
                 }
                 inventory
             }
             None => Inventory::new(),
         };
-        let settings = dirs
-            .as_ref()
-            .map(|dirs| Settings::load(&dirs.settings()))
-            .unwrap_or_default();
+        let settings = match dirs.as_ref() {
+            Some(dirs) => {
+                let (settings, loaded) = Settings::load_from(&dirs.settings());
+                if let Some(line) = loaded.notice() {
+                    log.notice(&line);
+                    notices.push(line);
+                }
+                settings
+            }
+            None => Settings::default(),
+        };
 
         let teams = TeamList::default();
         teams.follow(&inventory);
@@ -491,6 +524,7 @@ impl Core {
         core.publish_scan();
         core.publish_jobs();
         core.publish_settings();
+        core.publish("app.notices", Value::from(notices));
         crate::trust::publish(&core);
         crate::local_server::publish(&core);
         if *core.mode() == Mode::Real {

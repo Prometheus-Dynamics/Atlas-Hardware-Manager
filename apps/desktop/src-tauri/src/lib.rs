@@ -30,6 +30,7 @@ pub mod esp;
 pub mod exit;
 pub mod flash;
 pub mod helios;
+pub mod instance;
 pub mod local_server;
 pub mod mcu;
 pub mod mjpeg;

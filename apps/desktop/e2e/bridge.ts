@@ -50,6 +50,9 @@ export const capMs = (scale: number = RETRY_SCALE) => 5000 / scale;
  *  `--request-log`), so a request that stalls is seen from the server's side too. */
 export async function startBridge(dataDir: string, scene: Scene = "demo", requestLog?: string, retryScale: number = RETRY_SCALE): Promise<Bridge> {
   if (!BRIDGE) throw new Error("ATLAS_UI_BRIDGE is not set: run scripts/ui-gate.sh");
+  // Every start waits for this run's bridge, not only the tests on the `bridge` fixture: a test that starts its own
+  // (on `browser` alone) once ran the previous run's binary while the new one was still building (2026-12-09).
+  while (READY && !existsSync(READY)) await sleep(50);
   const extra = ["--retry-scale", String(retryScale), ...(requestLog ? ["--request-log", requestLog] : [])];
   const child: ChildProcess = spawn(BRIDGE, ["--dist", DIST, "--port", "0", "--data", dataDir, "--scene", scene, ...extra], {
     stdio: ["ignore", "pipe", "inherit"],

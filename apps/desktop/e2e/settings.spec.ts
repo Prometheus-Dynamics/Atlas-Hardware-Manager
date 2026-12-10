@@ -1,6 +1,6 @@
 // Clean Settings screen E2E: Security toggle, keep-last-N, channel, theme persistence across
 // restart, trusted key add/details/remove, support bundle, zero Robot section, and zero overflow.
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
@@ -42,6 +42,37 @@ test("Settings has no Robot section and persists security, keep-last, channel, a
   await expect(page.getByLabel("Default keep-last slots")).toHaveValue("5");
   await expect(page.locator('[data-channel="beta"]')).toHaveClass(/\bon\b/);
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await page.close();
+  await second.stop();
+  rmSync(dataDir, { recursive: true, force: true });
+});
+
+// The installed release and a dev build share these files (2026-12-09). A settings file a newer Atlas saved is never
+// read as this build's own: it is moved aside whole, the defaults are used, and the app says so once.
+test("settings a newer Atlas saved are set aside, not read, and the app says so once", async ({ browser }) => {
+  const dataDir = mkdtempSync(join(tmpdir(), "atlas-e2e-"));
+  mkdirSync(join(dataDir, "data"), { recursive: true });
+  writeFileSync(join(dataDir, "data", "settings.json"), JSON.stringify({ format: 9, keep_last: 7, security: true }));
+  const first = await startBridge(dataDir);
+  const page = await browser.newPage();
+  await page.goto(first.url);
+  await demoSettled(page);
+  const notice = page.locator("[data-app-notice]");
+  await expect(notice).toHaveCount(1, SETTLE);
+  await expect(notice).toContainText("a newer Atlas saved it, in settings format 9");
+  await expect(notice).toContainText("settings.json.format-9");
+  expect(existsSync(join(dataDir, "data", "settings.json.format-9"))).toBe(true);
+  await open(page);
+  await expect(page.locator('[data-panel="security"]').getByRole("switch")).toHaveAttribute("aria-checked", "false");
+  await notice.getByRole("button", { name: "Dismiss message" }).click();
+  await expect(notice).toHaveCount(0);
+  await first.stop();
+
+  // Said once: the next start has nothing to say.
+  const second = await startBridge(dataDir);
+  await page.goto(second.url);
+  await demoSettled(page);
+  await expect(page.locator("[data-app-notice]")).toHaveCount(0);
   await page.close();
   await second.stop();
   rmSync(dataDir, { recursive: true, force: true });
