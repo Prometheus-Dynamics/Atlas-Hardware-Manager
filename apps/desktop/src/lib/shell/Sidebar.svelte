@@ -9,7 +9,7 @@
   import Icon, { type IconName } from "../ui/Icon.svelte";
   import { call } from "../api/client";
   import { HAS_DESKTOP_TOOLS, IS_WEB_MODE } from "../api/mode";
-  import { app, breadcrumb, inventory, topic } from "../stores/app.svelte";
+  import { app, breadcrumb, logUiError, inventory, topic } from "../stores/app.svelte";
   import { href, route } from "../stores/route.svelte";
   import { nameOf, pageOf, stateOf } from "../devices/state";
   import { customColorOf } from "../devices/prefs.svelte";
@@ -71,7 +71,18 @@
     } else {
       out.push({ id: "cameras", label: "Cameras", short: "Cams", icon: "camera" });
     }
+    if (soloAddons) out.push({ id: "addons", label: "Add-ons", short: "Add-ons", icon: "layers" });
     return out;
+  });
+  /** The solo board offers add-ons, as Board.svelte asks of every board. */
+  let soloAddons = $state(false);
+  const soloOnline = $derived(soloBoard?.presence === "online" ? soloBoard.id : "");
+  $effect(() => {
+    const id = soloOnline;
+    if (!id) return;
+    call<{ calls: string[] }>("board.helios.offers", { id })
+      .then((got) => (soloAddons = got.calls.includes("addon.list")))
+      .catch((e) => logUiError("board.helios.offers", e));
   });
 
   const SOLO_SYSTEM_ITEMS: SoloSection[] = [

@@ -438,3 +438,34 @@ test("an icon that arrives late or never moves nothing in the list, the header o
   await expect(holder).toHaveText("Managed by Own UI", SETTLE);
   await expect(icon(holder)).toHaveAttribute("data-addon-icon", "light", SETTLE);
 });
+
+test("an add-on the board starts late says so and why, and can be started now", async ({ app, bridge }) => {
+  const why = "the board restarted 3 times within a minute of starting these";
+  const late = async (ok: any) => ok.map((a: any) => (a.name === "keys-only" ? { ...a, state: "starting_late", why } : a));
+  let asked = "";
+  await app.route("**/call", async (route) => {
+    const { name, args } = route.request().postDataJSON();
+    if (name === "board.addon.enable") {
+      asked = args.name;
+      return route.fulfill({ json: { ok: null } });
+    }
+    if (name !== "board.addon.list") return route.continue();
+    const reply = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...reply, ok: await late(reply.ok) } });
+  });
+  // The board's own list goes to the page beside it; here it is the late one.
+  await app.route("**/updates?*", async (route) => {
+    const reply = await (await route.fetch()).json();
+    for (const u of reply.updates ?? []) if (u.topic.startsWith("addons:")) u.data = await late(u.data);
+    await route.fulfill({ json: reply });
+  });
+  await openAddons(app, bridge);
+  await choose(app, "keys-only");
+  await expect(stateOf(app, "keys-only")).toHaveAttribute("data-addon-state", "starting_late", SETTLE);
+  await expect(app.locator("[data-addon-entry-state]")).toHaveText("Starting late");
+  await expect(app.locator("[data-addon-why]")).toContainText(why);
+  await expect(app.locator("[data-addon-disable]")).toBeVisible();
+  await app.locator("[data-addon-start]").click();
+  await expect.poll(() => asked).toBe("keys-only");
+  await app.unrouteAll({ behavior: "ignoreErrors" });
+});

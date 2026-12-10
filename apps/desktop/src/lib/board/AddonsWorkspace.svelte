@@ -7,6 +7,7 @@
   // Atlas names no add-on: everything here is read from the board.
   import { untrack } from "svelte";
   import { call } from "../api/client";
+  import { IS_WEB_MODE } from "../api/mode";
   import { breadcrumb, logUiError, topic } from "../stores/app.svelte";
   import Icon from "../ui/Icon.svelte";
   import Notice from "../ui/Notice.svelte";
@@ -55,6 +56,7 @@
   const STATE_WORDS: Record<string, string> = {
     running: "Running",
     starting: "Starting",
+    starting_late: "Starting late",
     stopped: "Stopped",
     failed: "Failed",
     needs_update: "Needs an update for this HeliOS",
@@ -62,6 +64,7 @@
   const STATE_TONE: Record<string, string> = {
     running: "ok",
     starting: "info",
+    starting_late: "warn",
     stopped: "off",
     failed: "err",
     needs_update: "warn",
@@ -137,6 +140,10 @@
       list = now;
       if (!now.some((i) => i.name === chosen)) chosen = now[0]?.name ?? "";
     });
+  });
+  // On a board's own page that topic is `addons`, its own board's, and the list is read again as it changes.
+  $effect(() => {
+    if (IS_WEB_MODE && topic("addons") && online) untrack(() => void loadList());
   });
 
   $effect(() => {
@@ -328,6 +335,15 @@
               <button type="button" class="btn sm quiet" data-addon-remove-no onclick={() => (confirmRemove = false)}>Cancel</button>
             </span>
           {:else}
+            {#if item.state === "starting_late"}
+              <button
+                type="button"
+                class="btn sm"
+                data-addon-start
+                disabled={!online || busy !== ""}
+                onclick={() => act("enable", () => onBoard(item.name)("board.addon.enable"), "")}>Start</button
+              >
+            {/if}
             {#if item.state === "stopped" && !item.why}
               <button
                 type="button"
@@ -364,7 +380,7 @@
           <span data-addon-said={said.tone}><Notice tone={said.tone} text={said.text} ondismiss={() => (said = null)} /></span>
         {/if}
         {#if item.why}
-          <span data-addon-why><Notice tone={item.state === "needs_update" || item.state === "failed" ? "warn" : "info"} text={item.why} dismissible={false} /></span>
+          <span data-addon-why><Notice tone={item.state === "needs_update" || item.state === "failed" || item.state === "starting_late" ? "warn" : "info"} text={item.why} dismissible={false} /></span>
         {/if}
         {#each item.warnings ?? [] as w (w)}
           <Notice tone="warn" text={w} dismissible={false} />

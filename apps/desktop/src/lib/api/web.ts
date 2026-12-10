@@ -1,0 +1,106 @@
+// A board's own page: its core is the board's helios-api, which answers the board API's calls by the board API's names
+// (HeliOS api/board.toml). What the UI asks by the desktop core's names is said here by the board's, and what the
+// desktop core does on the computer (a file dialog, a browser) is done by the page.
+import type { Update } from "./client";
+
+/** Runs a call of the board API, and gives its answer. */
+type Ask = (name: string, args?: unknown) => Promise<any>;
+
+/** The largest piece `addon.upload` takes, in bytes. */
+const PIECE = 40_000;
+
+export async function askBoard(ask: Ask, say: (update: Update) => void, name: string, args: any): Promise<unknown> {
+  switch (name) {
+    case "board.helios.offers": {
+      const { modules } = await (await fetch("/v1/info")).json();
+      return { calls: modules.includes("addons") ? ["addon.list"] : [] };
+    }
+    case "board.open_url":
+      window.open(args.url, "_blank", "noopener");
+      return null;
+    case "board.addon.icon":
+      return ask("addon.icon", { id: args.id, name: args.addon, variant: args.variant });
+    case "board.addon.call":
+      return ask("addon.call", { id: args.id, name: args.addon, call: args.call, args: args.args ?? {} });
+    case "board.addon.install":
+      return install(ask, say, args.id);
+  }
+  return ask(name.startsWith("board.addon.") ? name.slice("board.".length) : name, args);
+}
+
+async function install(ask: Ask, say: (update: Update) => void, id: string) {
+  const file = await pick(".addon");
+  if (!file) return { chosen: false };
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const total = bytes.length;
+  const progress = (phase: string, sent: number) => say({ topic: `addon_install:${id}`, data: { file: file.name, phase, sent, total } });
+  try {
+    progress("checking", 0);
+    const sha256 = sha256hex(bytes);
+    for (let offset = 0; ; ) {
+      progress("sending", offset);
+      const piece = bytes.subarray(offset, offset + PIECE);
+      const data_base64 = btoa(String.fromCharCode(...piece));
+      const got = await ask("addon.upload", { id, sha256, offset, total, data_base64 });
+      if (got.done) break;
+      if (!(got.next > offset)) throw new Error(`the board did not take the file past byte ${offset} of ${total}`);
+      offset = got.next;
+    }
+    progress("installing", total);
+    const installed = await ask("addon.install", { id, sha256 });
+    progress("done", total);
+    return { chosen: true, name: installed?.name, version: installed?.version, installed };
+  } catch (error) {
+    progress("refused", total);
+    throw error;
+  }
+}
+
+/** The file a person chooses; null when they choose none. */
+function pick(accept: string): Promise<File | null> {
+  return new Promise((done) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = accept;
+    input.onchange = () => done(input.files?.[0] ?? null);
+    input.oncancel = () => done(null);
+    input.click();
+  });
+}
+
+/** SHA-256, here because a page served over plain http is given no `crypto.subtle`. */
+export function sha256hex(bytes: Uint8Array): string {
+  const K = new Uint32Array(64);
+  const state = new Uint32Array(8);
+  for (let n = 2, found = 0; found < 64; n++) {
+    let prime = true;
+    for (let d = 2; d * d <= n; d++) if (n % d === 0) prime = false;
+    if (!prime) continue;
+    if (found < 8) state[found] = (Math.sqrt(n) % 1) * 2 ** 32;
+    K[found++] = (Math.cbrt(n) % 1) * 2 ** 32;
+  }
+  const padded = new Uint8Array(((bytes.length + 8) >> 6 << 6) + 64);
+  padded.set(bytes);
+  padded[bytes.length] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setUint32(padded.length - 8, Math.floor(bytes.length / 2 ** 29));
+  view.setUint32(padded.length - 4, bytes.length << 3);
+  const w = new Uint32Array(64);
+  const turn = (x: number, by: number) => (x >>> by) | (x << (32 - by));
+  for (let at = 0; at < padded.length; at += 64) {
+    for (let i = 0; i < 16; i++) w[i] = view.getUint32(at + i * 4);
+    for (let i = 16; i < 64; i++) {
+      const a = w[i - 15]!;
+      const b = w[i - 2]!;
+      w[i] = w[i - 16]! + (turn(a, 7) ^ turn(a, 18) ^ (a >>> 3)) + w[i - 7]! + (turn(b, 17) ^ turn(b, 19) ^ (b >>> 10));
+    }
+    let [a, b, c, d, e, f, g, h] = state as unknown as [number, number, number, number, number, number, number, number];
+    for (let i = 0; i < 64; i++) {
+      const one = (h + (turn(e, 6) ^ turn(e, 11) ^ turn(e, 25)) + ((e & f) ^ (~e & g)) + K[i]! + w[i]!) | 0;
+      const two = ((turn(a, 2) ^ turn(a, 13) ^ turn(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+      [h, g, f, e, d, c, b, a] = [g, f, e, (d + one) | 0, c, b, a, (one + two) | 0];
+    }
+    [a, b, c, d, e, f, g, h].forEach((x, i) => (state[i] = state[i]! + x));
+  }
+  return [...state].map((x) => x.toString(16).padStart(8, "0")).join("");
+}

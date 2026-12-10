@@ -4,6 +4,9 @@
 // bridge (`atlas-ui-bridge`), which serves the same calls and updates over 127.0.0.1 with the
 // simulated devices; the click tests use it. Nothing else in the UI knows which one is in use.
 
+import { IS_WEB_MODE } from "./mode";
+import { askBoard } from "./web";
+
 export type Update = { topic: string; data: unknown };
 export type Snapshot = { version: string; mode: "real" | "sim"; topics: Record<string, unknown> };
 
@@ -34,6 +37,7 @@ async function tauriTransport(): Promise<Transport> {
 
 function bridgeTransport(): Transport {
   let last = 0;
+  let say: (update: Update) => void = () => {};
   async function post(name: string, args?: unknown): Promise<{ ok?: unknown; error?: string; last?: number }> {
     const reply = await fetch("/call", {
       method: "POST",
@@ -42,14 +46,16 @@ function bridgeTransport(): Transport {
     });
     return reply.json();
   }
-  const call = async (name: string, args?: unknown) => {
+  const ask = async (name: string, args?: unknown) => {
     const reply = await post(name, args);
     if (reply.error !== undefined) throw new Error(reply.error);
     return reply.ok;
   };
+  const call = IS_WEB_MODE ? (name: string, args?: unknown) => askBoard(ask, (update) => say(update), name, args) : ask;
   return {
     call,
     async follow(onSnapshot, onUpdate, onLink) {
+      say = onUpdate;
       const resync = async () => {
         const reply = await post("snapshot");
         if (reply.error !== undefined) throw new Error(reply.error);
