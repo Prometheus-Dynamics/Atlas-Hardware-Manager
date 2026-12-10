@@ -17,8 +17,8 @@ rust-version = "1.100.1"
 [workspace.dependencies]
 # Locked by commit.
 # Lemnos 6716ee04 (pin move 2026-12-08: Wave 3 cascade); before: a0e861fb
-# Orion 4a6b7051 (pin move 2026-12-10: the board's rev, HeliOS's; 534d5785 re-declare wake); before: e51e6dcd
-orion = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "4a6b7051787dc0295c0eac80b73cf9d0a567cfff", default-features = false }
+# Orion 6dea949b (pin move 2026-12-10: the image's rev; b23b6c57 a subscriber that asked before its topic was declared reads from the ring's start; Lemnos shm-* at 1f895485); before: 4a6b7051
+orion = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "6dea949bd0c92d679d065ec63203fc8b88a35374", default-features = false }
 # Lemnos's slot-bundle format: the signing record, the signed message, the manifest's bytes and the bundle rules.
 # Moving it follows docs/pin-move-checklist.md, on the rev the coordinator sends.
 lemnos-slot-store = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "6716ee047143f4bc9b7e794918f0c5d2f05d5c36", default-features = false }

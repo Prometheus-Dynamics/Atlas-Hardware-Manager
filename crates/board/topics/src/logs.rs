@@ -20,7 +20,7 @@ pub struct LogLine {
 }
 
 /// The topic Orion's time sync publishes a board's clock state on.
-// LOCK: Orion 4a6b7051 crates/comm/time/src/lib.rs:55 (`TIME_TOPIC`) and :71-83 (its fields).
+// LOCK: Orion 6dea949b crates/comm/time/src/lib.rs:55 (`TIME_TOPIC`) and :71-83 (its fields).
 pub const CLOCK_TOPIC: &str = "orion.time";
 
 /// How a board's clock stands, as its `orion.time` last said. A line's time is the board's

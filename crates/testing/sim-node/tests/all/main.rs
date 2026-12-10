@@ -2,6 +2,7 @@
 //! a module; nextest still runs every test in its own process.
 
 mod bridge_surface;
+mod first_sample;
 mod identity_facts;
 mod image;
 mod sim_node;
