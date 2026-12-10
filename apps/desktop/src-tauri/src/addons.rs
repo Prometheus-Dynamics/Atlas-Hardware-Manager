@@ -6,7 +6,7 @@
 //!   every board call is ([`crate::helios::call`], held to `helios/api/board.toml`).
 //! - **Install** (`board.addon.install`): the file the person chooses is checked before anything is sent, by HeliOS's
 //!   own reader (`helios_addons::package::verify`) against the keys the board trusts (`addon.keys`), so a bad file is
-//!   refused with the words the board would give (section 14). Then it goes in chunks (`addon.upload`, at most 48 KiB
+//!   refused with the words the board would give (section 14). Then it goes in chunks (`addon.upload`, at most 40,000 bytes
 //!   each), and `addon.install` checks it again on the board. Its progress is the topic `addon_install:<board id>`.
 //! - **Icons** (`board.addon.icon`): the board's `addon.icon`, kept here by its SHA-256, so an icon is fetched once per
 //!   hash (`addon.list` gives each add-on's `icon`/`icon_dark` hash; an update or a rollback names another). The bytes
@@ -33,7 +33,7 @@ use crate::call::{CallError, CallResult, args};
 use crate::core::Core;
 
 /// The largest chunk `addon.upload` takes, decoded (board.toml `addon.upload`).
-const CHUNK: usize = 48 << 10;
+const CHUNK: usize = 40_000;
 
 /// The calls of the board's add-on manager Atlas passes on as they are: `board.<call>` is the board's `<call>`.
 const MANAGER: [&str; 14] = [
