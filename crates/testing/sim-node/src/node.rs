@@ -658,6 +658,18 @@ impl SimNode {
         Ok(())
     }
 
+    /// Sets how the simulated board takes a pipeline start or stop (see [`crate::helios::PipelineFault`]).
+    ///
+    /// # Errors
+    ///
+    /// When no simulated helios-api runs.
+    pub fn set_pipeline_fault(&self, fault: crate::helios::PipelineFault) -> Result<(), String> {
+        let helios = lock(&self.helios);
+        let helios = helios.as_ref().ok_or("no simulated helios-api runs")?;
+        helios.set_pipeline_fault(fault);
+        Ok(())
+    }
+
     /// Sets how many tags the simulated pipeline finds per frame (see [`crate::helios::Tags`]).
     ///
     /// # Errors

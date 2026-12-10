@@ -1572,6 +1572,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 /// How many tags the simulated pipeline finds per frame: a number (`3`), or `cycle:<max>` for 0 to
                 /// max and again, one step a second (atlas-sim-node `helios::Tags`).
                 tags: Option<String>,
+                /// How the simulated board takes a pipeline start or stop: `none`, `refuse` (refused with a reason)
+                /// or `silent` (never answered) (atlas-sim-node `helios::PipelineFault`).
+                pipeline_fault: Option<String>,
                 /// What the board is doing for the simulated helios-api's IMU: `still`, `face:+x` … `face:-z`,
                 /// `turn`, `turn-half` or `moving` (atlas-sim-node `imu_cal`).
                 imu_motion: Option<String>,
@@ -1597,6 +1600,13 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                         ))
                     })?)
                 }
+                None => None,
+            };
+            let pipeline_fault = match hook.pipeline_fault.as_deref() {
+                Some(words) => Some(
+                    atlas_sim_node::helios::PipelineFault::parse(words)
+                        .ok_or_else(|| CallError(format!("no pipeline fault named `{words}`")))?,
+                ),
                 None => None,
             };
             let styx_fault = match hook.styx_fault.as_deref() {
@@ -1668,6 +1678,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                     });
                     let helios =
                         helios.and_then(|()| tags.map_or(Ok(()), |tags| node.set_tags(tags)));
+                    let helios = helios.and_then(|()| {
+                        pipeline_fault.map_or(Ok(()), |fault| node.set_pipeline_fault(fault))
+                    });
                     let helios = helios.and_then(|()| {
                         if motion.is_some() || hook.imu_mag.is_some() {
                             node.set_imu(motion, hook.imu_mag)

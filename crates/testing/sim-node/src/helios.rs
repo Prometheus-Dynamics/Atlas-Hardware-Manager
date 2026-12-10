@@ -102,6 +102,43 @@ pub const STEPS: [(&str, f64); 2] = [("styx.camera", 1200.0), ("eidos.apriltag",
 /// The tag an active simulated pipeline sees.
 pub const TAG_ID: u64 = 7;
 
+/// How the simulated board takes a pipeline start or stop (`board.pipeline.activate` / `.stop`): as asked, refused
+/// with a reason, or never answered (the call runs out its wait), so the app's tests see each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PipelineFault {
+    None,
+    Refuse,
+    Silent,
+}
+
+impl PipelineFault {
+    /// `none`, `refuse` or `silent`.
+    #[must_use]
+    pub fn parse(words: &str) -> Option<Self> {
+        match words {
+            "none" => Some(Self::None),
+            "refuse" => Some(Self::Refuse),
+            "silent" => Some(Self::Silent),
+            _ => None,
+        }
+    }
+
+    fn encode(self) -> u8 {
+        self as u8
+    }
+
+    fn decode(bits: u8) -> Self {
+        match bits {
+            1 => Self::Refuse,
+            2 => Self::Silent,
+            _ => Self::None,
+        }
+    }
+}
+
+/// The refusal the simulated board gives under [`PipelineFault::Refuse`].
+pub const PIPELINE_REFUSAL: &str = "the board refused the pipeline change (simulated)";
+
 /// How many tags each frame's result carries: `Fixed(n)` every frame (1 unless told otherwise), or `Cycle(max)`: 0, 1,
 /// ... `max` and again, one step a second, so a viewer sees results go from none to many and back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1031,6 +1068,8 @@ pub struct SimHelios {
     imu: Arc<Mutex<crate::imu_cal::ImuCal>>,
     /// How many tags a result carries ([`Tags`], encoded), shared with the serving thread.
     tags: Arc<std::sync::atomic::AtomicU32>,
+    /// How a pipeline start or stop is taken ([`PipelineFault`], encoded), shared with the serving thread.
+    pipeline_fault: Arc<std::sync::atomic::AtomicU8>,
 }
 
 impl SimHelios {
@@ -1060,6 +1099,10 @@ impl SimHelios {
         let in_view = Arc::clone(&target);
         let tags = Arc::new(std::sync::atomic::AtomicU32::new(Tags::Fixed(1).encode()));
         let served_tags = Arc::clone(&tags);
+        let pipeline_fault = Arc::new(std::sync::atomic::AtomicU8::new(
+            PipelineFault::None.encode(),
+        ));
+        let served_fault = Arc::clone(&pipeline_fault);
         let imu: Arc<Mutex<crate::imu_cal::ImuCal>> = Arc::default();
         let served_imu = Arc::clone(&imu);
         let socket = socket.to_path_buf();
@@ -1071,7 +1114,7 @@ impl SimHelios {
                 move || match Served::open(&socket, &resource, nodes, served_imu) {
                     Ok(mut served) => {
                         let _ = ready_tx.send(Ok(()));
-                        served.run(&flag, &in_view, &served_tags);
+                        served.run(&flag, &in_view, &served_tags, &served_fault);
                     }
                     Err(error) => {
                         let _ = ready_tx.send(Err(error));
@@ -1088,7 +1131,13 @@ impl SimHelios {
             target,
             imu,
             tags,
+            pipeline_fault,
         })
+    }
+
+    /// Sets how a pipeline start or stop is taken (see [`PipelineFault`]).
+    pub fn set_pipeline_fault(&self, fault: PipelineFault) {
+        self.pipeline_fault.store(fault.encode(), Ordering::SeqCst);
     }
 
     /// Sets how many tags each result carries (see [`Tags`]).
@@ -1192,7 +1241,13 @@ impl Served {
         })
     }
 
-    fn run(&mut self, stop: &AtomicBool, target: &AtomicBool, tags: &std::sync::atomic::AtomicU32) {
+    fn run(
+        &mut self,
+        stop: &AtomicBool,
+        target: &AtomicBool,
+        tags: &std::sync::atomic::AtomicU32,
+        pipeline_fault: &std::sync::atomic::AtomicU8,
+    ) {
         while !stop.load(Ordering::SeqCst) {
             self.journal.tags = Tags::decode(tags.load(Ordering::SeqCst));
             self.journal
@@ -1202,7 +1257,18 @@ impl Served {
                 Ok(Some(Request::Run {
                     call, name, args, ..
                 })) => {
-                    let answered = self.journal.answer(&name, &args);
+                    let changes_a_pipeline =
+                        name == "board.pipeline.activate" || name == "board.pipeline.stop";
+                    let fault = PipelineFault::decode(pipeline_fault.load(Ordering::SeqCst));
+                    // Never answered: the caller's own wait runs out (the board took it and went quiet).
+                    if changes_a_pipeline && fault == PipelineFault::Silent {
+                        continue;
+                    }
+                    let answered = if changes_a_pipeline && fault == PipelineFault::Refuse {
+                        Err(PIPELINE_REFUSAL.to_owned())
+                    } else {
+                        self.journal.answer(&name, &args)
+                    };
                     // A solve's result goes out on the calibration topic as it is made.
                     if name == "calibration.solve"
                         && answered.is_ok()

@@ -468,6 +468,7 @@
     // Activate the ML preset concurrently (`additive: true`) so existing AprilTag/Depth runs keep running
     if (online && daedalusRpcMissingFor !== boardId) {
       try {
+        setPending(presetId, "starting");
         await call("board.pipeline.activate", {
           id: boardId,
           name: presetId,
@@ -475,24 +476,23 @@
           labels_path: labelsPath,
           additive: true,
         });
-        if (!runningPipeIds.includes(presetId)) {
-          runningPipeIds = [...runningPipeIds, presetId];
-        }
         hasLiveDaedalus = true;
-        window.dispatchEvent(new CustomEvent("atlas:pipelines-changed", { detail: { boardId } }));
         pipeFault(presetId, null);
+        // What it runs now is what the board says.
+        await loadBoardPipelines(true);
+        window.dispatchEvent(new CustomEvent("atlas:pipelines-changed", { detail: { boardId } }));
         return;
       } catch (err) {
-        if (!isRpcMissingError(err) && hasLiveDaedalus) {
+        if (!isRpcMissingError(err)) {
           pipeFault(presetId, `Could not activate: ${err instanceof Error ? err.message : String(err)}`);
           return;
         }
+      } finally {
+        setPending(presetId, null);
       }
     }
-    if (!runningPipeIds.includes(presetId)) {
-      runningPipeIds = [...runningPipeIds, presetId];
-    }
-    notice = { tone: "ok", text: `Configured "${presetId}" with ${entry.path}.` };
+    // Not started: set up only, until the board can run it.
+    notice = { tone: "info", text: `Configured "${presetId}" with ${entry.path}; not started (the board did not take it).` };
   }
 
   let liveMlPayload = $state<MlPayload | null>(null);
@@ -1082,9 +1082,9 @@
   // ── Pipelines & Real HeliOS `daedalusd` Runtime State ───────────────────────
   let pipelines = $state<PipelineDef[]>(createPresetPipelines());
   let activePipeId = $state("apriltag-36h11");
-  let runningPipeIds = $state<string[]>(["apriltag-36h11"]);
+  // What the board says it runs (`board.pipeline.list`), nothing before it has said.
+  let runningPipeIds = $state<string[]>([]);
   let runningCameraByPipe = $state<Record<string, string>>({});
-  let actionBusy = $state(false);
   let selectedNodeUid = $state<string>("n2");
   let editingPipeId = $state<string | null>(null);
 
@@ -3592,97 +3592,95 @@
   }
 
   // ── Runtime Activate / Stop Pipeline (`board.pipeline.activate` / `.stop`) ─
+  /** A start or stop asked of the board and not answered yet, on that pipeline's card. */
+  let pipePending = $state<Record<string, "starting" | "stopping">>({});
+  function setPending(pipeId: string, what: "starting" | "stopping" | null) {
+    const { [pipeId]: _gone, ...rest } = pipePending;
+    pipePending = what === null ? rest : { ...rest, [pipeId]: what };
+  }
+
+  // A pipeline is shown running or stopped only on the board's word: the request shows as pending on its card until
+  // the board answers or the call fails; then the card shows what the board says it runs (`board.pipeline.list`), or
+  // the refusal. Nothing is marked from the request alone (2026-12-09 coordinator ruling).
   async function togglePipelineRuntime(pipeId: string) {
-    if (actionBusy) return;
+    if (pipePending[pipeId]) return;
     const pipe = pipelines.find((p) => p.id === pipeId);
     if (!pipe) return;
     const stopping = runningPipeIds.includes(pipeId);
-    actionBusy = true;
-
-    let rpcHandled = false;
-    if (online && daedalusRpcMissingFor !== boardId) {
-      try {
-        if (stopping) {
-          await call("board.pipeline.stop", { id: boardId, name: pipe.id });
-          if (/(?:ml-|yolo|classify|tflite)/i.test(pipe.id)) liveMlPayload = null;
-        } else {
-          const cfg = extractPipelineRuntimeConfig(pipe);
-          const mp = pipe.nodes.flatMap((n) => n.params).find((p) => p.key === "model_path")?.text;
-          const lp = pipe.nodes.flatMap((n) => n.params).find((p) => p.key === "labels_path")?.text;
-          const payload: Record<string, unknown> = {
-            id: boardId,
-            name: pipe.id,
-            family: cfg.family,
-            tracked: cfg.tracked,
-            pyramid_level: cfg.pyramid_level,
-            tag_size_m: cfg.tag_size_m,
-            ...(mp ? { model_path: mp } : {}),
-            ...(lp ? { labels_path: lp } : {}),
-          };
-          if (runningPipeIds.length > 0) {
-            payload.additive = true;
-          }
-          await call("board.pipeline.activate", payload);
-          if (!/(?:ml-|yolo|classify|tflite)/i.test(pipe.id) && runningPipeIds.length === 0) {
-            liveMlPayload = null;
-          }
-        }
-        hasLiveDaedalus = true;
-        rpcHandled = true;
-        window.dispatchEvent(new CustomEvent("atlas:pipelines-changed", { detail: { boardId } }));
-      } catch (err) {
-        if (isRpcMissingError(err)) {
-          daedalusRpcMissingFor = boardId;
-        } else if (hasLiveDaedalus) {
-          pipeFault(pipeId, `${stopping ? "Stop" : "Activate"} failed: ${err instanceof Error ? err.message : String(err)}`);
-          actionBusy = false;
-          return;
-        }
-      }
+    const verb = stopping ? "Stop" : "Activate";
+    if (!online) {
+      pipeFault(pipeId, `${verb} not sent: the board is offline.`);
+      return;
     }
-
-    if (!rpcHandled && online) {
-      const fallbackActions = actions.length > 0 ? actions : (boardView?.actions ?? []);
-      const targetAction = fallbackActions.find((a) => {
-        const n = a.name.toLowerCase();
-        return stopping
-          ? (n.includes("pipeline") || n.includes("daedalus")) && (n.includes("stop") || n.includes("disable"))
-          : (n.includes("pipeline") || n.includes("daedalus")) && (n.includes("start") || n.includes("activate") || n.includes("select") || n.includes("load"));
-      });
-      if (targetAction) {
+    pipeFault(pipeId, null);
+    setPending(pipeId, stopping ? "stopping" : "starting");
+    try {
+      let viaRuntime = false;
+      if (daedalusRpcMissingFor !== boardId) {
         try {
-          await call("board.action", {
-            id: boardId,
-            action: targetAction.name,
-            args: [pipe.id],
-          });
-        } catch {
-          // Best-effort fallback
+          if (stopping) {
+            await call("board.pipeline.stop", { id: boardId, name: pipe.id });
+          } else {
+            const cfg = extractPipelineRuntimeConfig(pipe);
+            const mp = pipe.nodes.flatMap((n) => n.params).find((p) => p.key === "model_path")?.text;
+            const lp = pipe.nodes.flatMap((n) => n.params).find((p) => p.key === "labels_path")?.text;
+            await call("board.pipeline.activate", {
+              id: boardId,
+              name: pipe.id,
+              family: cfg.family,
+              tracked: cfg.tracked,
+              pyramid_level: cfg.pyramid_level,
+              tag_size_m: cfg.tag_size_m,
+              ...(mp ? { model_path: mp } : {}),
+              ...(lp ? { labels_path: lp } : {}),
+              ...(runningPipeIds.length > 0 ? { additive: true } : {}),
+            });
+          }
+          viaRuntime = true;
+          hasLiveDaedalus = true;
+        } catch (err) {
+          if (!isRpcMissingError(err)) throw err;
+          daedalusRpcMissingFor = boardId;
         }
       }
+      if (viaRuntime) {
+        // The board took it: what it runs now is what it says.
+        await loadBoardPipelines(true);
+      } else {
+        // No pipeline runtime: the board's own action, if it has one; its answer is the board's word.
+        const fallbackActions = actions.length > 0 ? actions : (boardView?.actions ?? []);
+        const targetAction = fallbackActions.find((a) => {
+          const n = a.name.toLowerCase();
+          return stopping
+            ? (n.includes("pipeline") || n.includes("daedalus")) && (n.includes("stop") || n.includes("disable"))
+            : (n.includes("pipeline") || n.includes("daedalus")) && (n.includes("start") || n.includes("activate") || n.includes("select") || n.includes("load"));
+        });
+        if (!targetAction) throw new Error("this board has no pipeline runtime to ask");
+        await call("board.action", { id: boardId, action: targetAction.name, args: [pipe.id] });
+        runningPipeIds = stopping ? runningPipeIds.filter((id) => id !== pipeId) : [...new Set([...runningPipeIds, pipeId])];
+      }
+      if (runningPipeIds.includes(pipeId)) {
+        activePipeId = pipeId;
+        previewStreamFailedFor = "";
+        previewNonce += 1;
+        if (!/(?:ml-|yolo|classify|tflite)/i.test(pipe.id) && runningPipeIds.length === 1) liveMlPayload = null;
+      } else {
+        if (/(?:ml-|yolo|classify|tflite)/i.test(pipe.id)) liveMlPayload = null;
+        if (activePipe.id === pipeId) {
+          liveHeatmapByKey = null;
+          liveHeatmapTotalUs = null;
+        }
+        if (runningPipeIds.length === 0) {
+          liveBoardDetections = null;
+          liveMlPayload = null;
+        }
+      }
+      window.dispatchEvent(new CustomEvent("atlas:pipelines-changed", { detail: { boardId } }));
+    } catch (err) {
+      pipeFault(pipeId, `${verb} failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setPending(pipeId, null);
     }
-
-    if (stopping) {
-      runningPipeIds = runningPipeIds.filter((id) => id !== pipeId);
-      if (activePipe.id === pipeId) {
-        liveHeatmapByKey = null;
-        liveHeatmapTotalUs = null;
-      }
-      if (runningPipeIds.length === 0) {
-        liveBoardDetections = null;
-        liveMlPayload = null;
-      }
-      pipeFault(pipeId, null);
-    } else {
-      if (!runningPipeIds.includes(pipeId)) {
-        runningPipeIds = [...runningPipeIds, pipeId];
-      }
-      activePipeId = pipeId;
-      previewStreamFailedFor = "";
-      previewNonce += 1;
-      pipeFault(pipeId, null);
-    }
-    actionBusy = false;
   }
 
   function popoutPipelinePreview() {
@@ -4605,7 +4603,11 @@
                     <div class="pipe-sub-row mono">
                       <span class="faint">{pipe.nodes.length} nodes</span>
                       <span class="cam-tag">{pipe.cameraIds.join(", ")}</span>
-                      {#if isRunning}
+                      {#if pipePending[pipe.id]}
+                        <span class="state-pill pending" data-pipe-pending={pipePending[pipe.id]}>
+                          {pipePending[pipe.id] === "starting" ? "STARTING…" : "STOPPING…"}
+                        </span>
+                      {:else if isRunning}
                         <span class="state-pill running"><span class="live-dot-sm"></span>ACTIVE</span>
                       {:else}
                         <span class="state-pill stored">Stored</span>
@@ -4619,7 +4621,7 @@
                     type="button"
                     class="btn sm {isRunning ? 'quiet' : 'pri'}"
                     style="flex:1"
-                    disabled={actionBusy}
+                    disabled={!!pipePending[pipe.id]}
                     onclick={(e) => {
                       e.stopPropagation();
                       togglePipelineRuntime(pipe.id);
@@ -4873,7 +4875,7 @@
         <button
           type="button"
           class="btn sm {isActiveRunning ? 'quiet' : 'pri'}"
-          disabled={actionBusy}
+          disabled={!!pipePending[activePipe.id]}
           onclick={() => togglePipelineRuntime(activePipe.id)}
         >
           <Icon name={isActiveRunning ? "stop" : "play"} />
@@ -6714,6 +6716,10 @@
     background: var(--inset);
     color: var(--fg-faint);
     border: 1px solid var(--hairline);
+  }
+  .state-pill.pending {
+    background: var(--warn-bg);
+    color: var(--warn-fg);
   }
   .pipe-row-actions {
     display: flex;

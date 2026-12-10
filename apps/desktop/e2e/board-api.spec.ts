@@ -203,3 +203,63 @@ test("the board page holds still while results go from none to many", async ({ a
   await expect(stored.locator(".state-pill.stored")).toBeVisible(SETTLE);
   expect(await stageBox()).toEqual(stageBefore);
 });
+
+// A pipeline is shown running or stopped only on the board's word (coordinator, 2026-12-09): a start or stop shows as
+// pending on its card until the board answers or the call fails; a refusal or no answer leaves the card as the board
+// last said, with why on the card; a start the board takes shows ACTIVE from what the board then lists.
+test("a pipeline is marked running or stopped only on the board's word", async ({ app, bridge }) => {
+  await demoSettled(app);
+  await app.locator("aside.side").getByText(BOARD.name, { exact: true }).click();
+  // A board with no pipeline runtime: nothing is shown running, and a start it cannot take says so and marks nothing.
+  await app.locator('[data-ws="pipelines"]').click();
+  const first = app.locator(".pipe-list .pipe-wrap").first();
+  await expect(first).toBeVisible(SETTLE);
+  await expect(app.locator(".pipe-list .state-pill.running")).toHaveCount(0);
+  await first.getByRole("button", { name: "Activate" }).click();
+  await expect(first.locator("[data-pipe-fault]")).toContainText("this board has no pipeline runtime to ask", SETTLE);
+  await expect(app.locator(".pipe-list .state-pill.running")).toHaveCount(0);
+
+  await bridge.call("sim.node", { helios_catalog: 3, styx: true });
+  await app.locator('[data-ws="overview"]').click();
+  await app.locator('[data-ws="pipelines"]').click();
+  const card = app.locator(".pipe-wrap", { has: app.locator(".pipe-name", { hasText: /^sim-apriltag$/ }) });
+  await expect(card).toBeVisible(SETTLE);
+  // Nothing runs before the board says so.
+  await expect(app.locator(".pipe-list .state-pill.running")).toHaveCount(0);
+  const fault = app.locator('[data-pipe-fault="sim-apriltag"]');
+
+  // Refused: the reason on the card, the card still Stored.
+  await bridge.call("sim.node", { pipeline_fault: "refuse" });
+  await card.getByRole("button", { name: "Activate" }).click();
+  await expect(fault).toContainText("Activate failed", SETTLE);
+  await expect(fault).toContainText("the board refused the pipeline change");
+  await expect(card.locator(".state-pill.stored")).toBeVisible();
+  await expect(card.locator(".state-pill.running")).toHaveCount(0);
+
+  // Not answered: pending on the card for as long as the call waits, never ACTIVE; then why, and Stored again.
+  await bridge.call("sim.node", { pipeline_fault: "silent" });
+  await card.getByRole("button", { name: "Activate" }).click();
+  await expect(fault).toHaveCount(0);
+  const pending = card.locator('[data-pipe-pending="starting"]');
+  await expect(pending).toBeVisible();
+  await expect(card.getByRole("button", { name: "Activate" })).toBeDisabled();
+  await app.waitForTimeout(3000);
+  await expect(pending).toBeVisible();
+  await expect(card.locator(".state-pill.running")).toHaveCount(0);
+  await expect(fault).toContainText("Activate failed", { timeout: 60_000 });
+  await expect(pending).toHaveCount(0);
+  await expect(card.locator(".state-pill.stored")).toBeVisible();
+
+  // Taken: ACTIVE from the board's own list, and the earlier failure is gone.
+  await bridge.call("sim.node", { pipeline_fault: "none" });
+  await card.getByRole("button", { name: "Activate" }).click();
+  await expect(card.locator(".state-pill.running")).toBeVisible(SETTLE);
+  await expect(fault).toHaveCount(0);
+
+  // A refused stop leaves it running.
+  await bridge.call("sim.node", { pipeline_fault: "refuse" });
+  await card.getByRole("button", { name: "Stop" }).click();
+  await expect(fault).toContainText("Stop failed", SETTLE);
+  await expect(card.locator(".state-pill.running")).toBeVisible();
+  await bridge.call("sim.node", { pipeline_fault: "none" });
+});
