@@ -132,6 +132,12 @@ KNOWN = [
      "Styx (PhotonVision on JDK 25)", "harmless", "JDK deprecation warnings from bundled libraries"),
     (r"serial-getty@ttyGS0\.service: (Deactivated successfully|Scheduled restart job)", "Atlas raze-base-files (console)",
      "harmless", "the getty exits when the ACM port hangs up and is started again (never-give-up rule)"),
+    # Lemnos confirmed (via HeliOS, 2026-12-09): the designed path, engine/host/tests/end_across_restart.rs
+    # (a_hold_taken_up_as_it_was_goes_on_and_ends_when_its_holder_goes). Its "dropped" sibling is the one that means trouble.
+    (r"the hold the daemon before lent is taken up: the holder's link goes on", "Lemnos (lemnosd gadget hold)", "harmless",
+     "lemnosd restarted and took back its lent gadget hold"),
+    (r"the hold the daemon before lent is dropped", "Lemnos (lemnosd gadget hold)", "fault",
+     "lemnosd restarted and could not take back the gadget hold it lent: the holder's link was cut"),
 ]
 
 # Plain lines of programs that print no journal priority (they land at info): Styx, Daedalus and helios-api on a
@@ -1323,6 +1329,9 @@ def self_test():
         "[    9.700000] raze kernel: usb 1-1: new high-speed USB device number 3 using xhci-hcd",
     ])
     assert kernel_findings(coral) == ([], ["usb 1-1: reset high-speed USB device number 2 using xhci-hcd"]), kernel_findings(coral)
+    held = "lemnosd: device gadget (driver usb-gadget): the hold the daemon before lent is taken up: the holder's link goes on"
+    dropped = "lemnosd: device gadget (driver usb-gadget): the hold the daemon before lent is dropped"
+    assert [v for _l, _o, v, _w in triage([held, dropped])] == ["harmless", "fault"]
     # A reset with no firmware change, one on another port, or one followed too late stays RED.
     for case in (
         "[    9.1] raze kernel: usb 1-1: reset high-speed USB device number 2 using xhci-hcd",
