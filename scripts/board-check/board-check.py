@@ -422,8 +422,12 @@ def check_restart(rep, board, item, unit):
         time.sleep(RESTART_POLL_S)
     active = time.monotonic()
 
+    failed = []
+
     def poll():
-        cameras, _why = styx_list(board)
+        cameras, why = styx_list(board)
+        if cameras is None:
+            failed.append(why)
         since = time.monotonic() - active
         if since <= RESTART_FRAMES_S:
             time.sleep(RESTART_POLL_S)
@@ -432,6 +436,9 @@ def check_restart(rep, board, item, unit):
     came = restart_frames(before, poll, RESTART_FRAMES_S)
     ok, lines = restart_lines(unit, came, RESTART_FRAMES_S)
     lines.insert(0, f"{unit} active {active - t0:.1f} s after systemctl restart returned")
+    if failed:
+        # Not the frames' verdict: Styx could not be asked (e.g. Orion refusing its actions), named apart from no frames.
+        lines.append(f"styx.list did not succeed {len(failed)} times after the restart, last: {failed[-1]} (owner Styx)")
     rep.add(item, ok, lines)
 
 
