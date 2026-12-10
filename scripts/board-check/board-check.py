@@ -367,6 +367,8 @@ RESTART_STEADY_S = 2.0
 # A restart item's RED that is a known fault, with its owner and fix: still RED, named so it is not read as new.
 # Each entry says when it goes: drop it when the fix is in the image. Empty of the clean restarts since dev.1271.
 KNOWN_RESTART_RED = {
+    "restart-lemnosd": ("Lemnos", "about 1 clean restart in 21 leaves a camera retrying until styx-service restarts "
+                        "(HeliOS 2026-12-10, dev.1271), so one GREEN does not prove it gone; Lemnos a19ada09"),
     "kill-lemnosd": ("Lemnos", "a lemnosd ended by SIGKILL leaves its cameras retrying until styx-service restarts "
                      "(HeliOS 2026-12-10, dev.1271); Lemnos a19ada09"),
 }
@@ -1711,7 +1713,7 @@ def self_test():
     ok, lines = restart_lines("restart-lemnosd", "lemnosd", came, 15.0)
     assert not ok and any(l.startswith("lemnos:cam0-sensor: no lasting frames within 15 s of lemnosd active; state backoff")
                           for l in lines), lines
-    assert not any("known fault" in l for l in lines), "a clean restart has no known fault"
+    assert not any("known fault" in l for l in restart_lines("restart-styx", "styx-service", came, 15.0)[1]), "styx's has none"
     assert any("known fault, still RED" in l for l in restart_lines("kill-lemnosd", "lemnosd", came, 15.0)[1])
     # A camera gone from the list is RED, named; so is one whose frame id stands.
     came = frames_after([(cams(3862, 9 + 6 * n)[1:], 0.5 * n) for n in range(40)])

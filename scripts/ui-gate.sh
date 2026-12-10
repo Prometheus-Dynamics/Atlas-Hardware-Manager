@@ -32,6 +32,8 @@ set -euo pipefail
 stage() { echo "==> ui gate: $* (+$SECONDS s)"; }
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
+# Its browsers start under no bus that would take the desktop's mounts with it when it ends.
+scripts/session-check.sh
 # The result cache and the data key (scripts/gate-lib.sh): the click run and the Rust side's tests are skipped when
 # what they run is what passed (scripts/bin-key.py).
 # shellcheck source=scripts/gate-lib.sh

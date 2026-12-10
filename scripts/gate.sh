@@ -262,6 +262,7 @@ static_checks() {
   # SHIPPED-PATHS: the release and installer builds remap CARGO_HOME out of the programs; a probe built from two homes
   # is one program (a few seconds the first time, then cached in the target).
   [ -x scripts/shipped-paths.sh ] && s+=("shipped programs hold no CARGO_HOME path (two homes, one program)|if [ -n \"\${GATE_LANE_HOMES:-}\" ]; then export CARGO_HOME=\$GATE_LANE_HOMES/shipped-paths; fi; scripts/shipped-paths.sh check")
+  [ -x scripts/session-check.sh ] && s+=("headless work is refused in a session that harms the desktop's, and leaves its mounts|scripts/session-check.sh --test")
   [ -f scripts/bin-key.py ] && s+=("a test program's key: what it loads, and its whole bytes when it is no well-formed ELF|python3 -I scripts/bin-key.py --self-test")
   if compgen -G "crates/*/*/src" > /dev/null; then
     s+=("the socket path room check refuses a TMPDIR too long for sun_path|socket_room_self_test")

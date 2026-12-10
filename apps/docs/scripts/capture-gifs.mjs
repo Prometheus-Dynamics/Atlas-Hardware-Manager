@@ -12,14 +12,15 @@
 //   - Encoded with gifski (compose-studio-video.py) to apps/docs/public/media/demo-*.gif
 //
 // Usage:
-//   node apps/docs/scripts/capture-gifs.mjs
-//   node apps/docs/scripts/capture-gifs.mjs --only demo-quick-jump,demo-depth-split --inspect /path/to/inspect
+//   scripts/headless.sh node apps/docs/scripts/capture-gifs.mjs
+//   scripts/headless.sh node apps/docs/scripts/capture-gifs.mjs --only demo-quick-jump,demo-depth-split --inspect /path/to/inspect
 
 import { spawn, execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { requireOwnSession } from "./own-session.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "../../..");
@@ -840,8 +841,8 @@ export async function bridgeCall(baseUrl, name, args) {
 
 /** Gives the demo board a vision catalog, so the 3D Depth page can start a real depth run: Atlas's own
  *  status, legend and HUD then describe a live stream, under the simulated camera picture. */
-export async function enableBoardVision(baseUrl) {
-  await bridgeCall(baseUrl, "sim.node", { helios_catalog: 3, styx: false });
+export async function enableBoardVision(baseUrl, { styx = false } = {}) {
+  await bridgeCall(baseUrl, "sim.node", { helios_catalog: 3, styx });
   for (let i = 0; i < 100; i++) {
     const offers = await bridgeCall(baseUrl, "board.helios.offers", { id: DEMO_BOARD_ID }).catch(() => null);
     if (offers?.calls?.includes("board.pipeline.activate")) return;
@@ -852,8 +853,8 @@ export async function enableBoardVision(baseUrl) {
 
 /** Starts the board's stored AprilTag pipeline (off camera, before the walkthrough begins), so the 3D field shows a
  *  live tag, a localized robot and its trail rather than an empty state. */
-export async function startLiveTags(page, baseUrl) {
-  await enableBoardVision(baseUrl);
+export async function startLiveTags(page, baseUrl, vision) {
+  await enableBoardVision(baseUrl, vision);
   await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=pipelines`);
   const row = page.locator('[data-workspace="pipelines"] .pipe-list .pipe-wrap', { hasText: "sim-apriltag" });
   await row.locator(".pipe-item").click({ timeout: 15000 });
@@ -865,6 +866,15 @@ export async function startLiveDepth(page) {
   const ws = page.locator('[data-workspace="depth3d"]');
   await ws.locator('[data-depth-preset="stereo-depth-live"]').click();
   await ws.locator('[data-depth-status="live"]').waitFor({ state: "visible", timeout: 15000 });
+}
+
+/** The board's AprilTag pipeline really running, its camera view under the simulated REBUILT camera. What the app
+ *  draws of the simulated board's own feed, a test card, is hidden with it: it says nothing of the picture shown. */
+async function liveView(page, baseUrl, simBundleJs, vision) {
+  await startLiveTags(page, baseUrl, vision);
+  await page.addStyleTag({ content: ".annot-svg, .ml-svg, [data-stage-rates] { display: none !important; }" });
+  await mountSimCamera(page, simBundleJs, "apriltag");
+  await page.waitForTimeout(300);
 }
 
 export async function mountSimCamera(page, simBundleJs, mode) {
@@ -940,16 +950,14 @@ const SCENARIOS = [
     badge: "PIPELINES · LIVE PIPELINE SWITCHING",
     simMode: "apriltag",
     run: async (page, dir, baseUrl, simBundleJs) => {
-      await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=pipelines`);
-      await page.waitForSelector('[data-workspace="pipelines"] button:has-text("Models")', { timeout: 15000 });
-      await mountSimCamera(page, simBundleJs, "apriltag");
+      await liveView(page, baseUrl, simBundleJs);
       await dir.begin(660, 380);
 
       dir.beat(1, 2, "Live 2026 REBUILT Blue Hub AprilTag pipeline (ID 19 / 20 / 18)");
       await dir.holdFrames(48, { motion: true });
 
       dir.beat(2, 2, "Click Activate to switch live to FUEL & Robot detection");
-      const activateBtn = page.locator('[data-workspace="pipelines"] button', { hasText: /Activate/i }).first();
+      const activateBtn = page.locator('[data-workspace="pipelines"] .pipe-list button', { hasText: /Activate/i }).first();
       const clicked = await dir.focusAndClick(activateBtn, "Activate FUEL & Robot", {
         zoom: 1.45,
         moveFrames: 26,
@@ -966,62 +974,49 @@ const SCENARIOS = [
     badge: "CAMERAS · LIVE EXPOSURE & PIPELINE CONTROLS",
     simMode: "apriltag",
     run: async (page, dir, baseUrl, simBundleJs) => {
-      await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=pipelines`);
-      await page.waitForSelector('[data-workspace="pipelines"] button:has-text("Models")', { timeout: 15000 });
-      await mountSimCamera(page, simBundleJs, "apriltag");
-      await page.evaluate(() => window.__pdFrcSim?.setExposure(0.54, "EXP 1.4 ms · GAIN 1.0×"));
+      await liveView(page, baseUrl, simBundleJs, { styx: true });
+      const exposure = page.locator('[data-workspace="pipelines"] .cam-ctl-row', { hasText: /exposure/i }).locator('input[type="range"]').first();
+      await exposure.scrollIntoViewIfNeeded({ timeout: 15000 });
+      const [low, high] = [2000, 7500];
+      await exposure.fill(String(low));
+      // The simulated picture is as bright as the exposure set: 7.5 ms, the camera's own default, is as it was drawn.
+      const bright = async () => {
+        const us = Number(await exposure.inputValue());
+        await page.evaluate((gain) => window.__pdFrcSim?.setExposure(gain), 0.35 + (0.65 * us) / high);
+      };
+      await bright();
+      await page.waitForTimeout(600);
       await dir.begin(660, 380);
 
-      dir.beat(1, 2, "Inspect underexposed 2026 REBUILT Blue Hub camera feed");
+      dir.beat(1, 2, "A short exposure: the camera picture is dark");
       await dir.holdFrames(46, { motion: true });
 
-      dir.beat(2, 2, "Tune exposure & controls live — image brightens in real time");
-      const rangeInput = page.locator('[data-pipeline-simple-io] input[type="range"]').first();
-      const box = await dir.boxOf(rangeInput);
-      if (box) {
-        const sx = box.x + box.width * 0.22;
-        const ex = box.x + box.width * 0.84;
-        const cy = box.y + box.height * 0.5;
-        await dir.moveTo(sx, cy, 26, { followZoom: 1.44 });
-        for (let i = 1, n = dir.hd(32); i <= n; i++) {
-          const op = Math.min(1, i / 5);
-          await page.evaluate(([r, l, o]) => window.__pdDirector?.setSpotlight(r, l, o, false), [box, "Adjust Exposure / Gain", op]);
-          await dir.stepFrame({ motion: true });
-        }
-        await page.mouse.move(sx, cy);
-        await page.mouse.down();
-        await page.evaluate(([px, py, r, l, tNow]) => {
-          window.__pdDirector?.setPos(px, py, true, true);
-          window.__pdDirector?.setSpotlight(r, l, 0.9, false);
-          window.__pdDirector?.spawnDualRipples(px, py, tNow);
-        }, [sx, cy, box, "Adjust Exposure / Gain", dir.simTime]);
-
-        const slideFrames = dir.mv(42);
-        for (let i = 1; i <= slideFrames; i++) {
-          const u = easeInOutCubic(i / slideFrames);
-          const px = sx + (ex - sx) * u;
-          const gain = 0.54 + u * 0.84;
-          const expMs = (1.4 + u * 3.4).toFixed(1);
-          const gStr = (1.0 + u * 1.2).toFixed(1);
-          await page.mouse.move(px, cy);
-          await page.evaluate(
-            ([x, y, g, lbl]) => {
-              window.__pdDirector?.setPos(x, y, true, true);
-              window.__pdFrcSim?.setExposure(g, lbl);
-            },
-            [px, cy, gain, `EXP ${expMs} ms · GAIN ${gStr}×`],
-          );
-          await dir.stepFrame({ motion: true });
-        }
-        await page.mouse.up();
-        await page.evaluate(([px, py]) => {
-          window.__pdDirector?.setPos(px, py, false, false);
-          window.__pdDirector?.setSpotlight(null, "", 0, false);
-        }, [ex, cy]);
-        await dir.zoomOut(78);
-      } else {
-        await dir.holdFrames(78, { motion: true });
+      dir.beat(2, 2, "Drag Exposure: the picture brightens as it moves");
+      const box = await dir.boxOf(exposure);
+      const [least, most] = await exposure.evaluate((el) => [Number(el.min), Number(el.max)]);
+      const at = (us) => box.x + 8 + (box.width - 16) * ((us - least) / (most - least));
+      const cy = box.y + box.height * 0.5;
+      await dir.moveTo(at(low), cy, 26, { followZoom: 1.44 });
+      for (let i = 1, n = dir.hd(32); i <= n; i++) {
+        await page.evaluate(([r, l, o]) => window.__pdDirector?.setSpotlight(r, l, o, false), [box, "Exposure", Math.min(1, i / 5)]);
+        await dir.stepFrame({ motion: true });
       }
+      await page.mouse.move(at(low), cy);
+      await page.mouse.down();
+      const slideFrames = dir.mv(42);
+      for (let i = 1; i <= slideFrames; i++) {
+        const x = at(low + (high - low) * easeInOutCubic(i / slideFrames));
+        await page.mouse.move(x, cy);
+        await page.evaluate(([px, py]) => window.__pdDirector?.setPos(px, py, true, true), [x, cy]);
+        await bright();
+        await dir.stepFrame({ motion: true });
+      }
+      await page.mouse.up();
+      await page.evaluate(([px, py]) => {
+        window.__pdDirector?.setPos(px, py, false, false);
+        window.__pdDirector?.setSpotlight(null, "", 0, false);
+      }, [at(high), cy]);
+      await dir.zoomOut(78);
     },
   },
 
@@ -1030,10 +1025,7 @@ const SCENARIOS = [
     badge: "PIPELINES · VISUAL DAG GRAPH EDITOR",
     simMode: "apriltag",
     run: async (page, dir, baseUrl, simBundleJs) => {
-      await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=pipelines`);
-      await page.waitForSelector('[data-pipe-mode="graph"]', { timeout: 15000 });
-      await page.locator('[data-workspace="pipelines"] button', { hasText: /^Models$/ }).first().waitFor({ state: "visible", timeout: 12000 });
-      await mountSimCamera(page, simBundleJs, "apriltag");
+      await liveView(page, baseUrl, simBundleJs);
       await dir.begin(680, 360);
 
       dir.beat(1, 2, "Switch from Simple View to the visual DAG Graph Editor");
@@ -1055,11 +1047,9 @@ const SCENARIOS = [
     badge: "PIPELINES · MICROSECOND HEATMAP PROFILER",
     simMode: "apriltag",
     run: async (page, dir, baseUrl, simBundleJs) => {
-      await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=pipelines`);
-      await page.waitForSelector('[data-pipe-mode="graph"]', { timeout: 15000 });
+      await liveView(page, baseUrl, simBundleJs);
       await page.locator('[data-pipe-mode="graph"]').click();
       await page.waitForSelector('[data-workspace="pipelines"] button:has-text("Heat")', { timeout: 12000 });
-      await mountSimCamera(page, simBundleJs, "apriltag");
       await dir.begin(640, 360);
 
       dir.beat(1, 2, "Inspect the compiled vision DAG inside Graph Editor");
@@ -1076,9 +1066,7 @@ const SCENARIOS = [
     badge: "AI VISION · DEPLOY TFLITE MODEL (FUEL & ROBOT)",
     simMode: "ai-models",
     run: async (page, dir, baseUrl, simBundleJs) => {
-      await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=pipelines`);
-      await page.waitForSelector('[data-workspace="pipelines"] button:has-text("Models")', { timeout: 15000 });
-      await mountSimCamera(page, simBundleJs, "apriltag");
+      await liveView(page, baseUrl, simBundleJs);
       await dir.begin(680, 380);
 
       dir.beat(1, 2, "Open on-device AI Model Manager (/data/models)");
@@ -1091,7 +1079,7 @@ const SCENARIOS = [
       const runBtn = page.locator("[data-model-run]").first();
       if (await runBtn.isVisible().catch(() => false)) {
         await page.evaluate(() => window.__pdFrcSim?.switchMode("ai-models"));
-        await dir.focusAndClick(runBtn, "Run YOLOv8n on Camera", { zoom: 1.44, moveFrames: 24, preHoldFrames: 34, revealFrames: 22 });
+        await dir.focusAndClick(runBtn, "Run on camera", { zoom: 1.44, moveFrames: 24, preHoldFrames: 34, revealFrames: 22 });
       }
       const doneBtn = page.locator("[data-models-modal] button", { hasText: /^Done$/ }).first();
       if (await doneBtn.isVisible().catch(() => false)) {
@@ -1302,10 +1290,10 @@ const SCENARIOS = [
       await mountSimCamera(page, simBundleJs, "charuco");
       await dir.begin(640, 380);
 
-      dir.beat(1, 2, "Detect 40/40 emerald ChArUco saddle corners in real time");
+      dir.beat(1, 2, "The board's corners, found as the camera sees them");
       await dir.holdFrames(102, { motion: true });
 
-      dir.beat(2, 2, "Tilt across all 9 coverage zones for sub-0.25 px RMS intrinsics");
+      dir.beat(2, 2, "Tilt it across all 9 zones to cover the whole picture");
       await dir.holdFrames(152, { motion: true });
     },
   },
@@ -1359,7 +1347,7 @@ const SCENARIOS = [
       await page.waitForTimeout(450);
       await dir.begin(640, 360);
 
-      dir.beat(1, 2, "Monitor live Drive pose, Gyro & 30 Hz Bus Power widgets");
+      dir.beat(1, 2, "Live drive pose, gyro and bus power widgets");
       await dir.holdFrames(48);
 
       dir.beat(2, 2, "Switch to the Vision dashboard for live camera & pose charts");
@@ -1491,6 +1479,7 @@ export async function verifyHardwareGpu(page) {
 }
 
 async function main() {
+  requireOwnSession();
   const simBundleJs = buildSimFrcBundle();
 
   const browser = await chromium.launch({

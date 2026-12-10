@@ -10,7 +10,7 @@
 //   - Each section is encoded on its own, then cross-faded into one file (ffmpeg xfade).
 // Headless Chromium on the hardware GPU (checked, never SwiftShader); never the user's desktop or running app.
 //
-//   node apps/docs/scripts/capture-showcase.mjs [--only plug,see,...] [--keep] [--cut speed,full,...]
+//   scripts/headless.sh node apps/docs/scripts/capture-showcase.mjs [--only plug,see,...] [--keep] [--cut speed,full,...]
 // --only records those Atlas sections (sections/<name>.mp4); --cut builds those cuts (showcase-cuts.mjs) from the
 // recorded sections, each laid on its song: promo/<cut>/<cut>.mp4 (1080p60), <cut>-720p.mp4, <cut>-silent.mp4 and
 // CLAIMS.md. With neither, every section is recorded. A cut never records an Atlas section; its turntable shots are
@@ -22,6 +22,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { dirname, join, resolve } from "node:path";
 import { CUTS, grantOf } from "./showcase-cuts.mjs";
 import { fileURLToPath } from "node:url";
+import { requireOwnSession } from "./own-session.mjs";
 import {
   DEMO_BOARD_ID,
   DeterministicDirector,
@@ -969,6 +970,7 @@ ${sectionOf("Not shown")}
 }
 
 async function main() {
+  requireOwnSession();
   mkdirSync(sectionsDir, { recursive: true });
   const turntableJs = buildTurntable();
   const browser = await chromium.launch({ headless: true, args: ["--use-gl=angle", "--use-angle=gl-egl", "--enable-webgl", "--ignore-gpu-blocklist"] });

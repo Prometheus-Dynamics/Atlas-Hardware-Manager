@@ -91,7 +91,7 @@ true beats, the build-to-drop rise kept (9.9 dB out, 9.8 dB in). Without a song 
 Every Atlas screen in the video is the real app on its simulated board (`atlas-ui-bridge --scene showcase`: the demo with only healthy devices on the board, the controller running Orion, and none of the demo's boards in recovery, boot ROM, offline or on a card) with the
 simulated REBUILT camera. The values on those screens (vitals, pose, timings, detections) are the simulation's,
 not measurements of a Raze: the frame around every one says SIMULATED BOARD, and the camera picture says
-"simulated camera". The simulated camera draws no figure of its own (no frame rate, time, count or score).
+"simulated camera". It draws no frame rate, time, count or score; the distance beside a tag is the drawn scene's own geometry, not a measurement.
 
 ## Not shown
 
