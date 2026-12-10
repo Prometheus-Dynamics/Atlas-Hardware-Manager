@@ -420,7 +420,13 @@ impl Flasher for SimLemnosFlasher {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
             .unwrap_or_else(|| SERIAL.to_owned());
-        is_flasher_of(Some(FLASHER_STATE), Some(&reported), target)?;
+        // The simulated board is always of the kind the image is for.
+        is_flasher_of(
+            Some(FLASHER_STATE),
+            Some(&reported),
+            Some(&target.board),
+            target,
+        )?;
         say(format!(
             "the flasher of board {} answers over Orion (state={FLASHER_STATE})",
             target.key
