@@ -10,7 +10,7 @@
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use atlas_session::Cancel;
 use sha2::{Digest, Sha256};
@@ -139,9 +139,12 @@ impl Shared {
 
     /// The board said how many bytes it holds, of how many.
     pub(crate) fn report(&self, received: u64, total: u64) {
-        self.acked.store(received, Ordering::SeqCst);
+        let grew = received > self.acked.swap(received, Ordering::SeqCst);
         let rate = lock(&self.meter).record(Instant::now(), received);
         self.progress.send_modify(|progress| {
+            if grew {
+                progress.stalled = None;
+            }
             progress.sent = received;
             progress.total = total;
             progress.rate_bytes_per_sec = rate;
@@ -151,6 +154,15 @@ impl Shared {
             ) {
                 progress.stage = Stage::Sending;
             }
+        });
+    }
+
+    /// The board has taken nothing more for `quiet`; the push keeps waiting. Orion's count in a stall can be behind
+    /// what the board already said (0 while a push has not heard), so the bytes shown do not move.
+    pub(crate) fn stalled(&self, quiet: Duration) {
+        self.progress.send_modify(|progress| {
+            progress.stalled = Some(quiet);
+            progress.rate_bytes_per_sec = 0;
         });
     }
 
@@ -167,6 +179,7 @@ impl Shared {
                     count,
                     reason: reason.clone(),
                 });
+                progress.stalled = None;
                 progress.stage = Stage::Resending { reason };
             }
         });
@@ -189,6 +202,7 @@ impl Shared {
         lock(&self.meter).clear();
         self.progress.send_modify(|progress| {
             progress.rate_bytes_per_sec = 0;
+            progress.stalled = None;
             if !matches!(
                 progress.stage,
                 Stage::Committed | Stage::Failed { .. } | Stage::Cancelled
@@ -203,6 +217,7 @@ impl Shared {
         lock(&self.meter).clear();
         self.progress.send_modify(|progress| {
             progress.rate_bytes_per_sec = 0;
+            progress.stalled = None;
             if !matches!(
                 progress.stage,
                 Stage::Committed | Stage::Failed { .. } | Stage::Cancelled
@@ -273,7 +288,7 @@ impl Guard {
         io::Error::other(reason)
     }
 
-    // LOCK kept (Orion 6dea949b, crates/client/files/src/push.rs:118-122: `start_push` takes `Known { digest, size }`). The digest
+    // LOCK kept (Orion 3d0c3d26, crates/client/files/src/push.rs:123-128: `start_push` takes `Known { digest, size }`). The digest
     // is known from the first attempt, so a resend could skip this hashing pass. It stays in A17:
     // a changed source on a resend would then be caught by the board's digest check at commit
     // ("Rejected(digest)") rather than by this guard's "source changed" refusal, a change of the

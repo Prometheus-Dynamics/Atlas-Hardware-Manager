@@ -9,7 +9,7 @@ use atlas_first_flash::{
     BridgeFlash, Bytes, CallError, FLASH_STATES, FlasherBoard, INDICATOR_SET, INDICATOR_STATES,
     VERIFY,
 };
-use atlas_flash_flow::{FirstFlash, ImagePlan, StepError, Stream, WritePhase, WriteProgress};
+use atlas_flash_flow::{FirstFlash, ImagePlan, Say, StepError, Stream, WritePhase, WriteProgress};
 
 const RAW: u64 = 8_388_608;
 
@@ -98,6 +98,7 @@ impl FlasherBoard for Board {
         destination: &str,
         mut source: Box<dyn PushSource>,
         progress: &Bytes<'_>,
+        _say: &Say<'_>,
     ) -> Result<String, StepError> {
         let mut bytes = Vec::new();
         source.read_to_end(&mut bytes).unwrap();

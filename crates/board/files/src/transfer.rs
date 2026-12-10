@@ -89,12 +89,10 @@ impl SteppedTransfer<Transfer> for Stepped {
                 self.shared.report(received, size);
                 Ok(Step::Progress)
             }
-            // Orion d4010a45: a push the board has given nothing more of for a while. Orion keeps
-            // waiting and says so; so does the transfer (never given up on unless asked).
-            Ok(PushStep::Stalled { received, size, .. }) => {
-                if let Some(size) = size {
-                    self.shared.report(received, size);
-                }
+            // The board has taken nothing more for a while (Orion says so every 5 s). Orion keeps
+            // waiting; so does the transfer, and the push says it (see `Progress::stall_line`).
+            Ok(PushStep::Stalled { quiet, .. }) => {
+                self.shared.stalled(quiet);
                 Ok(Step::Progress)
             }
             Ok(PushStep::Done(transfer)) => {

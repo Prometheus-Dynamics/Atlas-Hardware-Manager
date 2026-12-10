@@ -64,12 +64,13 @@ pub type Bytes<'a> = dyn Fn(u64, u64) + Send + Sync + 'a;
 #[async_trait]
 pub trait FlasherBoard: Send + Sync {
     /// Pushes `source` to `destination` and returns the board's words with its commit. A lost session is waited for
-    /// inside the push; an `Err` is the end of it.
+    /// inside the push; an `Err` is the end of it. A board that takes nothing more for a while is told to `say`.
     async fn push(
         &self,
         destination: &str,
         source: Box<dyn PushSource>,
         progress: &Bytes<'_>,
+        say: &Say<'_>,
     ) -> Result<String, StepError>;
 
     /// Runs the Lemnos method `name` (`system.<contract>.<method>`) with `words` through the bridge,
@@ -133,8 +134,12 @@ impl<B: FlasherBoard> BridgeFlash<B> {
             ring,
             say,
             queued,
-            self.board
-                .push(&manifest_to, Box::new(Cursor::new(manifest)), &|_, _| {}),
+            self.board.push(
+                &manifest_to,
+                Box::new(Cursor::new(manifest)),
+                &|_, _| {},
+                say,
+            ),
         )
         .await;
         pushed.map_err(|error| {
@@ -170,7 +175,7 @@ impl<B: FlasherBoard> BridgeFlash<B> {
             ring,
             say,
             queued,
-            self.board.push(&image_to, Box::new(file), &writing),
+            self.board.push(&image_to, Box::new(file), &writing, say),
         )
         .await
         .map_err(|error| {

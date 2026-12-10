@@ -34,10 +34,11 @@ pub fn job_timing() -> JobTiming {
     }
 }
 
-/// How many of the session's bounds on one answer Orion's push gives the board's commit when no
-/// ceiling is set: "twelve timeouts" (LOCK: Orion 6dea949b, `crates/client/files/src/push.rs:411`,
-/// `self.timeout * 12` under `Reply::Timeout`).
-pub const COMMIT_WAIT_IN_BOUNDS: u32 = 12;
+/// How many of the session's bounds on one answer Orion's push goes with nothing more taken by a
+/// board that is heard, its commit included, when no ceiling is set (LOCK: Orion 3d0c3d26,
+/// `crates/client/files/src/push.rs:293` and `:569`, `self.timeout * GIVE_UP` under
+/// `Reply::Timeout`).
+pub const QUIET_WAIT_IN_BOUNDS: u32 = 120;
 
 /// The words for a push whose wait for one of the board's answers timed out, naming the bound that
 /// ran out and its value. `sent` of `total` bytes were held when it ran out: all of them means the
@@ -46,8 +47,8 @@ pub const COMMIT_WAIT_IN_BOUNDS: u32 = 12;
 ///
 /// - [`AnswerBound::Alive`]: the board was still heard from, and one answer took longer than the
 ///   commit ceiling ([`BOARD_COMMIT_CEILING`], unless the session set another).
-/// - [`AnswerBound::Each`]: the session's own bound on each answer ran out (a step that waits under
-///   the short bound, not the ceiling).
+/// - [`AnswerBound::Each`]: the session's own bound on each answer ran out, [`QUIET_WAIT_IN_BOUNDS`]
+///   times over (a step that waits under the short bound, not the ceiling).
 #[must_use]
 pub fn ceiling_reason(sent: u64, total: u64, bound: AnswerBound) -> String {
     match bound {
@@ -65,14 +66,14 @@ pub fn ceiling_reason(sent: u64, total: u64, bound: AnswerBound) -> String {
         }
         AnswerBound::Each(bound) => {
             let each = words::duration(bound);
+            let quiet = words::duration(bound.saturating_mul(QUIET_WAIT_IN_BOUNDS));
             if sent >= total {
-                let commit = words::duration(bound.saturating_mul(COMMIT_WAIT_IN_BOUNDS));
                 format!(
-                    "the board did not answer the commit of all {total} bytes within {commit} ({COMMIT_WAIT_IN_BOUNDS} times {each}, the bound on each answer); the push ended without the board's answer"
+                    "the board did not answer the commit of all {total} bytes within {quiet} ({QUIET_WAIT_IN_BOUNDS} times {each}, the bound on each answer); the push ended without the board's answer"
                 )
             } else {
                 format!(
-                    "the board did not answer within {each}, the bound on each answer, before all {total} bytes were in ({sent} held)"
+                    "the board took no more of the file for {quiet} ({QUIET_WAIT_IN_BOUNDS} times {each}, the bound on each answer) before all {total} bytes were in ({sent} held)"
                 )
             }
         }
@@ -106,7 +107,7 @@ mod tests {
         let each = AnswerBound::Each(Duration::from_millis(400));
         let short = ceiling_reason(10, 10, each);
         assert!(
-            short.contains("within 4.8 s (12 times 400 ms, the bound on each answer)"),
+            short.contains("within 48 s (120 times 400 ms, the bound on each answer)"),
             "{short}"
         );
         assert!(
@@ -115,7 +116,7 @@ mod tests {
         );
         let early = ceiling_reason(4, 10, each);
         assert!(
-            early.contains("within 400 ms") && early.contains("(4 held)"),
+            early.contains("for 48 s") && early.contains("(4 held)"),
             "{early}"
         );
     }

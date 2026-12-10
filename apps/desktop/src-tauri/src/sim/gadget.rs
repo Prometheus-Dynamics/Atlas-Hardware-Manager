@@ -456,6 +456,7 @@ impl FlasherBoard for SimLemnosBoard {
         destination: &str,
         mut source: Box<dyn PushSource>,
         progress: &Bytes<'_>,
+        _say: &Say<'_>,
     ) -> Result<String, StepError> {
         let total = source
             .seek(std::io::SeekFrom::End(0))

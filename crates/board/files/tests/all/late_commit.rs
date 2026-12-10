@@ -124,7 +124,20 @@ async fn a_commit_held_past_twelve_bounds_still_ends_committed() {
     )
     .await
     .expect("the push starts");
+    // Nothing moves while the board checks the file: the push says so, in the board's own state, until it ends.
+    let mut progress = push.watch();
+    let quiet = tokio::time::timeout(DEADLINE, progress.wait_for(|p| p.stalled.is_some()))
+        .await
+        .expect("a push the board is quiet about says so")
+        .expect("the push is running")
+        .clone();
+    assert_eq!(quiet.sent, quiet.total, "{quiet:?}");
+    assert_eq!(
+        quiet.stall_line().as_deref(),
+        Some("The board is checking the file (5 s).")
+    );
     let ended = ended(&push, || held.answered()).await;
+    assert_eq!(ended.stall_line(), None, "{ended:?}");
     let elapsed = began.elapsed();
     eprintln!(
         "late commit: {:?} after {elapsed:?}, held commits answered {}",

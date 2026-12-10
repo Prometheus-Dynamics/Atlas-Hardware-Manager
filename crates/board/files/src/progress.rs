@@ -56,6 +56,9 @@ pub struct Progress {
     /// Whether the file was begun again from its start, and why. Durable: it is set when the
     /// push restarts and stays set to the end, after the stage has moved on to sending.
     pub restart: Option<Restart>,
+    /// How long the board has taken nothing more, once that is worth saying (Orion says it every 5 s). The push
+    /// keeps waiting. Cleared when the board's count grows, and when the push waits for a lost session or ends.
+    pub stalled: Option<Duration>,
 }
 
 /// A restart of a push from its start, kept as a fact of the push rather than a stage it passes
@@ -78,7 +81,23 @@ impl Progress {
             total,
             rate_bytes_per_sec: 0,
             restart: None,
+            stalled: None,
         }
+    }
+
+    /// What to say of a push the board has taken nothing more of for a while: it is busy, or it has the whole file
+    /// and is checking it. `None` while the bytes move.
+    #[must_use]
+    pub fn stall_line(&self) -> Option<String> {
+        let quiet = self.stalled?.as_secs();
+        Some(if self.total > 0 && self.sent >= self.total {
+            format!("The board is checking the file ({quiet} s).")
+        } else {
+            format!(
+                "The board is busy: no progress for {quiet} s, {} of {} bytes there. Still waiting.",
+                self.sent, self.total
+            )
+        })
     }
 }
 
@@ -127,6 +146,25 @@ mod tests {
         assert_eq!(meter.record(start + Duration::from_millis(100), 1000), 0);
         // 2000 bytes over 1 s.
         assert_eq!(meter.record(start + Duration::from_secs(1), 2000), 2000);
+    }
+
+    #[test]
+    fn a_stall_says_the_board_is_busy_or_checking() {
+        let mut push = Progress::queued(1000);
+        assert_eq!(push.stall_line(), None);
+        push.sent = 400;
+        push.stalled = Some(Duration::from_millis(10_200));
+        assert_eq!(
+            push.stall_line().as_deref(),
+            Some(
+                "The board is busy: no progress for 10 s, 400 of 1000 bytes there. Still waiting."
+            )
+        );
+        push.sent = 1000;
+        assert_eq!(
+            push.stall_line().as_deref(),
+            Some("The board is checking the file (10 s).")
+        );
     }
 
     #[test]

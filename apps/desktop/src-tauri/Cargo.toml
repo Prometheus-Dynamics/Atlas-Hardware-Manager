@@ -84,7 +84,7 @@ atlas-topics = { path = "../../../crates/board/topics" }
 atlas-usb-gateway = { path = "../../../crates/board/usb-gateway" }
 # The in-process local server finds the microcontrollers on this computer's USB serial ports by their hello
 # (src/mcu.rs, the coordinator's MCU ruling 2026-12-05).
-orion = { workspace = true, features = ["local-server-devices"] }
+orion = { workspace = true, features = ["local-server-devices", "board-config"] }
 # The flash flow: the image reader, the Rockchip boot ROM loader on a USB bus, the disk writer.
 async-trait = "0.1"
 atlas-disk = { path = "../../../crates/flash/disk" }

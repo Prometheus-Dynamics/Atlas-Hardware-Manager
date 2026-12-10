@@ -2,7 +2,7 @@
 //! helios-api has declared them (an add-on list, a pipeline's results). The board publishes its add-on list once as
 //! it starts, and again only on a change; a subscriber that asked first must read that first list.
 //!
-//! Orion b23b6c57 (in the pin, 6dea949b): a subscriber told Waiting reads its ring from the start once the topic is
+//! Orion b23b6c57 (in the pin, 3d0c3d26): a subscriber told Waiting reads its ring from the start once the topic is
 //! declared. Before it, the subscriber attached at the ring's head when it next pumped, and lost what was published
 //! meanwhile: here, the only list the board says.
 #![cfg(target_os = "linux")]

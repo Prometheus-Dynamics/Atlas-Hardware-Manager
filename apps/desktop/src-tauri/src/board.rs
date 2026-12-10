@@ -1589,7 +1589,7 @@ fn stage_json(stage: &Stage, file: &str) -> Value {
             false,
         ),
         Stage::WaitingForBoard { reason } => ("waiting", None, reason.clone(), false),
-        Stage::Sending { sent, total } => (
+        Stage::Sending { sent, total, .. } => (
             "sending",
             #[allow(clippy::cast_precision_loss)]
             Some(if *total == 0 {
@@ -1613,9 +1613,18 @@ fn stage_json(stage: &Stage, file: &str) -> Value {
         Stage::Failed { reason } => ("failed", None, reason.clone(), true),
         Stage::Cancelled => ("cancelled", None, String::new(), true),
     };
-    json!({ "stage": word, "percent": percent, "detail": detail, "final": done, "file": file,
+    let mut json = json!({ "stage": word, "percent": percent, "detail": detail, "final": done, "file": file,
             "sent": match stage { Stage::Sending { sent, .. } => Some(*sent), _ => None },
-            "total": match stage { Stage::Sending { total, .. } => Some(*total), _ => None } })
+            "total": match stage { Stage::Sending { total, .. } => Some(*total), _ => None } });
+    // A board that takes nothing more says so in the install's line, where a busy board's wait is said.
+    if let Stage::Sending {
+        stalled: Some(line),
+        ..
+    } = stage
+    {
+        json["busy"] = json!(line);
+    }
+    json
 }
 
 fn actions_json(actions: &[Action]) -> Value {

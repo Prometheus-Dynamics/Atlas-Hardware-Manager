@@ -118,7 +118,8 @@ export type Install = {
   stage: "preparing" | "waiting" | "sending" | "installing" | "unknown" | "done" | "failed" | "cancelled";
   percent: number | null;
   detail: string;
-  /** Set while the install waits out a busy board: the line to show in place of the stage's own. */
+  /** Set while the install waits out a busy board, or one that takes no more of the file: the line to show in
+   *  place of the stage's own. */
   busy?: string;
   final: boolean;
   /** The row's title: the image's own version, or "New slot" until the check has read it. */

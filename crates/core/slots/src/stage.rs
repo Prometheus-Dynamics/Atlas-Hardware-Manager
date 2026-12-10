@@ -14,8 +14,13 @@ pub enum Stage {
     Preparing,
     /// The board is not reachable, or the sender is waiting for it. `reason` says why.
     WaitingForBoard { reason: String },
-    /// The bundle is being sent: bytes the board has taken of the total.
-    Sending { sent: u64, total: u64 },
+    /// The bundle is being sent: bytes the board has taken of the total. `stalled` is the line to show while the
+    /// board takes nothing more.
+    Sending {
+        sent: u64,
+        total: u64,
+        stalled: Option<String>,
+    },
     /// The board is installing: percent done (when it says) and its own words.
     Installing {
         percent: Option<u8>,
@@ -48,7 +53,11 @@ impl fmt::Display for Stage {
         match self {
             Self::Preparing => f.write_str("reading the slot out of the image"),
             Self::WaitingForBoard { reason } => write!(f, "waiting for the board: {reason}"),
-            Self::Sending { sent, total } => write!(f, "sending {sent} of {total} bytes"),
+            Self::Sending {
+                stalled: Some(line),
+                ..
+            } => f.write_str(line),
+            Self::Sending { sent, total, .. } => write!(f, "sending {sent} of {total} bytes"),
             Self::Installing {
                 percent: Some(percent),
                 message,

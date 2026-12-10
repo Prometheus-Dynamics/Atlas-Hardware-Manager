@@ -86,6 +86,7 @@ impl FlasherBoard for OrionBoard {
         destination: &str,
         source: Box<dyn PushSource>,
         progress: &Bytes<'_>,
+        say: &Say<'_>,
     ) -> Result<String, StepError> {
         let push = atlas_files::submit(&self.kind, &self.jobs, &self.handle, destination, source)
             .await
@@ -96,9 +97,18 @@ impl FlasherBoard for OrionBoard {
             })?;
         let mut changes = push.watch();
         let mut running = Running(Some(push));
+        // The log gets a line when the board goes quiet and when it has the whole file, not one every 5 s.
+        let mut told = None;
         loop {
             let now = changes.borrow_and_update().clone();
             progress(now.sent, now.total);
+            let quiet = now.stalled.map(|_| now.sent >= now.total);
+            if quiet != told {
+                if let Some(line) = now.stall_line() {
+                    say(line);
+                }
+                told = quiet;
+            }
             match now.stage {
                 Stage::Committed => {
                     // Taken out, so the guard does not cancel a push that ended.

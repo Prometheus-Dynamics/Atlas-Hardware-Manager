@@ -649,6 +649,7 @@ impl InstallKind {
                         Stage::Sending {
                             sent: progress.sent,
                             total: progress.total.max(size),
+                            stalled: progress.stall_line(),
                         },
                     );
                 }
