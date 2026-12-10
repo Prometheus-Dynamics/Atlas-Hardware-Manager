@@ -51,7 +51,7 @@ be rerun: their frames and generator were not recorded. Eidos is measuring repla
 
 ## Music
 
-Song "Into the Night" by Creo, https://youtu.be/pTaMImXesvA (212 s; Creo's Bandcamp, creo-music.com, released
+Song "Into the Night" by Creo, https://youtu.be/pTaMImXesvA (211.5 s; on Creo's Bandcamp, creo-music.com, released
 2025-06-01). The user chose it (coordinator, 2026-12-09). The terms, as the coordinator read them from the song's
 video: it may be used in monetized YouTube videos alongside your own original content if this attribution is
 included: Song "Into the Night" by Creo, https://youtu.be/pTaMImXesvA. The audio or visuals may not be re-uploaded
@@ -59,8 +59,12 @@ by themselves.
 
 - The closing card carries that line, small (`CREDIT` in `capture-showcase.mjs`). **Whoever uploads the video puts
   the same line in its description:** Song "Into the Night" by Creo, https://youtu.be/pTaMImXesvA
-- The file is the artist's own (Bandcamp purchase supplied by the user; source and sha256 in coord/downloads.md),
-  never audio taken from YouTube.
+- The file is the audio of that YouTube video (format 251, Opus 48 kHz stereo, ~132 kbit/s, sha256
+  061c5115…13aebe), fetched by the coordinator with yt-dlp on the user's instruction ("it's free to use. Just yoink
+  it."); source and hash in coord/downloads.md. It is decoded to PCM once, so the only lossy step after it is the
+  video's own AAC (320 kbit/s).
+- The excerpt used: 39.61 s to 117.86 s of the song (41 bars at 126.05 BPM). It opens in the breakdown, builds over
+  the hardware shots, and its drop (52.87 s in the song) is the first frame of the Raze race, 13.26 s into the video.
 - `showcase-silent.mp4` is the same cut with no audio, for uses the terms do not cover.
 
 ## Timing

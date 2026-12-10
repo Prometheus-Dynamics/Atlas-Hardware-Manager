@@ -5,8 +5,8 @@
 
 Finds the beats (librosa's tracker), groups them into 4/4 bars on the phase whose beats carry the most onset
 strength (the downbeats), measures each bar's loudness, and picks the run of `bars` whole bars whose bar
-`drop-bar` (counted from 0) has the biggest rise in loudness over the four bars before it: the build lands on that
-bar. The cut takes each section's start and end from those downbeat times, so its cuts stay on the song's bars even
+`drop-bar` (counted from 0) is the song's drop: the first of four bars at its full level after a build at least
+4 dB quieter (the deepest such build), so the build lands on that bar. The cut takes each section's start and end from those downbeat times, so its cuts stay on the song's bars even
 where the tempo drifts.
 
 Writes {tempo, bar_s, start_s, end_s, downbeats (seconds from the excerpt's start, bars + 1 of them), drop_s, ...}.
@@ -72,17 +72,33 @@ def analyse(path: str, bars: int, drop_bar: int) -> dict:
         [20 * np.log10(rms[(rms_t >= a) & (rms_t < b)].mean() + 1e-9) for a, b in zip(downbeats[:-1], downbeats[1:])]
     )
 
+    # The drop: the first bar of a run of four at the song's full level (within 3 dB of its loud bars, the 90th
+    # percentile) after four bars at least 4 dB quieter, the build. Of those, the deepest build wins. Only when the
+    # song has none, the biggest rise over the four bars before.
+    full = float(np.percentile(loud, 90))
     best = None
     for start in range(0, len(downbeats) - bars - 1):
         drop = start + drop_bar
         if drop < 4 or drop + 4 > len(loud):
             continue
-        rise = loud[drop : drop + 4].mean() - loud[drop - 4 : drop].mean()
-        if best is None or rise > best[1]:
-            best = (start, rise)
+        build = loud[drop - 4 : drop].mean()
+        if loud[drop : drop + 4].min() >= full - 3 and build <= full - 4:
+            depth = full - build
+            if best is None or depth > best[1]:
+                best = (start, depth)
+    if best is None:
+        for start in range(0, len(downbeats) - bars - 1):
+            drop = start + drop_bar
+            if drop < 4 or drop + 4 > len(loud):
+                continue
+            rise = loud[drop : drop + 4].mean() - loud[drop - 4 : drop].mean()
+            if best is None or rise > best[1]:
+                best = (start, rise)
     if best is None:
         raise SystemExit(f"{path}: no {bars}-bar excerpt with a drop at bar {drop_bar}")
-    start, rise = best
+    start, _ = best
+    drop = start + drop_bar
+    rise = loud[drop : drop + 4].mean() - loud[drop - 4 : drop].mean()
     marks = downbeats[start : start + bars + 1]
     return {
         "song": path,
