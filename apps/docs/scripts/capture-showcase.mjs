@@ -26,6 +26,7 @@ import { requireOwnSession } from "./own-session.mjs";
 import {
   DEMO_BOARD_ID,
   DeterministicDirector,
+  SIM_FIGURES_CSS,
   buildSimFrcBundle,
   enableBoardVision,
   mountSimCamera,
@@ -68,7 +69,7 @@ const LAYOUT = { cardX: 160, cardY: 22, cardW: 1600, hdrH: 32, vpW: 1600, vpH: 9
 // The showcase moves a little quicker than the walkthroughs (which teach one action each), and holds every result.
 const PACE = { move: 0.62, hold: 0.5 };
 // A cut (showcase-cuts.mjs) is laid on its song's bars: every shot is a whole or half number of bars, every cut
-// lands on one of the song's downbeats or half-bar lines, and the drop shot's first frame is the song's drop.
+// lands on one of the song's downbeats, half-bar or beat lines, and the drop shot's first frame is the song's drop.
 // The cut being built: its song's attribution goes on the closing card.
 let CUT = null;
 const ACCENT = "#e5484d";
@@ -305,7 +306,7 @@ function npuHtml(t) {
  */
 async function liveFeed(page, baseUrl, sim, { controls = false } = {}) {
   await startLiveTags(page, baseUrl);
-  await page.addStyleTag({ content: ".annot-svg, .ml-svg, [data-stage-rates] { display: none !important; }" });
+  await page.addStyleTag({ content: SIM_FIGURES_CSS });
   if (!controls) await page.locator('button[title="Collapse controls panel"]').first().click();
   await mountSimCamera(page, sim, "apriltag");
   await page.waitForTimeout(300);
@@ -346,16 +347,11 @@ const SECTIONS = [
     run: async (page, dir, baseUrl, sim) => {
       await liveFeed(page, baseUrl, sim);
       await dir.begin(700, 420);
-      dir.beat(1, 3, "The live camera, every AprilTag found on the REBUILT field");
+      dir.beat(1, 2, "The live camera, every AprilTag found on the REBUILT field");
       await dir.holdFrames(80, { motion: true });
-      dir.beat(2, 3, "Switch pipelines live: now game pieces and robots");
+      dir.beat(2, 2, "Switch pipelines live: now game pieces and robots");
       const activate = page.locator('[data-workspace="pipelines"] .pipe-list button', { hasText: /Activate/i }).first();
       await dir.focusAndClick(activate, "Activate", clickOpts({ revealFrames: 70, beforeClick: () => page.evaluate(() => window.__pdFrcSim?.switchMode("ai-models")) }));
-      dir.beat(3, 3, "Open the graph, turn on the heatmap: every step's time per frame");
-      await dir.focusAndClick(page.locator('[data-pipe-mode="graph"]'), "Graph", clickOpts({ revealFrames: 24 }));
-      const heat = page.locator('[data-workspace="pipelines"] button', { hasText: /^Heat$/ }).first();
-      await heat.waitFor({ state: "visible", timeout: 8000 }).catch(() => {});
-      await dir.focusAndClick(heat, "Heatmap", clickOpts({ revealFrames: 90 }));
     },
   },
   {
@@ -804,7 +800,7 @@ function planOf(name, cut) {
   let at = 0;
   let drop = null;
   const shots = cut.shots.map((s) => {
-    if (!(s.bars > 0) || !Number.isInteger(s.bars * 2)) throw new Error(`${name}: ${s.shot ?? s.rec} has ${s.bars} bars (whole or half only)`);
+    if (!(s.bars > 0) || !Number.isInteger(s.bars * 4)) throw new Error(`${name}: ${s.shot ?? s.rec} has ${s.bars} bars (whole, half or quarter only)`);
     if (s.drop) {
       if (drop !== null || !Number.isInteger(at)) throw new Error(`${name}: one drop, on a whole bar`);
       drop = at;
@@ -819,8 +815,8 @@ function planOf(name, cut) {
 }
 
 /**
- * Builds cut `name` (showcase-cuts.mjs) on its song. The bar lines are the song's own downbeats (half bars halfway
- * between two), frame-rounded from the excerpt's start so rounding never adds up; the song is laid under it from its
+ * Builds cut `name` (showcase-cuts.mjs) on its song. The bar lines are the song's own downbeats (half bars and
+ * beats evenly between two), frame-rounded from the excerpt's start so rounding never adds up; the song is laid under it from its
  * excerpt's first downbeat: a 0.3 s fade in, the last bar faded out, one gain to -14 LUFS (the level YouTube plays
  * at, less where the true peak would pass -1 dBTP). Beside it: a copy with no audio, and a 720p copy.
  */
@@ -955,8 +951,8 @@ YouTube only**: anywhere else takes the silent copy, or Creo's leave.
 ${M.tempo} BPM from the song's bars (the beat tracker: ${M.tracker_tempo}), a bar every ${M.bar_s} s. The excerpt is
 ${M.start_s} s to ${M.end_s} s of the song (${M.bars} bars); its drop, the first of four full-level bars after the
 deepest build (+${M.drop_rise_db} dB), is ${M.drop_s} s into the excerpt, ${(M.start_s + M.drop_s).toFixed(2)} s into the song.
-The drop shot's first frame is at ${info.dropAt.toFixed(3)} s. Every cut lands on one of the song's downbeats or half-bar
-lines (frame-rounded); the audio fades in over 0.3 s and out over the last bar, with one gain of ${info.gain.toFixed(2)} dB
+The drop shot's first frame is at ${info.dropAt.toFixed(3)} s. Every cut lands on one of the song's downbeats, half-bar or
+beat lines (frame-rounded); the audio fades in over 0.3 s and out over the last bar, with one gain of ${info.gain.toFixed(2)} dB
 (to -14 LUFS, less where the true peak would pass -1 dBTP). Length ${info.seconds.toFixed(2)} s.
 
 | Starts | Shot | Bars | Length | Played at | |

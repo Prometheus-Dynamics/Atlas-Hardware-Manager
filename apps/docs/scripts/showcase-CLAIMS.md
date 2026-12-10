@@ -24,7 +24,7 @@ frames", and the desktop race) could not be rerun and are gone from the video an
 | 100 Mbps Ethernet with passive PoE | Hardware, RJ45 callout | `apps/docs/src/pages/hardware.ts:57` |
 | 2× locking USB-C · 1× USB-A | Hardware, USB callout | `apps/docs/src/pages/hardware.ts:58` |
 | 9-axis IMU | Hardware, inside callout | `apps/docs/src/pages/hardware.ts:52` ("Integrated 9-axis IMU (accelerometer, gyroscope, magnetometer)") |
-| "Tags and their pose in 1.24 ms" | Speed, first race headline | RESULTS.md, raze2, corpus-1280x800, "Eidos + pose": AVG 1.241 ms. |
+| "Tags and their pose in 1.24 ms" | Speed, first race headline | RESULTS.md, raze2, corpus-1280x800, "Eidos + pose": AVG 1.241 ms. Still so for the newer Eidos (Eidos, 2026-12-10): tags + pose on the board's aarch64 build over all 200 frames is 4,246,898 instructions a frame at `983e9698` and 4,247,535 at the revision the board image pins (`5a8c06e2`, HeliOS `devices/products/helios-raze/gaia.lock`), 0.015 % more, with the same 371 tags and poses. |
 | Raze, one core, 1280 × 800, same frames: Eidos + pose 805 fps (1.24 ms), AprilTag 3.4.5 + pose 21 fps (48.05 ms), OpenCV 5.0.0 + pose 13 fps (78.43 ms); "39× AprilTag 3.4.5 · 63× OpenCV 5.0.0" | Speed, first race | RESULTS.md, raze2, corpus-1280x800: "Eidos + pose" 1.241 ms, 805 fps; "AprilTag 3.4.5 + estimate_tag_pose" 48.051 ms, 21 fps; "OpenCV 5.0.0 ArUco + solvePnP IPPE_SQUARE" 78.430 ms, 13 fps. 48.051 / 1.241 = 38.7; 78.430 / 1.241 = 63.2. |
 | "Detection alone, no pose: NAPA v0.6.2 1.14 ms · Eidos 1.19 ms" | Speed, first race, under the badge | RESULTS.md headline, 1280x800, Raze #2: NAPA v0.6.2 (no pose) 1.14; Eidos 1.19. |
 | "The same detectors on SystemCore"; SystemCore, one core, 1280 × 800, same frames: Eidos + pose 829 fps (1.21 ms), AprilTag 3.4.5 + pose · its stock library 21 fps (46.53 ms), OpenCV 5.0.0 + pose 13 fps (77.50 ms); "39× AprilTag 3.4.5 · 64× OpenCV 5.0.0" | Speed, second race | RESULTS.md, systemcore, corpus-1280x800: "Eidos + pose" 1.207 ms, 829 fps; "AprilTag 3.4.5 + estimate_tag_pose" 46.528 ms, 21 fps; "OpenCV 5.0.0 ArUco + solvePnP IPPE_SQUARE" 77.503 ms, 13 fps. 46.528 / 1.207 = 38.5; 77.503 / 1.207 = 64.2. "Its stock library": RESULTS.md Checks, "SystemCore's stock AprilTag library is 3.4.5". The Raze case model is veiled during this race, so it is never shown as SystemCore. |
@@ -39,7 +39,6 @@ frames", and the desktop race) could not be rerun and are gone from the video an
 | "Live vitals, and the 3D model follows the board's IMU" | Shown in the capture (Board > Overview). Docs: `hardware.ts:52`. |
 | "The live camera, every AprilTag found on the REBUILT field" | Shown in the capture: the simulated REBUILT camera (`apps/docs/scripts/sim-frc-camera.mjs`, official field CAD and 2026 tag map). |
 | "Switch pipelines live: now game pieces and robots" | Shown in the capture (Activate on the second stored pipeline). |
-| "Open the graph, turn on the heatmap: every step's time per frame" | Shown in the capture (Graph, Heat). |
 | "The robot on the field, placed from the tags it sees" | Shown in the capture: a live AprilTag pipeline on the simulated board, Results > 3D Field. |
 | "Step through viewpoints: robot, tag, camera" | Shown in the capture. |
 | "The same field from the camera's own place" | Shown in the capture: Results > 3D Field, Camera POV. |

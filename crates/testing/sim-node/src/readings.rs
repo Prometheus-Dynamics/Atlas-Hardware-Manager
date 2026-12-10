@@ -1519,8 +1519,6 @@ impl Control {
         }
     }
 
-    /// Enables an opt-in device from [`OPTIONAL_DEVICES`] (for example `"stats"`, `"cam0"` or `"ring"`).
-    /// Listed on the next tick.
     /// Makes the `imu` device sweep (see [`ImuSweep`]), or sway again with `None`. From the next tick.
     pub fn imu_sweep(&self, sweep: Option<ImuSweep>) {
         if let Ok(mut held) = self.sweep.lock() {
@@ -1532,6 +1530,8 @@ impl Control {
         self.sweep.lock().ok().and_then(|held| *held)
     }
 
+    /// Enables an opt-in device from [`OPTIONAL_DEVICES`] (for example `"stats"`, `"cam0"` or `"ring"`).
+    /// Listed on the next tick.
     pub fn enable(&self, device: &str) {
         if let Ok(mut enabled) = self.enabled.lock() {
             enabled.insert(device.to_owned());

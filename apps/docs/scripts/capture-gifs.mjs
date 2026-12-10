@@ -868,11 +868,18 @@ export async function startLiveDepth(page) {
   await ws.locator('[data-depth-status="live"]').waitFor({ state: "visible", timeout: 15000 });
 }
 
+/** Hides what the simulated board makes up about its own speed and scores (step times, rates, confidences), so a figure
+ *  it invents never reads as a measurement; and what the app draws of its feed, a test card, under the simulated camera. */
+export const SIM_FIGURES_CSS = `
+  .annot-svg, .ml-svg, [data-stage-rates] { display: none !important; }
+  [data-ml-timing], [data-pipeline-timing], [data-pipeline-processing], .ml-bar-pct, .ms-pill, .insp-timing-card,
+  .heat-stats, .heat-bar-row > span, .canvas-legend > .faint { visibility: hidden !important; }`;
+
 /** The board's AprilTag pipeline really running, its camera view under the simulated REBUILT camera. What the app
  *  draws of the simulated board's own feed, a test card, is hidden with it: it says nothing of the picture shown. */
 async function liveView(page, baseUrl, simBundleJs, vision) {
   await startLiveTags(page, baseUrl, vision);
-  await page.addStyleTag({ content: ".annot-svg, .ml-svg, [data-stage-rates] { display: none !important; }" });
+  await page.addStyleTag({ content: SIM_FIGURES_CSS });
   await mountSimCamera(page, simBundleJs, "apriltag");
   await page.waitForTimeout(300);
 }
@@ -975,7 +982,7 @@ const SCENARIOS = [
     simMode: "apriltag",
     run: async (page, dir, baseUrl, simBundleJs) => {
       await liveView(page, baseUrl, simBundleJs, { styx: true });
-      const exposure = page.locator('[data-workspace="pipelines"] .cam-ctl-row', { hasText: /exposure/i }).locator('input[type="range"]').first();
+      const exposure = page.locator('[data-workspace="pipelines"] .cam-ctl-range input.sc-range[aria-label*="exposure" i]').first();
       await exposure.scrollIntoViewIfNeeded({ timeout: 15000 });
       const [low, high] = [2000, 7500];
       await exposure.fill(String(low));
@@ -1055,7 +1062,7 @@ const SCENARIOS = [
       dir.beat(1, 2, "Inspect the compiled vision DAG inside Graph Editor");
       await dir.holdFrames(42, { motion: true });
 
-      dir.beat(2, 2, "Enable Heatmap to highlight per-node µs timing budgets");
+      dir.beat(2, 2, "Turn on Heat: each step is coloured by its share of the frame");
       const heatBtn = page.locator('[data-workspace="pipelines"] button', { hasText: /^Heat$/ }).first();
       await dir.focusAndClick(heatBtn, "Microsecond Heatmap", { zoom: 1.48, moveFrames: 26, preHoldFrames: 36, revealFrames: 88 });
     },
@@ -1303,6 +1310,8 @@ const SCENARIOS = [
     badge: "CALIBRATION · 3D WPILIB FLU CAMERA MOUNT",
     hasRealTimeAnim: true,
     run: async (page, dir, baseUrl) => {
+      // A mount is kept for a camera of the board's Styx: with none, Save stays off.
+      await enableBoardVision(baseUrl, { styx: true });
       await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=calibration`);
       await page.waitForSelector('[data-workspace="calibration"] canvas', { timeout: 15000 });
       await page.waitForTimeout(700);
@@ -1325,6 +1334,7 @@ const SCENARIOS = [
 
       dir.beat(2, 2, "Save calibrated FLU mount extrinsics directly onto Raze");
       const saveBtn = page.locator('[data-workspace="calibration"] button', { hasText: /Save on/i }).first();
+      await page.locator("[data-calib-mount-save]:enabled").waitFor({ timeout: 10000 });
       if (await saveBtn.count()) {
         await dir.focusAndClick(saveBtn, "Save Mount to Board", { zoom: 1.45, moveFrames: 24, preHoldFrames: 34, revealFrames: 68 });
       } else {
@@ -1340,17 +1350,37 @@ const SCENARIOS = [
     simMode: "apriltag",
     hasRealTimeAnim: true,
     run: async (page, dir, baseUrl, simBundleJs) => {
-      await page.goto(`${baseUrl}/#/dashboard`);
+      await page.goto(`${baseUrl}/#/devices`);
       await waitAppReady(page);
+      // A team's own pages: widgets on readings the simulated board really has.
+      await page.evaluate((boardId) => {
+        const w = (id, kind, title, sourceKey, col, row, width, h, more) => ({ id, kind, title, boardId, sourceKey, col, row, w: width, h, ...more });
+        const pages = [
+          { id: "drive", name: "Drive", cols: 12, rows: 8, widgets: [
+            w("g-wind", "compass", "Wind", "lemnos.vane0:angle", 1, 1, 4, 5, { unit: "°", min: -180, max: 180, color: "#38bdf8" }),
+            w("g-temp", "gauge", "Temperature", "lemnos.gauge1:temperature", 5, 1, 4, 5, { unit: "°C", min: 0, max: 60, warn: 45, color: "#f59e0b" }),
+            w("g-imu", "imu", "3D IMU Attitude", "imu:3d", 9, 1, 4, 5, { color: "#a855f7" }),
+            w("g-accel", "chart", "Acceleration", "lemnos.unit3:accel_x", 1, 6, 8, 3, { unit: "m/s²", min: -2, max: 2, color: "#e5484d" }),
+            w("g-press", "bar", "Pressure", "lemnos.gauge1:pressure", 9, 6, 4, 3, { unit: "kPa", min: 90, max: 110, color: "#10b981" }),
+          ] },
+          { id: "vision", name: "Vision", cols: 12, rows: 8, widgets: [
+            w("g-cam", "camera", "Front Camera", "camera:0", 1, 1, 8, 8, { color: "#38bdf8" }),
+            w("g-speed", "chart", "Wind Speed", "lemnos.vane0:speed", 9, 1, 4, 4, { unit: "m/s", color: "#38bdf8" }),
+            w("g-temp2", "gauge", "Temperature", "lemnos.gauge1:temperature", 9, 5, 4, 4, { unit: "°C", min: 0, max: 60, warn: 45, color: "#f59e0b" }),
+          ] },
+        ];
+        localStorage.setItem("atlas.elastic.pages.v3", JSON.stringify(pages));
+      }, DEMO_BOARD_ID);
+      await page.goto(`${baseUrl}/#/dashboard`);
       await page.locator("button", { hasText: /^Vision$/ }).first().waitFor({ state: "visible", timeout: 12000 });
       await mountSimCamera(page, simBundleJs, "apriltag");
       await page.waitForTimeout(450);
       await dir.begin(640, 360);
 
-      dir.beat(1, 2, "Live drive pose, gyro and bus power widgets");
+      dir.beat(1, 2, "A page of widgets on one board's live readings");
       await dir.holdFrames(48);
 
-      dir.beat(2, 2, "Switch to the Vision dashboard for live camera & pose charts");
+      dir.beat(2, 2, "Switch to the Vision page: camera, chart and gauge");
       const visionTab = page.locator("button", { hasText: /^Vision$/ }).first();
       await dir.focusAndClick(visionTab, "Vision Dashboard", { zoom: 1.46, moveFrames: 26, preHoldFrames: 36, revealFrames: 88 });
     },
@@ -1361,6 +1391,12 @@ const SCENARIOS = [
     badge: "LED STUDIO · 16-LED RING AUTHORING",
     hasRealTimeAnim: true,
     run: async (page, dir, baseUrl) => {
+      // The simulated board has no LED ring unless told to: without one, Apply is refused.
+      await bridgeCall(baseUrl, "sim.node", { enable_device: "ring" });
+      for (let i = 0; !(await bridgeCall(baseUrl, "board.ring.get", { id: DEMO_BOARD_ID }).catch(() => null)); i++) {
+        if (i === 100) throw new Error("the demo board never listed its LED ring");
+        await new Promise((r) => setTimeout(r, 150));
+      }
       await page.goto(`${baseUrl}/#/leds`);
       await waitAppReady(page);
       await page.locator(".main button", { hasText: /^Rainbow Wave$/ }).first().waitFor({ state: "visible", timeout: 12000 });
@@ -1500,6 +1536,7 @@ async function main() {
   if (selected.length === 0) throw new Error(`No scenarios matched --only=${onlyArg}`);
 
   const results = [];
+  const failed = [];
   try {
     for (const scenario of selected) {
       console.log(`\n▶ Recording ${scenario.name}.gif (hardware GPU, ${FPS} FPS)...`);
@@ -1526,6 +1563,12 @@ async function main() {
       try {
         await scenario.run(atlasPage, dir, bridge.url, simBundleJs);
         for (let i = 0; i < END_HOLD_FRAMES; i++) await dir.stepFrame();
+      } catch (error) {
+        // The others are still recorded; this one keeps the picture it had, and the run ends non-zero.
+        console.error(`  ✗ ${scenario.name}: ${error.message.split("\n").slice(0, 4).join(" ")}`);
+        failed.push(scenario.name);
+        rmSync(workDir, { recursive: true, force: true });
+        continue;
       } finally {
         await atlasCtx.close();
         bridge.stop();
@@ -1580,6 +1623,7 @@ async function main() {
   console.log(`Total: ${results.length} GIFs, ${(total / (1024 * 1024)).toFixed(2)} MB`);
   // The stills the app shows in place of the GIFs it does not ship (gif-posters.py).
   execFileSync("python3", [join(__dirname, "gif-posters.py"), outDir], { stdio: "inherit" });
+  if (failed.length > 0) throw new Error(`not recorded: ${failed.join(", ")}`);
 }
 
 // The showcase (capture-showcase.mjs) imports the engine above; only a direct run records the GIFs.

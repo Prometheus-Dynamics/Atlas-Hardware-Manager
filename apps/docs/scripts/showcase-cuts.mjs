@@ -8,7 +8,7 @@
 //                                            as fast as it must be to fill its bars (0.75 to 2 times, else refused).
 // `view: [x, y, zoom, x, y, zoom]` on a turntable shot is a close-up: the 1920 by 1080 point in the middle of the
 // picture and how near, where the shot starts and where it ends.
-// `bars` may be a half bar (the cut lands on the song's half-bar line). `drop: true` marks the shot whose first frame
+// `bars` may be a half bar or one beat, a quarter (the cut lands on the song's half-bar or beat line). `drop: true` marks the shot whose first frame
 // is the song's drop: it must start on a whole bar. Each cut's song carries its attribution, as the song's own video
 // grants it (CLAIMS, Music); `read` is the date its terms were read there.
 
@@ -83,14 +83,29 @@ export const CUTS = {
     ],
   },
   // 2. THE FULL RUN: v2.3 on a new song, quicker, with what has landed since (Add-ons, Capture Diagnostics).
-  // The drop is the Raze race's first frame.
+  // The drop is the Raze race's first frame. Up to it the turning board is the spine, with one-beat glimpses of what is
+  // coming: one a bar, then two a bar in the two bars before the drop. It shows no graph: a pipeline's step times on
+  // the simulated board are figures it made up.
   full: {
     song: RED_HORIZON,
     shots: [
-      { shot: "open", from: 1.0, to: 8, bars: 3 },
-      { shot: "lens", from: 0, to: 2, bars: 1 },
-      { shot: "ports", from: 0, to: 2, bars: 1 },
-      { shot: "inside", from: 0, to: 2, bars: 1 },
+      { shot: "open", from: 1.0, to: 3.2, bars: 1 },
+      { shot: "open", from: 3.2, to: 4.7, bars: 0.75 },
+      { rec: "see", from: 0.4, to: 0.9, bars: 0.25 }, // the tags
+      { shot: "lens", from: 0, to: 1, bars: 0.5 },
+      { rec: "where", from: 2.1, to: 2.6, bars: 0.25 }, // the field
+      { shot: "lens", from: 1.4, to: 1.95, bars: 0.25 },
+      { shot: "ports", from: 0, to: 1, bars: 0.5 },
+      { rec: "depth", from: 3.9, to: 4.4, bars: 0.25 },
+      { shot: "ports", from: 1.4, to: 1.95, bars: 0.25 },
+      { shot: "inside", from: 0.3, to: 0.8, bars: 0.25 },
+      { rec: "where", from: 5.2, to: 5.7, bars: 0.25 }, // the field from the camera's place
+      { shot: "inside", from: 1.3, to: 1.8, bars: 0.25 },
+      { rec: "depth", from: 0.3, to: 0.8, bars: 0.25 },
+      { shot: "open", from: 5.2, to: 5.75, bars: 0.25 },
+      { rec: "see", from: 3.5, to: 4, bars: 0.25 }, // the game pieces and a robot
+      { shot: "open", from: 6.2, to: 6.75, bars: 0.25 },
+      race(0.55, 1.1, 0.25), // the race's bar filling
       { ...race(0.35, 2.15, 1), drop: true },
       race(2, 3.8, 1, OURS),
       race(3.8, 5.4, 1, TIMES),
@@ -101,7 +116,7 @@ export const CUTS = {
       npu(0.9, 2.7, 1, NPU_MS),
       npu(2.7, 5.4, 1),
       { rec: "plug", bars: 3 },
-      { rec: "see", bars: 4 },
+      { rec: "see", bars: 3 },
       { rec: "where", bars: 4 },
       { rec: "depth", bars: 2 },
       { rec: "ai", bars: 2 },
@@ -124,7 +139,7 @@ export const CUTS = {
       { shot: "close", from: 0, to: 8, bars: 2.5 },
     ],
   },
-  // v2.3 as it was cut (2026-12-09), kept as a description so it can be built again.
+  // v2.3 as it was cut (2026-12-09), kept as a description so it can be built again (without its graph heatmap).
   "v2.3": {
     song: INTO_THE_NIGHT,
     shots: [
@@ -135,8 +150,8 @@ export const CUTS = {
       { shot: "race", from: 0, to: 12, bars: 6, drop: true },
       { shot: "npu", from: 0, to: 6, bars: 3 },
       { rec: "plug", bars: 3 },
-      { rec: "see", bars: 4 },
-      { rec: "where", bars: 3 },
+      { rec: "see", bars: 3 },
+      { rec: "where", bars: 4 },
       { rec: "depth", bars: 2 },
       { rec: "ai", bars: 2 },
       { rec: "setup", bars: 2 },
