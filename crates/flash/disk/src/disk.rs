@@ -121,14 +121,13 @@ pub fn check_target(disk: &Disk, expected_size: Option<u64>) -> Result<(), DiskE
 }
 
 /// The disk that was chosen is the disk that is there: the same size, and the
-/// same serial, model and USB port wherever both records have them.
+/// same serial, model and USB port. One that gave one of these when it was chosen
+/// and gives none now is not the same: what is missing is not a match.
 pub fn same_disk(now: &Disk, chosen: &Disk) -> Result<(), DiskError> {
-    let differs =
-        |a: &Option<String>, b: &Option<String>| matches!((a, b), (Some(x), Some(y)) if x != y);
     if now.size_bytes != chosen.size_bytes
-        || differs(&now.serial, &chosen.serial)
-        || differs(&now.model, &chosen.model)
-        || differs(&now.usb_port, &chosen.usb_port)
+        || now.serial != chosen.serial
+        || now.model != chosen.model
+        || now.usb_port != chosen.usb_port
     {
         return Err(DiskError::Unsafe(format!(
             "{} is not the disk that was chosen (its size, model, serial or port differs); choose it again",
@@ -152,6 +151,28 @@ pub fn check_size_choice(disk: &Disk, allow_large: bool) -> Result<(), DiskError
         )));
     }
     Ok(())
+}
+
+/// The numbers of the disks that hold the system drive (`C:`), from each volume's mounts and disks (Windows).
+///
+/// # Errors
+///
+/// The system drive is not named, or no volume says which disk it is on: every disk would look like one that does not
+/// hold the running system.
+#[cfg(any(windows, test))]
+pub fn system_disks<'a>(
+    volumes: impl Iterator<Item = (&'a [String], &'a [u32])>,
+    drive: Option<&str>,
+) -> Result<Vec<u32>, DiskError> {
+    let drive = drive.ok_or_else(|| DiskError::List("the system drive is not named".into()))?;
+    let disks: Vec<u32> = volumes
+        .filter(|(mounts, _)| mounts.iter().any(|point| point.eq_ignore_ascii_case(drive)))
+        .flat_map(|(_, disks)| disks.iter().copied())
+        .collect();
+    if disks.is_empty() {
+        return Err(DiskError::List(format!("no disk says it holds {drive}")));
+    }
+    Ok(disks)
 }
 
 /// Accepts a device path only when it names a whole disk of this system:
@@ -380,12 +401,31 @@ mod tests {
         let mut chosen_serial = card();
         chosen_serial.serial = Some("XYZ".into());
         assert!(same_disk(&other_serial, &chosen_serial).is_err());
+        assert!(
+            same_disk(&card(), &chosen_serial).is_err(),
+            "a serial that is gone is not a match"
+        );
         let mut resized = card();
         resized.size_bytes += 512;
         assert!(same_disk(&resized, &chosen).is_err());
         let mut moved = card();
         moved.usb_port = Some("2-1".into());
         assert!(same_disk(&moved, &chosen).is_err());
+    }
+
+    #[test]
+    fn a_system_drive_on_no_known_disk_lists_no_disk() {
+        let (c, d) = (["C:\\".to_string()], ["D:\\".to_string()]);
+        let of = |drive, c_disks: &[u32]| {
+            system_disks([(&c[..], c_disks), (&d[..], &[1][..])].into_iter(), drive)
+        };
+        assert_eq!(of(Some("c:\\"), &[0]).unwrap(), [0]);
+        assert!(of(None, &[0]).is_err(), "the drive is not named");
+        assert!(of(Some("C:\\"), &[]).is_err(), "its disk is not known");
+        assert!(
+            of(Some("E:\\"), &[0]).is_err(),
+            "no volume is mounted there"
+        );
     }
 
     #[test]

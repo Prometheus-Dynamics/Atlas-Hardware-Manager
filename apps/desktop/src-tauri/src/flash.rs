@@ -718,7 +718,7 @@ impl DiskWriter for PlatformWriter {
             .map_err(|error| error.to_string())?
             .into_iter()
             .find(|disk| disk.path.display().to_string() == device.address)
-            .filter(|disk| disk_size(device).is_none_or(|size| size == disk.size_bytes))
+            .filter(|disk| disk_size(device) == Some(disk.size_bytes))
             .ok_or_else(|| format!("{} is not there any more; choose it again", device.address))?;
         atlas_disk::write_disk(
             Arc::clone(&self.platform),

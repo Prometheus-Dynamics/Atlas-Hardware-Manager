@@ -49,8 +49,8 @@ atlas flash --image <file.flash> --device <serial> [--lemnos-flasher <boot set>]
 ```
 
 With `--device <serial>`, `atlas` first reads what the board says about itself over Orion (signed by its own key, no
-pin, at most 10 s), at the address the serial gives (the Lemnos flasher's address scheme), unless the board is in its
-boot ROM on this computer. `crates/tools/cli/src/flash_choice.rs` has the rules:
+pin, at most 10 s), at the address the serial gives (the Lemnos flasher's address scheme), unless the board is in USB
+boot (its boot ROM or its storage gadget) on this computer. `crates/tools/cli/src/flash_choice.rs` has the rules:
 
 - **The slot.** A board that answers as `running`, is the board named, is of the image's board and offers
   `system.slots/1` takes the image's slot through `system.slots`: `atlas slots <board> install <image>`, then
@@ -58,14 +58,16 @@ boot ROM on this computer. `crates/tools/cli/src/flash_choice.rs` has the rules:
   identity, its settings and its saved time stay. This is the pin rule's path: a board not pinned here, or answering
   with another key, is refused (exit 3) and nothing is written. The LED ring is dark while the install and the trial
   run, and put back after (below).
-- **The whole disk.** A board in its boot ROM, one that does not answer, one that answers as the Lemnos flasher, one
-  without `system.slots`, and any board with `--fresh`, takes the first flash above (or the Lemnos flasher's). A
-  `.flash` image is the whole disk, its data partition included: what the eMMC held is replaced, `/data` and the Orion
+- **The whole disk.** A board in USB boot, one that answers as the Lemnos flasher, a running board of another product
+  than the image's (unless `--keep-data`), and any board with `--fresh`, takes the first flash above (or the Lemnos
+  flasher's). A `.flash` image is the whole disk, its data partition included: what the eMMC held is replaced, `/data` and the Orion
   identity with it. One line says so before the write, naming the slot the board runs and its key's fingerprint when it
   answered. Nothing asks. A running board is restarted into its boot ROM first (`atlas usb-boot`), and `atlas` waits up
   to 90 s for it there.
 - **Refused.** A board that answers with another serial, or that is not of the image's board: nothing is sent, and
-  `--fresh` does not lift it.
+  `--fresh` does not lift it. And a board that leaves out a fact the whole disk would follow from: no answer, no
+  serial, no state, no board, or no `system.slots` in what it offers. A missing fact never chooses the whole disk; the
+  table in `flash_choice.rs` has each fact, with a test. `--fresh` lifts it, except for the serial and the board.
 
 ## The LED ring dark during board work
 

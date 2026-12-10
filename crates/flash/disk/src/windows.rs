@@ -314,6 +314,12 @@ fn list_physical() -> Result<Vec<Disk>, DiskError> {
     let system_drive = std::env::var("SystemDrive")
         .ok()
         .map(|drive| format!("{}\\", drive.trim_end_matches('\\')));
+    let system_disks = crate::disk::system_disks(
+        volumes
+            .iter()
+            .map(|volume| (volume.mounts.as_slice(), volume.disks.as_slice())),
+        system_drive.as_deref(),
+    )?;
     let mut disks = Vec::new();
     for number in 0..MAX_DRIVES {
         let path = drive_path(number);
@@ -331,11 +337,7 @@ fn list_physical() -> Result<Vec<Disk>, DiskError> {
             .collect();
         mount_points.sort();
         mount_points.dedup();
-        let system = system_drive.as_ref().is_some_and(|drive| {
-            mount_points
-                .iter()
-                .any(|point| point.eq_ignore_ascii_case(drive))
-        });
+        let system = system_disks.contains(&number);
         disks.push(Disk {
             path: PathBuf::from(&path),
             name: format!("PhysicalDrive{number}"),

@@ -173,11 +173,15 @@ pub fn by_id(host: &Host, gadget: &[Id], link: &str) -> Result<GadgetDisk, Strin
 }
 
 /// The mount points of the disk's nodes (its own and its partitions'), from the mount table.
-#[must_use]
-pub fn mounts(host: &Host, disk: &GadgetDisk) -> Vec<String> {
+///
+/// # Errors
+///
+/// The table cannot be read: a mounted disk would look like one that is not.
+pub fn mounts(host: &Host, disk: &GadgetDisk) -> Result<Vec<String>, String> {
     let mut nodes = vec![format!("/dev/{}", disk.name)];
     nodes.extend(disk.partitions.iter().map(|part| format!("/dev/{part}")));
-    let table = fs::read_to_string(&host.mountinfo).unwrap_or_default();
+    let table = fs::read_to_string(&host.mountinfo)
+        .map_err(|error| format!("{}: {error}", host.mountinfo.display()))?;
     let mut points: Vec<String> = table
         .lines()
         .filter_map(|line| {
@@ -192,7 +196,7 @@ pub fn mounts(host: &Host, disk: &GadgetDisk) -> Vec<String> {
         .collect();
     points.sort();
     points.dedup();
-    points
+    Ok(points)
 }
 
 /// The hubs between the computer and the USB device at `location` (sysfs's `<bus>-<port>.<port>…`), one per tier,

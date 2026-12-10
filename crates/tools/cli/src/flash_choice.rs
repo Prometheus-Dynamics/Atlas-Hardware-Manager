@@ -3,14 +3,29 @@
 //! - A board that runs a slot, answers on Orion, is the board named and of the image's board, and offers
 //!   `system.slots`, takes the image's slot through `system.slots` (`atlas slots <board> install`, then its trial):
 //!   its data partition, its Orion identity, its settings and its saved time stay.
-//! - A board in its boot ROM, one that does not answer, one that answers as something other than a running board
-//!   (the Lemnos flasher), one that says it offers no `system.slots`, and any board with `--fresh`, takes the whole-disk first
-//!   flash. So does a running board whose product (`version.product`) is not the image's: a slot would keep one
-//!   product's data under another's, so the image starts fresh, unless the caller gives `--keep-data`. A `.flash` image is the whole disk, its data partition included, so what the eMMC held is replaced, `/data`
-//!   and the Orion identity with it (Raze #1 and #2, 2026-12-05). One line says so before the write; nothing asks.
+//! - A board in USB boot (its boot ROM, or its storage gadget), one that answers as the Lemnos flasher, and any board
+//!   with `--fresh`, takes the whole-disk first flash. So does a running board whose product (`version.product`) is
+//!   known and not the image's: a slot would keep one product's data under another's, so the image starts fresh,
+//!   unless the caller gives `--keep-data`. A `.flash` image is the whole disk, its data partition included, so what
+//!   the eMMC held is replaced, `/data` and the Orion identity with it (Raze #1 and #2, 2026-12-05). One line says so
+//!   before the write; nothing asks.
 //!
-//! A board that is not the one named, or not of the image's board, is refused before anything is sent: neither way
-//! is right for it. So is a running board that did not say what it offers, unless `--fresh`.
+//! **A missing fact never chooses the whole disk** (2026-12-10: `offers` was missing for a moment on a running Raze,
+//! and the whole disk was chosen). Each fact the choice reads, and what its absence does (a fact that is empty is
+//! missing). "Refused" sends nothing; `--fresh`, the person's own word for the whole disk, is what lifts it, except
+//! where it says otherwise. One test per row.
+//!
+//! | fact | when it is missing |
+//! |---|---|
+//! | the boards in USB boot (the USB bus) | the command ends: the list failed |
+//! | a USB device's serial | that device is not the board named |
+//! | an answer on Orion | refused |
+//! | `serial` | refused, with `--fresh` too: it may be another board |
+//! | `state` | refused |
+//! | `family` | refused, with `--fresh` too: the image may be another board's |
+//! | `offers`, or `system.slots/1` in it | refused: Lemnos's bridge may not have published all of it yet |
+//! | `version.product`, or the image's product | the slot, which keeps the board's data |
+//! | `version.slot` | nothing: it is only named in the lines |
 
 use orion::node::Node;
 
@@ -25,8 +40,8 @@ pub struct Seen {
     pub state: Option<String>,
     pub serial: Option<String>,
     pub family: Option<String>,
-    /// `offers`, split on spaces. `None` when the board did not say: that is not offering nothing.
-    pub offers: Option<Vec<String>>,
+    /// `offers`, split on spaces; empty when the board did not say.
+    pub offers: Vec<String>,
     /// `version.slot`: the slot it runs.
     pub slot: Option<String>,
     /// `version.product`: the product it runs.
@@ -39,7 +54,13 @@ impl Seen {
     /// The facts of a signed node identity.
     #[must_use]
     pub fn from_node(node: &Node) -> Self {
-        let fact = |name: &str| node.fact(name).map(str::to_owned);
+        // An empty fact is a missing one.
+        let fact = |name: &str| {
+            node.fact(name)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        };
         Self {
             state: fact("state"),
             serial: fact("serial"),
@@ -47,7 +68,7 @@ impl Seen {
             offers: node
                 .fact("offers")
                 .map(|offers| offers.split_whitespace().map(str::to_owned).collect())
-                .filter(|offers: &Vec<String>| !offers.is_empty()),
+                .unwrap_or_default(),
             slot: fact("version.slot"),
             product: fact("version.product"),
             fingerprint: node.fingerprint.clone(),
@@ -65,64 +86,70 @@ pub enum Way {
     WholeDisk { running: Option<Seen>, why: String },
 }
 
-/// Chooses the way from the board's state. `in_rom`: the board named is in its boot ROM on this computer. `seen`:
-/// what it answered on Orion, or why it did not. `serial`: the board as named (the boot ROM's 8 hex digits or the
-/// SoC's 16). `image_product`: the product the image's slot names; `keep_data`: the caller asked to install the slot
-/// over the board's data even when the board runs another product.
+/// Chooses the way from the board's state. `usb_boot`: how the board named is in USB boot on this computer ("is in its
+/// boot ROM"), or `None`. `seen`: what it answered on Orion, or why it did not. `serial`: the board as named (the boot
+/// ROM's 8 hex digits or the SoC's 16). `image_product`: the product the image's slot names; `keep_data`: the caller
+/// asked to install the slot over the board's data even when the board runs another product.
 ///
 /// # Errors
 ///
-/// The board that answered is not the one named, not of the image's board, or runs and did not say what it offers:
-/// nothing is sent.
+/// The board that answered is not the one named or not of the image's board, or a fact the whole disk would follow
+/// from is missing (the module's table): nothing is sent.
 pub fn choose(
     fresh: bool,
-    in_rom: bool,
+    usb_boot: Option<&str>,
     seen: Result<&Seen, &str>,
     image_board: &str,
     serial: &str,
     image_product: Option<&str>,
     keep_data: bool,
 ) -> Result<Way, String> {
-    if in_rom {
+    if let Some(words) = usb_boot {
         return Ok(Way::WholeDisk {
             running: None,
-            why: "the board is in its boot ROM".to_owned(),
+            why: format!("the board {words}"),
         });
     }
     let seen = match seen {
         Ok(seen) => seen,
-        Err(why) => {
+        // With --fresh the write itself still needs the board in USB boot.
+        Err(why) if fresh => {
             return Ok(Way::WholeDisk {
                 running: None,
-                why: format!("the board does not answer on Orion ({why})"),
+                why: format!("the board does not answer on Orion ({why}); --fresh"),
             });
         }
+        Err(why) => {
+            return Err(format!(
+                "the board does not answer on Orion ({why}) and is not in USB boot, so what it holds is not known: nothing was sent. If it is starting, run this again; to write the whole disk, put it in USB boot (hold its boot button while plugging it in)"
+            ));
+        }
+    };
+    let Some(have) = seen.serial.as_deref().map(str::to_ascii_lowercase) else {
+        return Err(format!(
+            "the board that answers for {serial} did not say its serial, so it may be another board: nothing was sent. Run this again, or put the board in USB boot (hold its boot button while plugging it in)"
+        ));
     };
     let want = serial.to_ascii_lowercase();
-    if let Some(have) = seen.serial.as_deref().map(str::to_ascii_lowercase)
-        && !(have.ends_with(&want) || want.ends_with(&have))
-    {
+    if !(have.ends_with(&want) || want.ends_with(&have)) {
         return Err(format!(
             "the board that answers for {serial} says its serial is {have}: nothing was sent"
         ));
     }
     let state = seen.state.as_deref().unwrap_or("");
-    if state != "running" {
+    if state == atlas_first_flash::FLASHER_STATE {
         return Ok(Way::WholeDisk {
             running: None,
-            why: format!(
-                "the board answers as {}, not as a running board",
-                if state.is_empty() {
-                    "nothing named"
-                } else {
-                    state
-                }
-            ),
+            why: "the board answers as the flasher".to_owned(),
         });
     }
-    if let Some(family) = seen.family.as_deref()
-        && family != image_board
-    {
+    let Some(family) = seen.family.as_deref() else {
+        return Err(
+            "the board did not say which board it is, so whether the image is for it is not known: nothing was sent. Run this again, or put the board in USB boot (hold its boot button while plugging it in)"
+                .to_owned(),
+        );
+    };
+    if family != image_board {
         return Err(format!(
             "the image is for {image_board}; the board is a {family}: nothing was sent"
         ));
@@ -133,15 +160,23 @@ pub fn choose(
             why: "--fresh".to_owned(),
         });
     }
-    // The whole disk replaces the board's data, so it never follows from a fact the board did not give: the same board
-    // that says nothing now (Lemnos's bridge has not published again since a restart; Raze #2, 2026-12-10) offers
-    // slots a moment later.
-    let Some(offers) = &seen.offers else {
-        return Err(
-            "the board runs but did not say what it offers, so whether it takes a slot is not known: nothing was sent. Run this again; to write the whole disk instead (it replaces /data and the Orion identity), give --fresh"
-                .to_owned(),
-        );
-    };
+    if state != "running" {
+        return Err(format!(
+            "the board answers as {}, not as a running board: {UNKNOWN}",
+            if state.is_empty() {
+                "nothing named"
+            } else {
+                state
+            }
+        ));
+    }
+    if !seen.offers.iter().any(|offer| offer == SLOTS_OFFER) {
+        return Err(if seen.offers.is_empty() {
+            format!("the board runs but did not say what it offers: {UNKNOWN}")
+        } else {
+            format!("the board runs but does not offer {SLOTS_OFFER}: {UNKNOWN}")
+        });
+    }
     if let (Some(image), Some(running)) = (image_product, seen.product.as_deref())
         && image != running
         && !keep_data
@@ -153,12 +188,6 @@ pub fn choose(
             ),
         });
     }
-    if !offers.iter().any(|offer| offer == SLOTS_OFFER) {
-        return Ok(Way::WholeDisk {
-            running: Some(seen.clone()),
-            why: format!("the board does not offer {SLOTS_OFFER}"),
-        });
-    }
     Ok(Way::Slot {
         running: seen
             .slot
@@ -166,6 +195,9 @@ pub fn choose(
             .unwrap_or_else(|| "a slot it does not name".to_owned()),
     })
 }
+
+/// What a refusal over a missing fact says next.
+const UNKNOWN: &str = "whether it takes a slot is not known, and nothing was sent. Run this again; to write the whole disk instead (it replaces /data and the Orion identity), give --fresh";
 
 /// The one line said before a whole-disk write: what it replaces. `None` for a slot install, which replaces nothing.
 #[must_use]
@@ -196,7 +228,7 @@ mod tests {
             state: Some("running".into()),
             serial: Some("a317bcbee5226d57".into()),
             family: Some("raze".into()),
-            offers: Some(vec!["system.reboot/1".into(), SLOTS_OFFER.into()]),
+            offers: vec!["system.reboot/1".into(), SLOTS_OFFER.into()],
             slot: Some("helios-raze-2026.1.0-dev.1104-7733942c".into()),
             product: Some("helios-raze".into()),
             fingerprint: "sha256:9a9b2e7a79dabcb8ded06c9727d6aa04".into(),
@@ -207,7 +239,7 @@ mod tests {
     fn a_running_board_of_the_images_board_takes_the_slot() {
         let way = choose(
             false,
-            false,
+            None,
             Ok(&running()),
             "raze",
             "a317bcbee5226d57",
@@ -223,16 +255,7 @@ mod tests {
         );
         assert_eq!(replaces_line(&way), None);
         // The boot ROM's eight digits name the same board.
-        let way = choose(
-            false,
-            false,
-            Ok(&running()),
-            "raze",
-            "e5226d57",
-            None,
-            false,
-        )
-        .unwrap();
+        let way = choose(false, None, Ok(&running()), "raze", "e5226d57", None, false).unwrap();
         std::assert_matches!(way, Way::Slot { .. }, "{way:?}");
     }
 
@@ -240,7 +263,7 @@ mod tests {
     fn fresh_writes_the_whole_disk_and_says_what_it_replaces() {
         let way = choose(
             true,
-            false,
+            None,
             Ok(&running()),
             "raze",
             "a317bcbee5226d57",
@@ -269,11 +292,11 @@ mod tests {
     }
 
     #[test]
-    fn a_board_in_its_boot_rom_or_silent_or_flashing_writes_the_whole_disk() {
+    fn a_board_in_usb_boot_or_flashing_writes_the_whole_disk() {
         for way in [
             choose(
                 false,
-                true,
+                Some("is in its boot ROM"),
                 Err("not asked"),
                 "raze",
                 "e5226d57",
@@ -283,8 +306,8 @@ mod tests {
             .unwrap(),
             choose(
                 false,
-                false,
-                Err("connection timed out"),
+                Some("runs its storage gadget"),
+                Ok(&running()),
                 "raze",
                 "e5226d57",
                 None,
@@ -293,7 +316,7 @@ mod tests {
             .unwrap(),
             choose(
                 false,
-                false,
+                None,
                 Ok(&Seen {
                     state: Some("flasher".into()),
                     ..running()
@@ -313,35 +336,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_board_without_slots_writes_the_whole_disk_after_its_restart() {
-        let seen = Seen {
-            offers: Some(vec!["system.reboot/1".into()]),
-            ..running()
-        };
-        let way = choose(false, false, Ok(&seen), "raze", "e5226d57", None, false).unwrap();
-        assert!(
-            matches!(
-                way,
-                Way::WholeDisk {
-                    running: Some(_),
-                    ..
-                }
-            ),
-            "{way:?}"
-        );
-    }
-
-    #[test]
-    fn a_running_board_that_does_not_say_what_it_offers_is_refused() {
-        let seen = Seen {
-            offers: None,
-            ..running()
-        };
-        let choose = |fresh, product, keep_data| {
+    /// The choice for a running Raze with one fact changed, for every product and --keep-data: the same each time.
+    fn without(fresh: bool, change: impl FnOnce(&mut Seen)) -> Result<Way, String> {
+        let mut seen = running();
+        change(&mut seen);
+        let choose = |product, keep_data| {
             choose(
                 fresh,
-                false,
+                None,
                 Ok(&seen),
                 "raze",
                 "a317bcbee5226d57",
@@ -349,25 +351,136 @@ mod tests {
                 keep_data,
             )
         };
+        let way = choose(None, false);
         for product in [None, Some("helios-raze"), Some("raze-bench")] {
             for keep_data in [false, true] {
-                let why = choose(false, product, keep_data).unwrap_err();
-                assert!(
-                    why.contains("did not say what it offers") && why.contains("--fresh"),
-                    "{why}"
-                );
+                assert_eq!(choose(product, keep_data).is_err(), way.is_err());
             }
         }
-        // Asked for in so many words, the whole disk is written.
-        let way = choose(true, None, false).unwrap();
-        std::assert_matches!(
-            way,
-            Way::WholeDisk {
-                running: Some(_),
-                ..
-            },
-            "{way:?}"
+        way
+    }
+
+    fn refused(way: &Result<Way, String>, words: &str) {
+        let why = way.as_ref().unwrap_err();
+        assert!(
+            why.contains(words) && why.contains("nothing was sent"),
+            "{why}"
         );
+    }
+
+    fn whole_disk(way: &Result<Way, String>) {
+        std::assert_matches!(way, Ok(Way::WholeDisk { .. }), "{way:?}");
+    }
+
+    // One test per fact of the module's table: its absence never chooses the whole disk.
+
+    #[test]
+    fn no_answer_is_refused_unless_fresh() {
+        let choose = |fresh| {
+            choose(
+                fresh,
+                None,
+                Err("connection timed out"),
+                "raze",
+                "e5226d57",
+                None,
+                false,
+            )
+        };
+        refused(
+            &choose(false),
+            "does not answer on Orion (connection timed out)",
+        );
+        whole_disk(&choose(true));
+    }
+
+    #[test]
+    fn no_serial_is_refused_even_when_fresh() {
+        for fresh in [false, true] {
+            refused(
+                &without(fresh, |seen| seen.serial = None),
+                "did not say its serial",
+            );
+            // A flasher too: it may be another board's.
+            let flasher = |seen: &mut Seen| {
+                seen.serial = None;
+                seen.state = Some("flasher".into());
+            };
+            refused(&without(fresh, flasher), "did not say its serial");
+        }
+    }
+
+    #[test]
+    fn no_state_or_an_unknown_one_is_refused_unless_fresh() {
+        for state in [None, Some("starting".to_owned())] {
+            refused(
+                &without(false, |seen| seen.state.clone_from(&state)),
+                "not as a running board",
+            );
+            whole_disk(&without(true, |seen| seen.state.clone_from(&state)));
+        }
+    }
+
+    #[test]
+    fn no_family_is_refused_even_when_fresh() {
+        for fresh in [false, true] {
+            refused(
+                &without(fresh, |seen| seen.family = None),
+                "did not say which board it is",
+            );
+        }
+    }
+
+    #[test]
+    fn no_offers_or_none_of_slots_is_refused_unless_fresh() {
+        refused(
+            &without(false, |seen| seen.offers.clear()),
+            "did not say what it offers",
+        );
+        refused(
+            &without(false, |seen| seen.offers = vec!["system.reboot/1".into()]),
+            "does not offer system.slots/1",
+        );
+        whole_disk(&without(true, |seen| seen.offers.clear()));
+    }
+
+    #[test]
+    fn no_product_or_slot_name_takes_the_slot() {
+        for image in [None, Some("raze-bench")] {
+            let seen = Seen {
+                product: None,
+                slot: None,
+                ..running()
+            };
+            let way = choose(false, None, Ok(&seen), "raze", "e5226d57", image, false).unwrap();
+            std::assert_matches!(way, Way::Slot { .. }, "{image:?}: {way:?}");
+        }
+    }
+
+    #[test]
+    fn an_empty_fact_is_a_missing_one() {
+        // What a board publishes is text facts (type 4); an empty or blank one says nothing.
+        let node = Node {
+            name: "board".into(),
+            cluster: String::new(),
+            public_key: [7; 32],
+            fingerprint: "sha256:test".into(),
+            revision: 0,
+            time_ms: 0,
+            facts: ["state", "serial", "family", "offers", "version.product"]
+                .map(|name| orion::node::Fact {
+                    name: name.into(),
+                    ty: 4,
+                    value: b" ".to_vec(),
+                })
+                .into(),
+        };
+        let seen = Seen::from_node(&node);
+        assert_eq!(
+            (seen.state, seen.serial, seen.family, seen.product),
+            (None, None, None, None)
+        );
+        assert_eq!(seen.offers, Vec::<String>::new());
     }
 
     #[test]
@@ -376,11 +489,11 @@ mod tests {
             serial: Some("0708c973b00a37bc".into()),
             ..running()
         };
-        assert!(choose(false, false, Ok(&other), "raze", "e5226d57", None, false).is_err());
+        assert!(choose(false, None, Ok(&other), "raze", "e5226d57", None, false).is_err());
         assert!(
             choose(
                 false,
-                false,
+                None,
                 Ok(&running()),
                 "zero-3e",
                 "e5226d57",
@@ -393,7 +506,7 @@ mod tests {
         assert!(
             choose(
                 true,
-                false,
+                None,
                 Ok(&running()),
                 "zero-3e",
                 "e5226d57",
@@ -410,7 +523,7 @@ mod tests {
         // The board runs helios-raze; the image is another product of the same board.
         let way = choose(
             false,
-            false,
+            None,
             Ok(&running()),
             "raze",
             serial,
@@ -435,7 +548,7 @@ mod tests {
         // Asked to keep the data: the slot goes on over it.
         let way = choose(
             false,
-            false,
+            None,
             Ok(&running()),
             "raze",
             serial,
@@ -454,13 +567,13 @@ mod tests {
                 product: board.map(str::to_owned),
                 ..running()
             };
-            let way = choose(false, false, Ok(&seen), "raze", serial, image, false).unwrap();
+            let way = choose(false, None, Ok(&seen), "raze", serial, image, false).unwrap();
             std::assert_matches!(way, Way::Slot { .. }, "{image:?} on {board:?}: {way:?}");
         }
         // --fresh still writes the whole disk, its own reason given.
         let way = choose(
             true,
-            false,
+            None,
             Ok(&running()),
             "raze",
             serial,

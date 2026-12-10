@@ -176,7 +176,7 @@ impl GadgetPlatform {
             usb_port: Some(now.port.clone()),
             bus: None,
             system: false,
-            mount_points: sysfs::mounts(&self.host, &now),
+            mount_points: sysfs::mounts(&self.host, &now).map_err(DiskError::List)?,
         })
     }
 }

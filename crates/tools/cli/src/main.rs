@@ -30,7 +30,8 @@ mod linux {
                                                             eMMC past the compact image (off by default). With --device
                                                             <serial>, the board's state chooses: a running board of the
                                                             image's board takes the image's slot (its /data stays); a
-                                                            board in its boot ROM, silent, or --fresh, the whole disk
+                                                            board in USB boot, or --fresh, the whole disk; one that
+                                                            leaves a fact out is refused
   atlas doctor [usb] [--gateway <orion-addr>...] [--watch <seconds>]
                                                             why a board does not show: local ports and gateway boards
   atlas controller status|install|remove|products|boards|flash ...
@@ -418,16 +419,29 @@ options:
         let Some(image) = options.image.clone() else {
             return Next::WholeDisk;
         };
-        let Ok(peer) = atlas_first_flash::Scheme::built_in()
-            .and_then(|scheme| scheme.peer(&options.board))
-            .map(|peer| peer.to_string())
-        else {
+        let scheme = match atlas_first_flash::Scheme::built_in() {
+            Ok(scheme) => scheme,
+            Err(why) => {
+                eprintln!("atlas: {why}");
+                return Next::Exit(1);
+            }
+        };
+        let Ok(peer) = scheme.peer(&options.board).map(|peer| peer.to_string()) else {
             return Next::WholeDisk;
         };
         let bus = atlas_usb::NusbBus::new();
-        let in_rom = match in_boot_rom(&bus, ids, &options.board).await {
-            Ok(in_rom) => in_rom,
-            Err(why) => {
+        let rom = in_boot_rom(&bus, ids, &options.board).await;
+        let gadget = atlas_cli::sysfs::for_board(
+            &atlas_cli::sysfs::Host::system(),
+            &ids.gadgets,
+            None,
+            &options.board,
+        );
+        let usb_boot = match (rom, gadget) {
+            (Ok(true), _) => Some("is in its boot ROM"),
+            (Ok(false), Ok(Some(_))) => Some("runs its storage gadget"),
+            (Ok(false), Ok(None)) => None,
+            (Err(why), _) | (_, Err(why)) => {
                 eprintln!("atlas: {why}");
                 return Next::Exit(1);
             }
@@ -449,8 +463,8 @@ options:
             }
         };
         let env = next_env();
-        let seen = if in_rom {
-            Err("not asked: the board is in its boot ROM".to_owned())
+        let seen = if usb_boot.is_some() {
+            Err("not asked: the board is in USB boot".to_owned())
         } else {
             let mut quick = next_env();
             quick.wait = SEEN_WAIT;
@@ -461,7 +475,7 @@ options:
         let plan = &inspected.plan;
         let way = match choose(
             fresh,
-            in_rom,
+            usb_boot,
             seen.as_ref().map_err(String::as_str),
             &plan.board,
             &options.board,

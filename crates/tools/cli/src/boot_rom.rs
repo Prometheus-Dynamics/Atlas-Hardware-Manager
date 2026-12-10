@@ -56,6 +56,15 @@ fn open_boot_set(boot_set: &Path) -> Result<BootFiles, String> {
     BootFiles::open(boot_set).map_err(|error| error.to_string())
 }
 
+/// Whether a USB device's serial names the board `want` (lower case): either ends with the other. A device that gives no
+/// serial, or fewer than the boot ROM's 8 digits, names no board: an empty one ends every name.
+fn names(serial: Option<&str>, want: &str) -> bool {
+    let Some(serial) = serial.map(str::to_ascii_lowercase) else {
+        return false;
+    };
+    serial.len() >= 8 && !want.is_empty() && (want.ends_with(&serial) || serial.ends_with(want))
+}
+
 /// Whether the board named `board` (its boot ROM's serial, or the SoC's that ends with it) is in its boot ROM on this
 /// computer now.
 ///
@@ -67,10 +76,7 @@ pub async fn in_boot_rom(bus: &dyn UsbBus, ids: &Ids, board: &str) -> Result<boo
     let devices = bus.devices().await.map_err(|error| error.to_string())?;
     Ok(devices.iter().any(|device| {
         ids.rom_for(device.vendor, device.product).is_some()
-            && device.serial.as_deref().is_some_and(|serial| {
-                let serial = serial.to_ascii_lowercase();
-                want.ends_with(&serial) || serial.ends_with(&want)
-            })
+            && names(device.serial.as_deref(), &want)
     }))
 }
 
@@ -112,8 +118,7 @@ pub async fn boot_rom(
     let devices = bus.devices().await.map_err(|error| error.to_string())?;
     let Some((device, rom)) = devices.iter().find_map(|device| {
         let rom = ids.rom_for(device.vendor, device.product)?;
-        let serial = device.serial.as_deref()?.to_ascii_lowercase();
-        (want.ends_with(&serial) || serial.ends_with(&want)).then_some((device, rom))
+        names(device.serial.as_deref(), &want).then_some((device, rom))
     }) else {
         return Ok(false);
     };
@@ -224,4 +229,19 @@ pub async fn boot_rom(
         location = again.location.clone();
     }
     Err("the boot ROM took no file in 3 rounds".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::names;
+
+    #[test]
+    fn a_device_without_a_whole_serial_is_not_the_board_named() {
+        for serial in [None, Some(""), Some("7"), Some("5226d57")] {
+            assert!(!names(serial, "a317bcbee5226d57"), "{serial:?}");
+        }
+        assert!(names(Some("E5226D57"), "a317bcbee5226d57"));
+        assert!(names(Some("a317bcbee5226d57"), "e5226d57"));
+        assert!(!names(Some("e5226d57"), ""));
+    }
 }

@@ -22,11 +22,14 @@ fn read_trimmed(path: &Path) -> Option<String> {
 }
 
 /// `/dev/sdb1` → mount points, from /proc/self/mountinfo.
-fn mounts_by_source() -> HashMap<String, Vec<String>> {
+///
+/// # Errors
+///
+/// The table cannot be read: a disk that holds the running system would look like one that does not.
+fn mounts_by_source(table: &Path) -> Result<HashMap<String, Vec<String>>, DiskError> {
     let mut mounts: HashMap<String, Vec<String>> = HashMap::new();
-    let Ok(text) = fs::read_to_string("/proc/self/mountinfo") else {
-        return mounts;
-    };
+    let text = fs::read_to_string(table)
+        .map_err(|error| DiskError::List(format!("{}: {error}", table.display())))?;
     for line in text.lines() {
         let Some((before, after)) = line.split_once(" - ") else {
             continue;
@@ -40,7 +43,7 @@ fn mounts_by_source() -> HashMap<String, Vec<String>> {
                 .push(unescape_mount(mount_point));
         }
     }
-    mounts
+    Ok(mounts)
 }
 
 /// mountinfo escapes spaces and a few other bytes as `\040` style octal.
@@ -63,13 +66,24 @@ fn unescape_mount(raw: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn swap_devices() -> Vec<String> {
-    fs::read_to_string("/proc/swaps")
-        .unwrap_or_default()
+/// The swap devices: none where the kernel has no swap (the file is not there).
+///
+/// # Errors
+///
+/// The file cannot be read: a disk that holds swap would look like one that does not.
+fn swap_devices(table: &Path) -> Result<Vec<String>, DiskError> {
+    let text = match fs::read_to_string(table) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(error) => {
+            return Err(DiskError::List(format!("{}: {error}", table.display())));
+        }
+    };
+    Ok(text
         .lines()
         .skip(1)
         .filter_map(|line| line.split_whitespace().next().map(str::to_string))
-        .collect()
+        .collect())
 }
 
 /// Device nodes of the device-mapper devices stacked on a disk or partition,
@@ -166,8 +180,8 @@ fn usb_speed(resolved: &Path, port: &str) -> Option<String> {
 /// writing.
 pub fn list_disks() -> Result<Vec<Disk>, DiskError> {
     let entries = fs::read_dir("/sys/block").map_err(|error| DiskError::List(error.to_string()))?;
-    let mounts = mounts_by_source();
-    let swaps = swap_devices();
+    let mounts = mounts_by_source(Path::new("/proc/self/mountinfo"))?;
+    let swaps = swap_devices(Path::new("/proc/swaps"))?;
     let mut disks = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -325,6 +339,20 @@ mod tests {
             usb_port(Path::new("/sys/devices/virtual/block/zram0")),
             None
         );
+    }
+
+    #[test]
+    fn a_table_that_cannot_be_read_lists_no_disk() {
+        let root = fixture("tables");
+        // A folder where the file should be: there, and not readable as one.
+        assert!(mounts_by_source(&root.join("gone")).is_err());
+        assert!(mounts_by_source(&root).is_err());
+        assert!(swap_devices(&root).is_err());
+        assert_eq!(
+            swap_devices(&root.join("gone")).unwrap(),
+            Vec::<String>::new()
+        );
+        fs::remove_dir_all(&root).unwrap();
     }
 
     /// A scratch tree under the temp dir, never the real /sys. Removed by the caller.
