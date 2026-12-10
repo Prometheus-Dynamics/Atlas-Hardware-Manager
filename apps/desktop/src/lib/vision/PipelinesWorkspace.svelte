@@ -480,11 +480,11 @@
         }
         hasLiveDaedalus = true;
         window.dispatchEvent(new CustomEvent("atlas:pipelines-changed", { detail: { boardId } }));
-        notice = { tone: "ok", text: `Running ${entry.name} live via "${presetId}" on ${boardName}.` };
+        pipeFault(presetId, null);
         return;
       } catch (err) {
         if (!isRpcMissingError(err) && hasLiveDaedalus) {
-          notice = { tone: "err", text: `Could not activate "${presetId}": ${err instanceof Error ? err.message : String(err)}` };
+          pipeFault(presetId, `Could not activate: ${err instanceof Error ? err.message : String(err)}`);
           return;
         }
       }
@@ -852,7 +852,6 @@
   let openSecOutput = $state(untrack(() => initialMode !== "cameras"));
   let openSecPipeline = $state(untrack(() => initialMode !== "cameras"));
   let openSecCamera = $state(true);
-  let runsMenuOpen = $state(false);
 
   let lastInitialMode = untrack(() => initialMode);
   $effect(() => {
@@ -871,22 +870,6 @@
     }
   });
 
-  $effect(() => {
-    if (!runsMenuOpen || typeof window === "undefined") return;
-    const onDown = (e: PointerEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (!target?.closest(".runs-pop-wrap")) runsMenuOpen = false;
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") runsMenuOpen = false;
-    };
-    window.addEventListener("pointerdown", onDown);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("pointerdown", onDown);
-      window.removeEventListener("keydown", onKey);
-    };
-  });
 
   let showLeftPanel = $state(typeof window !== "undefined" ? window.innerWidth >= 1120 : true);
   let leftTab = $state<"graphs" | "palette">("graphs");
@@ -1178,6 +1161,12 @@
   let previewStreamLive = $state(false);
   let previewNonce = $state(0);
   let notice = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
+  /** A start or stop the board refused, on that pipeline's own card (its ACTIVE / Stored pill says the rest). */
+  let pipeFaults = $state<Record<string, string>>({});
+  function pipeFault(pipeId: string, text: string | null) {
+    const { [pipeId]: _gone, ...rest } = pipeFaults;
+    pipeFaults = text === null ? rest : { ...rest, [pipeId]: text };
+  }
   /** The camera controls' sets: what the camera last confirmed, the newest set of each, and failures. */
   const camSets = new CamSets();
   /** Whether "More camera settings" is open, as the person left it (undefined until they toggle it). */
@@ -2228,7 +2217,6 @@
       : activePipe.nodes.reduce((sum, n) => sum + (timingByUid.get(n.uid)?.avg ?? n.baseUs), 0),
   );
   const totalMs = $derived(totalUs / 1000);
-  const estFps = $derived(totalUs > 0 ? Math.min(120, Math.round(1_000_000 / totalUs)) : 0);
   const liveMlFps = $derived.by(() => {
     if (!liveMlPayload) return 0;
     if (typeof liveMlPayload.fps === "number" && Number.isFinite(liveMlPayload.fps) && liveMlPayload.fps > 0) {
@@ -2247,7 +2235,7 @@
       if (sum > 0) return Math.min(240, Math.round(1_000_000 / sum));
     }
     if (resultRate !== null && resultRate > 0) return Math.round(resultRate);
-    return estFps;
+    return 0;
   });
   const liveMlInferUs = $derived.by(() => {
     const t = liveMlPayload?.timing_us;
@@ -3646,10 +3634,7 @@
         if (isRpcMissingError(err)) {
           daedalusRpcMissingFor = boardId;
         } else if (hasLiveDaedalus) {
-          notice = {
-            tone: "err",
-            text: `${stopping ? "Stop" : "Activate"} failed: ${err instanceof Error ? err.message : String(err)}`,
-          };
+          pipeFault(pipeId, `${stopping ? "Stop" : "Activate"} failed: ${err instanceof Error ? err.message : String(err)}`);
           actionBusy = false;
           return;
         }
@@ -3687,7 +3672,7 @@
         liveBoardDetections = null;
         liveMlPayload = null;
       }
-      notice = { tone: "info", text: `Stopped "${pipe.name}". Pipeline is now stored on ${boardName}.` };
+      pipeFault(pipeId, null);
     } else {
       if (!runningPipeIds.includes(pipeId)) {
         runningPipeIds = [...runningPipeIds, pipeId];
@@ -3695,10 +3680,7 @@
       activePipeId = pipeId;
       previewStreamFailedFor = "";
       previewNonce += 1;
-      notice = {
-        tone: "ok",
-        text: `Activated "${pipe.name}" on ${boardName} (${pipe.cameraIds.join(", ")}) — live runtime active.`,
-      };
+      pipeFault(pipeId, null);
     }
     actionBusy = false;
   }
@@ -4674,6 +4656,12 @@
                   {/if}
                 </div>
 
+                {#if pipeFaults[pipe.id]}
+                  <div data-pipe-fault={pipe.id}>
+                    <Notice tone="err" text={pipeFaults[pipe.id] ?? ""} style="margin:0 8px 8px" ondismiss={() => pipeFault(pipe.id, null)} />
+                  </div>
+                {/if}
+
                 {#if isEditing}
                   <div class="inline-edit-box">
                     <label class="ie-field">
@@ -4854,68 +4842,6 @@
           </span>
         {/if}
 
-        {#if runningPipeIds.length > 0}
-          <div class="runs-pop-wrap">
-            <button
-              type="button"
-              class="runs-pill mono"
-              data-runs-toggle
-              aria-expanded={runsMenuOpen}
-              title="Switch or stop active running pipelines"
-              onclick={() => (runsMenuOpen = !runsMenuOpen)}
-            >
-              {runningPipeIds.length} live ▾
-            </button>
-            {#if runsMenuOpen}
-              <div class="runs-pop" data-runs-popover>
-                <div class="runs-pop-hdr mono">Running pipelines</div>
-                {#each runningPipeIds as rid (rid)}
-                  {@const rp = pipelines.find((p) => p.id === rid)}
-                  <div class="runs-pop-row" data-active-run={rid}>
-                    <button
-                      type="button"
-                      class="runs-pop-sel ell"
-                      class:on={rid === activePipe.id}
-                      onclick={() => {
-                        selectPipelineById(rid);
-                        runsMenuOpen = false;
-                      }}
-                    >
-                      <span class="live-dot-sm"></span>
-                      <span class="ell">{rp?.name ?? rid}</span>
-                    </button>
-                    {#if onNavigate && /(?:depth|stereo|mapping|slam|vo|apriltag|tag|loc)/i.test(rid)}
-                      <button
-                        type="button"
-                        class="runs-pop-stop"
-                        data-jump-result={rid}
-                        title="Open in Results"
-                        aria-label="Open {rp?.name ?? rid} in Results"
-                        onclick={() => {
-                          runsMenuOpen = false;
-                          onNavigate(/(?:depth|stereo|mapping|slam|vo)/i.test(rid) ? "depth3d" : "field");
-                        }}
-                      >
-                        →
-                      </button>
-                    {/if}
-                    <button
-                      type="button"
-                      class="runs-pop-stop"
-                      data-stop-run={rid}
-                      disabled={actionBusy}
-                      title="Stop {rp?.name ?? rid}"
-                      aria-label="Stop {rp?.name ?? rid}"
-                      onclick={() => void togglePipelineRuntime(rid)}
-                    >
-                      ×
-                    </button>
-                  </div>
-                {/each}
-              </div>
-            {/if}
-          </div>
-        {/if}
       </div>
 
       <div class="ph-right">
@@ -4968,8 +4894,8 @@
     <!-- Graph-Mode-Only Compact Toolbar (Simple mode has ZERO second row!) -->
     {#if viewMode === "graph"}
       <div class="graph-subbar">
-        <span class="chip {isHeatmapLive ? 'ok' : 'neu'} mono" title={isHeatmapLive ? "Live per-frame board execution timing" : "Estimated frame processing time"}>
-          {totalMs.toFixed(1)} ms · {estFps} fps{isHeatmapLive ? " · live" : ""}
+        <span class="chip {isHeatmapLive ? 'ok' : 'neu'} mono" title="The board's own step timings for one frame, summed" data-pipeline-processing>
+          {isHeatmapLive ? `processing ${totalMs.toFixed(1)} ms/frame` : "processing —"}
         </span>
         <span class="sp"></span>
         <button
@@ -5035,9 +4961,14 @@
       </div>
     {/if}
 
-    {#if notice}
-      <Notice tone={notice.tone} text={notice.text} style="margin:6px 10px 0" ondismiss={() => (notice = null)} />
-    {/if}
+    <!-- Page notices float over the top of the stage and take no layout space: nothing above the stage comes or goes. -->
+    <div class="page-notice-anchor">
+      {#if notice}
+        <div class="page-notice" data-page-notice>
+          <Notice tone={notice.tone} text={notice.text} ondismiss={() => (notice = null)} />
+        </div>
+      {/if}
+    </div>
 
     {#if viewMode === "simple"}
       <!-- Unified Calm Cameras & Pipelines Simple View: Full-Height Video Canvas + ONE Right-Hand Panel -->
@@ -5117,7 +5048,7 @@
               {!paused && isDetectionsLive && resultRate !== null ? `results ${Math.round(resultRate)}/s` : "results —/s"}
             </span>
             <span class="chip mono rate-chip lat" title="From capture on the board to this screen" data-stream-latency>
-              {!paused && streamLatencyMs !== null ? `${Math.round(streamLatencyMs)} ms` : "— ms"}
+              {!paused && streamLatencyMs !== null ? `latency ${Math.round(streamLatencyMs)} ms` : "latency — ms"}
             </span>
             <span class="chip mono rate-chip size faint" data-stream-size>{naturalRes || "—"}</span>
           </div>
@@ -5298,7 +5229,7 @@
                       </div>
                     {:else}
                       <div class="ml-meta-foot out-foot mono" data-pipeline-timing>
-                        <span>{isActiveRunning ? `${totalMs.toFixed(1)} ms · ${estFps} fps${isHeatmapLive ? " · live" : ""}` : "— ms · — fps"}</span>
+                        <span title="The board's own step timings for one frame, summed">{isHeatmapLive ? `processing ${totalMs.toFixed(1)} ms/frame` : "processing —"}</span>
                       </div>
                     {/if}
                   </div>
@@ -5843,7 +5774,7 @@
 
           <!-- Floating, Draggable & Resizable Live Pipeline Preview Window -->
           {#if showMiniPreview}
-            {@const displayFps = camStatus === "live" && streamFps > 0 ? streamFps : estFps}
+            {@const displayFps = camStatus === "live" && streamFps > 0 ? `${streamFps} fps` : "— fps"}
             {@const previewLiveNow = previewStreamLive || isActiveRunning}
             {#if floatCollapsed && !previewExpanded}
               <!-- Compact Floating Pill -->
@@ -5862,7 +5793,7 @@
                 <span class="live-dot-sm" style="background:{previewLiveNow ? 'var(--ok)' : 'var(--fg-faint)'}"></span>
                 <b style="font-size:11px;white-space:nowrap">Live Preview</b>
                 <span class="faint mono" style="font-size:10.5px;white-space:nowrap">
-                  · {liveDetections.length} {liveDetections.length === 1 ? "tag" : "tags"} · {displayFps} fps{resultRateText ? ` · ${resultRateText}` : ""}
+                  · {liveDetections.length} {liveDetections.length === 1 ? "tag" : "tags"} · {displayFps}{resultRateText ? ` · ${resultRateText}` : ""}
                 </span>
                 <button
                   type="button"
@@ -5911,7 +5842,7 @@
                     {liveDetections.length} {liveDetections.length === 1 ? "tag" : "tags"}
                   </span>
                   <span class="faint mono ell" style="font-size:10px;min-width:0;flex:1" data-pipeline-rates>
-                    {camStatus === "live" && streamFps > 0 ? `camera ${streamFps} fps` : `${estFps} fps est`}{resultRateText ? ` · ${resultRateText}` : ""}
+                    {camStatus === "live" && streamFps > 0 ? `camera ${streamFps} fps` : "camera — fps"}{resultRateText ? ` · ${resultRateText}` : ""}
                   </span>
                   <button
                     type="button"
@@ -7074,92 +7005,16 @@
     background: var(--ok-fg);
     flex-shrink: 0;
   }
-  .runs-pop-wrap {
+  .page-notice-anchor {
     position: relative;
-    flex-shrink: 0;
+    height: 0;
+    z-index: 30;
   }
-  .runs-pill {
-    height: 22px;
-    padding: 0 7px;
-    border-radius: 999px;
-    border: 1px solid var(--hairline);
-    background: var(--inset);
-    color: var(--fg-muted);
-    font-size: 10.5px;
-    font-weight: 600;
-    white-space: nowrap;
-    cursor: pointer;
-  }
-  .runs-pill:hover {
-    color: var(--fg);
-    border-color: var(--glass-border-strong);
-    background: var(--glass-hover);
-  }
-  .runs-pop {
+  .page-notice {
     position: absolute;
-    left: 0;
-    top: calc(100% + 5px);
-    width: 220px;
-    padding: 5px;
-    border-radius: var(--r);
-    border: 1px solid var(--glass-border-strong);
-    background: var(--glass-strong, var(--glass));
-    backdrop-filter: blur(12px);
-    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.36);
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    z-index: 40;
-  }
-  .runs-pop-hdr {
-    padding: 3px 6px 4px;
-    font-size: 9.5px;
-    font-weight: 700;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-    color: var(--fg-faint);
-  }
-  .runs-pop-row {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-  }
-  .runs-pop-sel {
-    flex: 1;
-    min-width: 0;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    height: 26px;
-    padding: 0 7px;
-    border: 0;
-    border-radius: var(--r-sm);
-    background: transparent;
-    color: var(--fg);
-    font: inherit;
-    font-size: 11.5px;
-    text-align: left;
-    cursor: pointer;
-  }
-  .runs-pop-sel:hover,
-  .runs-pop-sel.on {
-    background: var(--glass-hover);
-  }
-  .runs-pop-stop {
-    width: 24px;
-    height: 24px;
-    border: 0;
-    border-radius: var(--r-sm);
-    background: transparent;
-    color: var(--fg-muted);
-    font-size: 14px;
-    line-height: 1;
-    cursor: pointer;
-    flex-shrink: 0;
-  }
-  .runs-pop-stop:hover {
-    color: var(--err-fg);
-    background: color-mix(in srgb, var(--err-fg) 14%, transparent);
+    top: 6px;
+    left: 10px;
+    right: 10px;
   }
   .mode-seg {
     display: inline-flex;
@@ -7300,7 +7155,7 @@
     width: 14ch;
   }
   .rate-chip.lat {
-    width: 8ch;
+    width: 15ch;
   }
   .rate-chip.size {
     width: 11ch;

@@ -448,9 +448,8 @@ test("Concurrent multi-pipeline runs AprilTag + AI + Stereo Depth simultaneously
   const mlRow = pipeList.locator(".pipe-wrap", { hasText: "ml-classify-live" }).first();
   await expect(mlRow.locator(".state-pill.running")).toBeVisible(SETTLE);
 
-  // Both AprilTag & AI Classifier run concurrently -> single-line `2 live ▾` switcher appears in top bar
-  const runsToggle = ws.locator("[data-runs-toggle]");
-  await expect(runsToggle).toContainText("2 live", SETTLE);
+  // Both AprilTag & AI Classifier run concurrently: both cards in the left list say so (the one switcher).
+  await expect(pipeList.locator(".state-pill.running")).toHaveCount(2, SETTLE);
 
   // Selecting AprilTag NEVER leaks AI ML overlay on top of AprilTag (strict per-pipeline modality!)
   await atRow.locator(".pipe-item").click();
@@ -472,13 +471,9 @@ test("Concurrent multi-pipeline runs AprilTag + AI + Stereo Depth simultaneously
   }
   await ws.locator('[data-pipe-mode="simple"]').click();
 
-  // 3. Stop ONLY AI Classifier from the single-line `2 live ▾` popover -> AprilTag keeps running!
-  await runsToggle.click();
-  const pop = ws.locator("[data-runs-popover]");
-  await expect(pop).toBeVisible();
-  const mlStop = pop.locator('[data-stop-run]').filter({ hasNot: pop.locator('[data-stop-run="sim-apriltag"]') }).last();
-  await mlStop.click();
-  await expect(runsToggle).toContainText("1 live", SETTLE);
+  // 3. Stop ONLY AI Classifier from its own card -> AprilTag keeps running!
+  await mlRow.getByRole("button", { name: "Stop" }).click();
+  await expect(pipeList.locator(".state-pill.running")).toHaveCount(1, SETTLE);
   await expect(atRow.locator(".state-pill.running")).toBeVisible(SETTLE);
   await expect(ws.locator("[data-ml-overlay]")).toHaveCount(0, SETTLE);
 

@@ -35,7 +35,7 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(img).toHaveAttribute("src", /^(?:http:\/\/127\.0\.0\.1:\d+\/mjpeg|data:image\/jpeg;base64,)/, SETTLE);
       await expect(picker.locator("option").first()).toHaveText("lemnos:cam0 · 160×120", SETTLE);
       // Latency from the preview's capture time (SPV1 v2).
-      await expect(ws.locator("[data-stream-latency]")).toHaveText(/^\d+ ms$/, SETTLE);
+      await expect(ws.locator("[data-stream-latency]")).toHaveText(/^latency \d+ ms$/, SETTLE);
 
       // A quarter turn, in Styx's shape; the workspace shows what Styx reads back, and the picture turns.
       const rotation = ws.getByLabel("Rotation", { exact: true });
@@ -160,12 +160,12 @@ for (const colorScheme of ["light", "dark"] as const) {
     test(`Pause stops the picture and every moving figure (${colorScheme})`, async ({ app, bridge }) => {
       await openCameras(app, bridge);
       const ws = app.locator('[data-workspace="pipelines"]');
-      await expect(ws.locator("[data-stream-latency]")).toHaveText(/^\d+ ms$/, SETTLE);
+      await expect(ws.locator("[data-stream-latency]")).toHaveText(/^latency \d+ ms$/, SETTLE);
       await ws.locator("[data-stream-pause]").click();
       await expect(ws.locator("[data-stream-fps]")).toHaveText("Paused");
-      await expect(ws.locator("[data-stream-latency]")).toHaveText("— ms");
+      await expect(ws.locator("[data-stream-latency]")).toHaveText("latency — ms");
       await ws.locator("[data-stream-pause]").click();
-      await expect(ws.locator("[data-stream-latency]")).toHaveText(/^\d+ ms$/, SETTLE);
+      await expect(ws.locator("[data-stream-latency]")).toHaveText(/^latency \d+ ms$/, SETTLE);
     });
   });
 }

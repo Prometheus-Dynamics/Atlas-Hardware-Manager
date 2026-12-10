@@ -133,7 +133,8 @@ test("Pipelines lists the board's stored pipelines, and an activated one shows i
   await stored.getByRole("button", { name: "Activate" }).click();
   await expect(stored.locator(".state-pill.running")).toBeVisible(SETTLE);
   const workspace = app.locator('[data-workspace="pipelines"]');
-  await expect(workspace).toContainText("2.0 ms · 120 fps · live", SETTLE);
+  // The board's own step timings, summed: 1200 + 800 µs a frame. No rate is made up from it.
+  await expect(workspace.locator("[data-pipeline-timing]")).toHaveText("processing 2.0 ms/frame", SETTLE);
   await expect(workspace).toContainText("1 tag", SETTLE);
   // The camera's rate (its preview frames' capture times) beside the results' own: both 15 a second in the simulation.
   await expect(workspace.locator("[data-stream-fps]")).toHaveText(/^camera 1[3-7] fps$/, SETTLE);
@@ -157,13 +158,23 @@ test("the board page holds still while results go from none to many", async ({ a
   const stored = app.locator(".pipe-wrap", { has: app.locator(".pipe-name", { hasText: /^sim-apriltag$/ }) });
   await expect(stored).toBeVisible(SETTLE);
   await stored.locator(".pipe-item").click();
+  const ws = app.locator('[data-workspace="pipelines"]');
+  const stage = ws.locator("[data-pipeline-simple-view]");
+  const stageBox = async () => {
+    const b = await stage.boundingBox();
+    return b && [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)];
+  };
+  await expect(stage).toBeVisible(SETTLE);
+  const stageBefore = await stageBox();
   await stored.getByRole("button", { name: "Activate" }).click();
   await expect(stored.locator(".state-pill.running")).toBeVisible(SETTLE);
-  const ws = app.locator('[data-workspace="pipelines"]');
+  // Starting it says so on its own card only: nothing comes above the stage.
+  expect(await stageBox()).toEqual(stageBefore);
   const rows = ws.locator("[data-out-row]");
   await expect(rows).toHaveCount(4, SETTLE);
   // One switcher: the left list. The header names the pipeline and picks nothing.
   await expect(ws.getByRole("combobox", { name: "Active pipeline" })).toHaveCount(0);
+  await expect(ws.locator("[data-runs-toggle]")).toHaveCount(0);
   await expect(ws.locator("[data-pipe-current]")).toHaveText("sim-apriltag");
   const box = async (selector: string) => {
     const b = await ws.locator(selector).first().boundingBox();
@@ -181,4 +192,14 @@ test("the board page holds still while results go from none to many", async ({ a
   }
   // It saw both ends: no tag in view and all four.
   expect(counts.has("0") && counts.has("4"), `counts seen: ${[...counts]}`).toBe(true);
+  // No figure is shown in two places: one camera rate, one results rate, one latency, one processing time.
+  const text = await ws.innerText();
+  // (A camera mode's own rate, "120 fps (RG10)" in its picker, is a setting, not one of these.)
+  for (const figure of [/\b\d+ fps(?! \()/g, /\d+\/s\b/g, /(?<![\d.])\d+ ms\b/g, /processing [\d.]+ ms/g]) {
+    expect(text.match(figure) ?? [], String(figure)).toHaveLength(1);
+  }
+  // Stopping it, too, changes its card and nothing above the stage.
+  await stored.getByRole("button", { name: "Stop" }).click();
+  await expect(stored.locator(".state-pill.stored")).toBeVisible(SETTLE);
+  expect(await stageBox()).toEqual(stageBefore);
 });
