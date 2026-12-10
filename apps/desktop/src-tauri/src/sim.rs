@@ -21,7 +21,7 @@
 
 use std::collections::{BTreeSet, VecDeque};
 use std::net::Ipv4Addr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -89,8 +89,11 @@ pub enum Scene {
     /// The demo, with the running board a plain Orion node: no Lemnos, so no slots, readings
     /// or actions of a board.
     Plain,
-    /// The demo with the running board not plugged in yet: it arrives on `sim.set_online` (the
-    /// showcase video shows a board arriving in the list, not already listed).
+    /// The demo as the showcase video shows it: the running board and the controller, every device of the
+    /// board healthy, and none of the demo's boards in other states (recovery, boot ROM, offline, a card).
+    Showcase,
+    /// The showcase with the running board not plugged in yet: it arrives on `sim.set_online` (the video
+    /// shows a board arriving in the list, not already listed).
     Arrive,
 }
 
@@ -101,9 +104,15 @@ impl Scene {
         match word {
             "empty" => Self::Empty,
             "plain" => Self::Plain,
+            "showcase" => Self::Showcase,
             "arrive" => Self::Arrive,
             _ => Self::Demo,
         }
+    }
+
+    /// Whether the world shows only healthy devices (the showcase video's).
+    fn clean(self) -> bool {
+        matches!(self, Self::Showcase | Self::Arrive)
     }
 }
 
@@ -494,9 +503,27 @@ struct Node {
     dir: NodeDir,
     kind: Kind,
     port: u16,
+    /// Started with only its healthy devices (`readings::healthy_devices`), each time it is plugged in.
+    healthy: bool,
     /// Declared before `running` so the file-roots provider drops before `SimNode` shuts down.
     files: Mutex<Option<files::SimFileRoots>>,
     running: Mutex<Option<Arc<SimNode>>>,
+}
+
+impl Node {
+    /// Starts the node, with only its healthy devices when `healthy`.
+    fn start(dir: &Path, kind: &Kind, port: Option<u16>, healthy: bool) -> Result<SimNode, String> {
+        if healthy {
+            SimNode::start_with_devices(
+                dir,
+                kind,
+                port,
+                &atlas_sim_node::readings::healthy_devices(),
+            )
+        } else {
+            SimNode::start_with(dir, kind, port)
+        }
+    }
 }
 
 /// The controller's own Orion node with its Lemnos: an IMU only (`lemnos.imu`, a sample every 20 ms tick). Its
@@ -816,7 +843,9 @@ impl World {
         }
 
         // The bench boards: one in recovery, and one that will be unplugged once it was seen.
-        let fleet = if demo {
+        let fleet = if scene.clean() {
+            bench::controller_node_only()
+        } else if demo {
             bench::boards()
         } else {
             MockFleet::of([])
@@ -827,7 +856,7 @@ impl World {
 
         // The boot ROM driver on a simulated bus.
         let rom = Arc::new(SimRom::default());
-        if demo {
+        if demo && !scene.clean() {
             rom.plug();
         }
         parts
@@ -856,7 +885,7 @@ impl World {
 
         // The disk driver on a made-up disk list.
         let disks = Arc::new(SimDisks::default());
-        if demo {
+        if demo && !scene.clean() {
             disks
                 .disks
                 .lock()
@@ -919,7 +948,7 @@ impl World {
             Kind::WithLemnos(hello)
         };
         let node = demo
-            .then(|| start_node(kind))
+            .then(|| start_node(kind, scene.clean()))
             .and_then(|started| started.map_err(|error| problems.push(error)).ok());
         if let Some(node) = &node {
             let address = format!("orion+tcp://127.0.0.1:{}", node.port);
@@ -975,6 +1004,12 @@ impl World {
                 mcus,
             }),
         };
+        // The showcase's controller runs Orion, as a set-up robot's does.
+        if scene.clean()
+            && let Err(error) = world.set_online(CONTROLLER_NODE, true)
+        {
+            problems.push(format!("the controller's node: {error}"));
+        }
         // Unplugged before anything has scanned it: it is never listed until it is plugged in.
         if scene == Scene::Arrive {
             let node_id = world.inner.node_id.clone();
@@ -1105,7 +1140,7 @@ impl World {
                 }
                 (true, true) => {}
                 (true, false) => {
-                    let started = SimNode::start_with(&node.dir, &node.kind, Some(node.port))
+                    let started = Node::start(&node.dir, &node.kind, Some(node.port), node.healthy)
                         .map_err(|error| CallError(format!("the simulated node: {error}")))?;
                     if node.kind != Kind::Plain {
                         seed_slots(&started);
@@ -1291,10 +1326,10 @@ impl World {
     }
 }
 
-fn start_node(kind: Kind) -> Result<Node, String> {
+fn start_node(kind: Kind, healthy: bool) -> Result<Node, String> {
     let dir = atlas_sim_node::socket::node_dir("atlas-app-sim")
         .map_err(|error| format!("the simulated node has no place for its socket: {error}"))?;
-    let node = SimNode::start_with(&dir, &kind, None)
+    let node = Node::start(&dir, &kind, None, healthy)
         .map_err(|error| format!("the simulated node did not start: {error}"))?;
     if kind != Kind::Plain {
         seed_slots(&node);
@@ -1303,6 +1338,7 @@ fn start_node(kind: Kind) -> Result<Node, String> {
         port: node.network().port(),
         dir,
         kind,
+        healthy,
         files: Mutex::new(None),
         running: Mutex::new(Some(Arc::new(node))),
     })

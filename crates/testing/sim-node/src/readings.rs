@@ -675,6 +675,18 @@ pub const SLOTS_CONTRACT_HASH: u64 = 0xab19a1e7d0b755c6;
 /// The contract hash of `system.reboot/1` (see the session's names test, which checks it).
 pub const REBOOT_CONTRACT_HASH: u64 = 0xface08cdca5b68c0;
 
+/// The ids of the [`DEVICES`] that are healthy: running (a known state), with no status or an `ok` one. A node
+/// started with only these (`SimNode::start_with_devices`) has nothing degraded, retrying, off or unknown to show.
+#[must_use]
+pub fn healthy_devices() -> Vec<&'static str> {
+    DEVICES
+        .iter()
+        .filter(|spec| spec.state == Some(0))
+        .filter(|spec| matches!(spec.status, None | Some(("ok", _))))
+        .map(|spec| spec.id)
+        .collect()
+}
+
 pub const DEVICES: &[Spec] = &[
     Spec {
         id: "vane0",
@@ -2027,6 +2039,22 @@ fn text_field(name: &'static str) -> Field<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_healthy_devices_are_the_running_ones_with_an_ok_or_no_status() {
+        let healthy = healthy_devices();
+        for spec in DEVICES {
+            let expected = spec.state == Some(0) && matches!(spec.status, None | Some(("ok", _)));
+            assert_eq!(healthy.contains(&spec.id), expected, "{}", spec.id);
+        }
+        // The demo's degraded, off and unknown devices are left out; the slots and reboot devices stay.
+        for id in ["gauge1", "off0", "bare0"] {
+            assert!(!healthy.contains(&id), "{id}");
+        }
+        for id in ["slots", "reboot"] {
+            assert!(healthy.contains(&id), "{id}");
+        }
+    }
 
     #[test]
     fn every_device_has_a_unique_id_and_every_item_method_is_one_of_its_methods() {

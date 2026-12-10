@@ -64,9 +64,9 @@ export const SHOTS: Record<string, Shot> = {
     lookY: 0.012,
     callouts: [{ at: ANCHOR.imu, text: "9-axis IMU inside", sub: "orientation fused with vision", from: 0.15, side: "right" }],
   },
-  // The speed figures are drawn on the left; the case turns slowly on the right.
-  race: { seconds: 12, az: [-160, -20], el: [18, 10], radius: [0.36, 0.33], shiftX: 0.44, lookY: -0.014 },
-  npu: { seconds: 6, az: [20, 120], el: [12, 22], radius: [0.34, 0.32], shiftX: 0.44, lookY: -0.014 },
+  // The speed figures fill the frame; the case turns small in the top right corner.
+  race: { seconds: 12, az: [-160, -20], el: [18, 10], radius: [0.62, 0.58], shiftX: 0.78, lookY: -0.075 },
+  npu: { seconds: 6, az: [20, 120], el: [12, 22], radius: [0.62, 0.58], shiftX: 0.78, lookY: -0.075 },
   close: { seconds: 8, az: [-40, 14], el: [16, 12], radius: [0.36, 0.32], shiftX: -0.42, lookY: -0.014 },
 };
 

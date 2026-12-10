@@ -214,7 +214,7 @@ fn main() {
         Ok(args) => args,
         Err(error) => {
             eprintln!(
-                "atlas-ui-bridge: {error}\nusage: atlas-ui-bridge [--dist DIR] [--port N] [--data DIR] [--scene demo|empty|plain|arrive] [--retry-scale N]"
+                "atlas-ui-bridge: {error}\nusage: atlas-ui-bridge [--dist DIR] [--port N] [--data DIR] [--scene demo|empty|plain|showcase|arrive] [--retry-scale N]"
             );
             std::process::exit(2);
         }

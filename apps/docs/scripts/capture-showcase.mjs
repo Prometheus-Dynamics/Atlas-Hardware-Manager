@@ -196,77 +196,84 @@ function titlesFor(shot, t, seconds) {
 }
 
 // The speed race (showcase-CLAIMS.md): AprilTag detection on one core at 1280 x 800, frames a second, the docs'
-// benchmark rows (apps/docs/src/benchmarks.ts). Each race fills one half of the 12 s shot; rows Eidos sends later
-// (OpenCV on the Raze, the controller-class board) are added here as rows.
+// benchmark rows (apps/docs/src/benchmarks.ts). The Raze race comes first and holds most of the shot (the board is the
+// product); the desktop race follows as a shorter coda. Rows Eidos sends later (OpenCV on the Raze, the
+// controller-class board) are added here as rows.
 const RACES = [
   {
+    seconds: 8,
+    head: `AprilTags at <span style="color:${ACCENT}">120 fps</span>, every frame`,
     title: "On the Raze · one core · 1280 × 800",
     rows: [
       { label: "Raze (Eidos)", fps: 1439.6, ms: 0.69, ours: true },
-      { label: "NAPA v0.6.2 (px 22)", fps: 1210.4, ms: 0.83 },
-      { label: "NAPA v0.6.2 (px 16)", fps: 497.4, ms: 2.01 },
+      { label: "NAPA v0.6.2 · px 22", fps: 1210.4, ms: 0.83 },
+      { label: "NAPA v0.6.2 · px 16", fps: 497.4, ms: 2.01 },
     ],
-    badge: "2.9× NAPA px 16 · 1.19× px 22",
+    badge: `<b style="color:${ACCENT}">2.9×</b> NAPA px 16 · <b style="color:${ACCENT}">1.19×</b> px 22`,
+    big: true,
   },
   {
-    title: "Desktop PC · one core · 1280 × 800",
+    seconds: 4,
+    head: "The same detector on a desktop PC",
+    title: "x86-64 workstation · one core · 1280 × 800",
     rows: [
       { label: "Eidos", fps: 2860.1, ms: 0.35, ours: true },
-      { label: "NAPA v0.6.2 (px 22)", fps: 2276.2, ms: 0.44 },
+      { label: "NAPA v0.6.2 · px 22", fps: 2276.2, ms: 0.44 },
       { label: "OpenCV 4.13", fps: 152.0, ms: 6.58 },
     ],
-    badge: "18.8× OpenCV",
+    badge: `<b style="color:${ACCENT}">18.8×</b> OpenCV`,
   },
 ];
 const ease3 = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : 1 - (1 - x) ** 3);
 const num = (v, d = 0) => v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
-const PANEL = "position:absolute;left:120px;top:150px;width:860px";
+// The figures fill the frame (1920 x 1080); the case model sits small in the top right corner.
+const PANEL = "position:absolute;left:110px;top:96px;width:1440px";
+
+/** One growing bar with its label, its figure counting up at the bar's end, and its time a frame under it. */
+function barRow({ label, value, max, fig, sub, ours, at, t, big }) {
+  const grow = ease3((t - at) / 1.3);
+  const w = (value / max) * 100 * grow;
+  const colour = ours ? ACCENT : "#64748b";
+  const h = big ? 58 : 44;
+  return `<div style="margin-top:${big ? 34 : 26}px;opacity:${fade(t, at - 0.2, 0.25)}">
+    <div style="display:flex;align-items:baseline;justify-content:space-between">
+      <span style="font:500 ${big ? 38 : 32}px 'IBM Plex Sans';color:${ours ? "#fff" : "#cbd5e1"}">${label}</span>
+      <span style="font:600 ${big ? 64 : 50}px/1 'IBM Plex Mono';color:${ours ? "#fff" : "#cbd5e1"}">${fig(grow)}</span></div>
+    <div style="margin-top:12px;height:${h}px;background:rgba(148,163,184,0.10);border-radius:4px">
+      <div style="height:100%;width:${w}%;background:${colour};border-radius:4px;box-shadow:${ours ? `0 0 36px ${ACCENT}99` : "none"}"></div></div>
+    <div style="margin-top:8px;font:400 24px 'IBM Plex Mono';color:#94a3b8;opacity:${fade(t, at + 1.0, 0.3)}">${sub}</div></div>`;
+}
 
 function raceHtml(t) {
-  const half = (BARS.speed * BAR) / 2;
-  const i = t < half ? 0 : 1;
-  const tt = t - i * half;
+  const i = t < RACES[0].seconds ? 0 : 1;
+  const tt = t - (i === 0 ? 0 : RACES[0].seconds);
   const race = RACES[i];
   const max = Math.max(...race.rows.map((r) => r.fps));
   const rows = race.rows
-    .map((r, k) => {
-      const grow = ease3((tt - 0.5 - k * 0.25) / 1.6);
-      const w = (r.fps / max) * 100 * grow;
-      const colour = r.ours ? ACCENT : "#64748b";
-      return `<div style="margin-top:26px;opacity:${fade(tt, 0.3 + k * 0.25, 0.3)}">
-        <div style="display:flex;justify-content:space-between;font:500 26px 'IBM Plex Sans';color:${r.ours ? "#fff" : "#cbd5e1"}">
-          <span>${r.label}</span><span style="font:500 26px 'IBM Plex Mono'">${num(r.fps * grow)} fps</span></div>
-        <div style="margin-top:10px;height:22px;background:rgba(148,163,184,0.12);border-radius:3px">
-          <div style="height:100%;width:${w}%;background:${colour};border-radius:3px;box-shadow:${r.ours ? `0 0 22px ${ACCENT}88` : "none"}"></div></div>
-        <div style="margin-top:6px;font:400 19px 'IBM Plex Mono';color:#94a3b8;opacity:${fade(tt, 2.0 + k * 0.25, 0.3)}">${num(r.ms, 2)} ms a frame</div></div>`;
-    })
+    .map((r, k) => barRow({ label: r.label, value: r.fps, max, fig: (g) => `${num(r.fps * g)} fps`, sub: `${num(r.ms, 2)} ms a frame`, ours: r.ours, at: 0.6 + k * 0.25, t: tt, big: race.big }))
     .join("");
-  const head = i === 0
-    ? `<div style="font:600 54px/1.1 'IBM Plex Sans';color:#fff">AprilTags at <span style="color:${ACCENT}">120 fps</span>, every frame</div>`
-    : `<div style="font:600 54px/1.1 'IBM Plex Sans';color:#fff">Same code, any computer</div>`;
-  const pop = ease3((tt - 3.0) / 0.35);
-  return `<div style="${PANEL};opacity:${fade(t, 0.1, 0.3) * out(t, BARS.speed * BAR - 0.25, 0.25)}">${head}
-    <div style="margin-top:10px;font:500 24px 'IBM Plex Mono';color:#94a3b8;letter-spacing:0.04em">${race.title}</div>${rows}
-    <div style="margin-top:34px;display:inline-block;padding:10px 18px;border:1px solid ${ACCENT};border-radius:4px;font:600 30px 'IBM Plex Sans';color:#fff;background:rgba(229,72,77,0.16);opacity:${pop};transform:scale(${0.85 + 0.15 * pop})">${race.badge}</div></div>`;
+  const pop = ease3((tt - (race.big ? 2.6 : 2.0)) / 0.3);
+  const end = (i === 0 ? RACES[0].seconds : RACES[0].seconds + RACES[1].seconds) - 0.2;
+  return `<div style="${PANEL};opacity:${fade(tt, 0.05, 0.25) * out(t, end, 0.2)}">
+    <div style="font:600 ${race.big ? 82 : 64}px/1.05 'IBM Plex Sans';color:#fff">${race.head}</div>
+    <div style="margin-top:14px;font:500 28px 'IBM Plex Mono';color:#94a3b8;letter-spacing:0.04em">${race.title}</div>${rows}
+    <div style="margin-top:38px;display:inline-block;padding:14px 26px;border:1px solid ${ACCENT};border-radius:4px;font:600 ${race.big ? 48 : 42}px 'IBM Plex Sans';color:#fff;background:rgba(229,72,77,0.14);opacity:${pop};transform-origin:left center;transform:scale(${0.8 + 0.2 * pop})">${race.badge}</div></div>`;
 }
 
 // The plug-in accelerator on Raze #2 (coord/log.md 2026-12-09, lines 832 and 840): the same classifier at the
 // camera's 120 fps, 1.87 ms a frame against 20.97 ms on the CPU, board CPU 37.9 % on the CPU, 18.8 % with it.
 function npuHtml(t) {
-  const fps = Math.round(120 * ease3((t - 0.4) / 1.1));
-  const bar = (label, ms, k, ours) => {
-    const g = ease3((t - 1.4 - k * 0.3) / 1.0);
-    return `<div style="margin-top:22px;opacity:${fade(t, 1.2 + k * 0.3, 0.3)}">
-      <div style="display:flex;justify-content:space-between;font:500 26px 'IBM Plex Sans';color:${ours ? "#fff" : "#cbd5e1"}"><span>${label}</span>
-      <span style="font:500 26px 'IBM Plex Mono'">${num(ms * g, 2)} ms a frame</span></div>
-      <div style="margin-top:10px;height:22px;background:rgba(148,163,184,0.12);border-radius:3px"><div style="height:100%;width:${(ms / 20.97) * 100 * g}%;background:${ours ? ACCENT : "#64748b"};border-radius:3px"></div></div></div>`;
-  };
-  const cpu = ease3((t - 3.3) / 0.8);
-  return `<div style="${PANEL};opacity:${fade(t, 0.1, 0.3) * out(t, BARS.boost * BAR - 0.25, 0.25)}">
-    <div style="font:600 54px/1.1 'IBM Plex Sans';color:#fff">AI on the plug-in accelerator</div>
-    <div style="margin-top:14px;font:600 120px/1 'IBM Plex Mono';color:${ACCENT}">${fps}<span style="font-size:48px;color:#cbd5e1"> fps</span></div>
-    ${bar("With the accelerator", 1.87, 0, true)}${bar("On the board's CPU", 20.97, 1, false)}
-    <div style="margin-top:30px;font:500 30px 'IBM Plex Sans';color:#e2e8f0;opacity:${cpu}">Board CPU <span style="font-family:'IBM Plex Mono'">37.9 % → <span style="color:${ACCENT}">${num(37.9 - (37.9 - 18.8) * cpu, 1)} %</span></span></div></div>`;
+  const fps = Math.round(120 * ease3((t - 0.3) / 1.0));
+  const cpu = ease3((t - 3.2) / 0.7);
+  const bars = [
+    barRow({ label: "With the accelerator", value: 1.87, max: 20.97, fig: (g) => `${num(1.87 * g, 2)} ms`, sub: "a frame", ours: true, at: 1.0, t }),
+    barRow({ label: "On the board's CPU", value: 20.97, max: 20.97, fig: (g) => `${num(20.97 * g, 2)} ms`, sub: "a frame", ours: false, at: 1.3, t }),
+  ].join("");
+  return `<div style="${PANEL};opacity:${fade(t, 0.05, 0.25) * out(t, BARS.boost * BAR - 0.2, 0.2)}">
+    <div style="font:600 64px/1.05 'IBM Plex Sans';color:#fff">AI on the plug-in accelerator</div>
+    <div style="margin-top:6px;font:600 190px/1 'IBM Plex Mono';color:${ACCENT};letter-spacing:-0.02em">${fps}<span style="font-size:72px;color:#cbd5e1"> fps</span></div>
+    ${bars}
+    <div style="margin-top:30px;font:500 44px 'IBM Plex Sans';color:#e2e8f0;opacity:${fade(t, 3.0, 0.3)}">Board CPU <span style="font-family:'IBM Plex Mono'">37.9 % → <span style="color:${ACCENT};font-weight:600">${num(37.9 - (37.9 - 18.8) * cpu, 1)} %</span></span></div></div>`;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -435,7 +442,7 @@ const SECTIONS = [
     realTime: true,
     run: async (page, dir, baseUrl) => {
       await page.goto(`${baseUrl}/#/leds`);
-      await waitAppReady(page);
+      await waitAppReady(page, 2);
       await page.locator(".main button", { hasText: /^Rainbow Wave$/ }).first().waitFor({ state: "visible", timeout: 12000 });
       await dir.begin(720, 420);
       dir.beat(1, 3, "LED Studio: author the ring, apply it live");
@@ -572,7 +579,8 @@ async function recordAtlas(browser, studioPage, simBundleJs, section) {
   const dataDir = join(outRoot, "bridge", section.name);
   rmSync(dataDir, { recursive: true, force: true });
   mkdirSync(dataDir, { recursive: true });
-  const bridge = await startBridge(dataDir, section.scene ?? "demo");
+  // Every Atlas section runs on the clean showcase world: healthy devices only, nothing in other states.
+  const bridge = await startBridge(dataDir, section.scene ?? "showcase");
   const ctx = await browser.newContext({ viewport: { width: CSS_W, height: CSS_H }, deviceScaleFactor: DSF, colorScheme: "dark" });
   const page = await ctx.newPage();
   const cdp = await ctx.newCDPSession(page);

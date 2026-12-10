@@ -811,9 +811,10 @@ export class DeterministicDirector {
   }
 }
 
-export async function waitAppReady(page) {
+/** Waits for the sidebar to list `devices` devices (the demo world's five; the showcase's clean world has fewer). */
+export async function waitAppReady(page, devices = 5) {
   await page.waitForSelector("aside.side a.nav .dot", { timeout: 15000 });
-  await page.waitForFunction(() => document.querySelectorAll("aside.side a.nav .dot").length >= 5, { timeout: 15000 });
+  await page.waitForFunction((n) => document.querySelectorAll("aside.side a.nav .dot").length >= n, devices, { timeout: 15000 });
   await page.waitForTimeout(350);
 }
 

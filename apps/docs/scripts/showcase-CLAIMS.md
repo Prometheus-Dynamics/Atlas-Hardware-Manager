@@ -8,6 +8,12 @@ app and the web docs both show.
 
 ## Numbers
 
+**Provisional: the speed races.** The race rows are the docs benchmark page's as it stands. Eidos reported on
+2026-12-09 that the page's Raze rows ("Eidos e175f00a vs NAPA v0.6.2 on identical 4-tag synthetic PGM frames") cannot
+be rerun: their frames and generator were not recorded. Eidos is measuring replacement rows on named, recorded frames
+(Raze and SystemCore; NAPA v0.6.2, OpenCV 5.0.0, AprilTag 3.4.5). Under the coordinator's ruling the races stay as
+"from the docs page" until those rows arrive, and the video is not final until they replace these.
+
 | On screen | Where | Source |
 |---|---|---|
 | 120 fps at 1280 × 800 (colour global-shutter camera) | Hardware, lens callout | Docs, Raze Overview spec table: `apps/docs/src/pages/hardware.ts:51` ("Color Global Shutter sensor, 120 FPS @ 1280×800") |
@@ -17,7 +23,7 @@ app and the web docs both show.
 | 9-axis IMU | Hardware, inside callout | `apps/docs/src/pages/hardware.ts:52` ("Integrated 9-axis IMU (accelerometer, gyroscope, magnetometer)") |
 | AprilTags at 120 fps, every frame | Speed, first race headline | Raze #2 board round, HeliOS dev.1221: "apriltag 120.0/120.0" (`/mnt/nvme-wd/agy/lab/coord/log.md:782`, 2026-12-09). |
 | Raze, one core, 1280 × 800: Eidos 1,440 fps (0.69 ms), NAPA v0.6.2 px 22 1,210 fps (0.83 ms), px 16 497 fps (2.01 ms); "2.9× NAPA px 16 · 1.19× px 22" | Speed, first race | Docs, Vision Benchmarks, Raze target, 1280 × 800 row: `apps/docs/src/benchmarks.ts:72-75` (Eidos Full 1,439.6 FPS 0.69 ms; NAPA px=22 1,210.4 FPS 0.83 ms; px=16 497.4 FPS 2.01 ms) and its speed-up line `:70` ("1.19× vs NAPA-22 · 2.89× vs NAPA-16"). |
-| Desktop PC, one core, 1280 × 800: Eidos 2,860 fps (0.35 ms), NAPA px 22 2,276 fps (0.44 ms), OpenCV 4.13 152 fps (6.58 ms); "18.8× OpenCV" | Speed, second race | Docs, Vision Benchmarks, x86_64 reference target, 1280 × 800 row (`apps/docs/src/benchmarks.ts`, `:295-298`: Eidos Full 2,860.1 FPS 0.35 ms; NAPA px=22 2,276.2 FPS 0.44 ms; OpenCV 4.13 152.0 FPS 6.58 ms). 2,860.1 / 152.0 = 18.8. "Desktop PC" is the docs' x86_64 workstation reference. |
+| "The same detector on a desktop PC"; x86-64 workstation, one core, 1280 × 800: Eidos 2,860 fps (0.35 ms), NAPA px 22 2,276 fps (0.44 ms), OpenCV 4.13 152 fps (6.58 ms); "18.8× OpenCV" | Speed, second race | Docs, Vision Benchmarks, x86_64 reference target, 1280 × 800 row (`apps/docs/src/benchmarks.ts`, `:295-298`: Eidos Full 2,860.1 FPS 0.35 ms; NAPA px=22 2,276.2 FPS 0.44 ms; OpenCV 4.13 152.0 FPS 6.58 ms). 2,860.1 / 152.0 = 18.8. "Desktop PC" is the docs' x86_64 workstation reference. |
 | AI on the plug-in accelerator: 120 fps; 1.87 ms a frame with it, 20.97 ms on the board's CPU | Boost | Raze #2, the same classifier (mobilenet_v1_0.5_160) in HeliOS's ml-classify-live pipeline: with the accelerator on USB-A, "120.0 fps (camera rate), 1.87 ms/frame" (`coord/log.md:840`); on the CPU, "classifier node avg 20.97" ms (`coord/log.md:832`). |
 | Board CPU 37.9 % → 18.8 % | Boost | Board CPU with the classifier on the CPU, 37.9 % (`coord/log.md:832`); with it on the accelerator on USB-A, 18.8 % (`coord/log.md:840`). |
 | Tag + 6-DOF pose in 0.83 ms per 1280 × 800 frame (version 1 only) | Hardware, headline (version 1) | Docs, Vision Benchmarks, Raze target: `apps/docs/src/benchmarks.ts:73` ("Eidos + 6-DOF Pose", "1,201.5 FPS (0.83 ms)" at 1280 × 800) and `:184-187` ("0.83 / 0.91 ms (1,201.5 FPS)", "10× headroom over 120 FPS sensor"). The docs give the corpus as NAPA commit d6370937, seed 2468 (`benchmarks.ts:446`). 0.83 ms is under the 8.33 ms a frame lasts at 120 fps, so every frame is processed. The bench log itself is not in this repository. |
@@ -26,7 +32,7 @@ app and the web docs both show.
 
 | On screen | Source |
 |---|---|
-| "Plug in a Raze: it shows up in Atlas by itself" | Shown in the capture: Atlas opens with the simulated board unplugged (`atlas-ui-bridge --scene arrive`); it is plugged in on camera (`sim.set_online`) and appears in the list with no step taken. Docs say the same of Orion nodes (`apps/docs/src/pages/controllers.ts:735`, "appears automatically in Atlas's fleet tree"). **Check:** the docs line is written for the controller; no docs line says it of the Raze. |
+| "Plug in a Raze: it shows up in Atlas by itself" | Shown in the capture: Atlas opens with the simulated board unplugged (`atlas-ui-bridge --scene arrive`, the showcase world before the board is plugged in); it is plugged in on camera (`sim.set_online`) and appears in the list with no step taken. Docs say the same of Orion nodes (`apps/docs/src/pages/controllers.ts:735`, "appears automatically in Atlas's fleet tree"). **Check:** the docs line is written for the controller; no docs line says it of the Raze. |
 | "Live vitals, and the 3D model follows the board's IMU" | Shown in the capture (Board > Overview). Docs: `hardware.ts:52`. |
 | "The live camera, every AprilTag found on the REBUILT field" | Shown in the capture: the simulated REBUILT camera (`apps/docs/scripts/sim-frc-camera.mjs`, official field CAD and 2026 tag map). |
 | "Switch pipelines live: now game pieces and robots" | Shown in the capture (Activate on the second stored pipeline). |
@@ -51,7 +57,7 @@ times as fast to fit their bars. The audio track is empty.
 
 ## What the app screens show
 
-Every Atlas screen in the video is the real app on its simulated board (`atlas-ui-bridge --scene demo`) with the
+Every Atlas screen in the video is the real app on its simulated board (`atlas-ui-bridge --scene showcase`: the demo with only healthy devices on the board, the controller running Orion, and none of the demo's boards in recovery, boot ROM, offline or on a card) with the
 simulated REBUILT camera. The values on those screens (vitals, pose, timings, detections) are the simulation's,
 not measurements of a Raze, and the video does not present them as measurements.
 

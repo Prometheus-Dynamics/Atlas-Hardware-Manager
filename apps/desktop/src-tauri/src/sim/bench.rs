@@ -107,6 +107,19 @@ pub fn boards() -> MockFleet {
     ])
 }
 
+/// The showcase's bench: only the controller's Orion node (off), with none of the demo's boards in other states.
+#[must_use]
+pub fn controller_node_only() -> MockFleet {
+    MockFleet::of([MockDevice {
+        online: false,
+        ..MockDevice {
+            key: key(CONTROLLER_NODE),
+            ..MockDevice::new(CONTROLLER_NODE, DeviceState::Running)
+        }
+        .named("sc-practice-orion")
+    }])
+}
+
 /// Finds the fleet's boards where they are plugged in.
 #[derive(Debug)]
 pub struct BenchDriver {
