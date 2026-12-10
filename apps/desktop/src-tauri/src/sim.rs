@@ -1556,6 +1556,10 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 /// Starts (`true`) or stops a simulated Styx on the board: its `styx.*` actions, the
                 /// `styx.cameras` listing and two cameras' previews (atlas-sim-node `styx`).
                 styx: Option<bool>,
+                /// Makes the simulated Styx fail: `none`, `refuse` (every control set refused), `slow:<ms>`
+                /// (every run that late), `silent` (a set waits 2 s and fails "the camera did not answer", and
+                /// frames stop, as Raze #2's cam0 on 2026-12-09) or `stream_stop` (frames stop).
+                styx_fault: Option<String>,
                 /// Starts (`true`) or stops a simulated helios-api on the board: the board API's journal
                 /// and restart calls as actions of its `helios-*` resource (atlas-sim-node `helios`).
                 helios: Option<bool>,
@@ -1579,6 +1583,13 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 Some(words) => Some(
                     atlas_sim_node::imu_cal::Motion::parse(words)
                         .ok_or_else(|| CallError(format!("no IMU motion named `{words}`")))?,
+                ),
+                None => None,
+            };
+            let styx_fault = match hook.styx_fault.as_deref() {
+                Some(words) => Some(
+                    atlas_sim_node::styx::Fault::parse(words)
+                        .ok_or_else(|| CallError(format!("no Styx fault named `{words}`")))?,
                 ),
                 None => None,
             };
@@ -1623,6 +1634,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                         }
                         None => Ok(()),
                     };
+                    let styx = styx.and_then(|()| {
+                        styx_fault.map_or(Ok(()), |fault| node.set_styx_fault(fault))
+                    });
                     let helios = match (hook.helios_catalog, hook.helios) {
                         (Some(nodes), _) => {
                             node.stop_helios();

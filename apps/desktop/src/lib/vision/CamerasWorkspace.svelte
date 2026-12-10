@@ -9,6 +9,7 @@
   import { untrack } from "svelte";
   import Icon from "../ui/Icon.svelte";
   import Notice from "../ui/Notice.svelte";
+  import { CamSets, controlSpan, flagAsOption } from "./camControlSets.svelte";
   import StudioControl from "../ui/StudioControl.svelte";
   import HelpTip from "../ui/HelpTip.svelte";
   import ActivePipelinesBar, { type ResultTab } from "./ActivePipelinesBar.svelte";
@@ -327,6 +328,8 @@
   let activeModeIndex = $state<number>(0);
   let recording = $state(false);
   let note = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
+  /** The camera controls' sets: what the camera last confirmed, the newest set of each, and failures. */
+  const camSets = new CamSets();
 
   // Defense-in-depth: exclude non-camera topics (e.g. `lemnos.lights.values`) from camera selectors & streams.
   const realCameras = $derived(filterRealCameras(cameras));
@@ -741,14 +744,8 @@
               const rangeText = typeof c.range_text === "string" ? c.range_text : undefined;
               const parsedRange = parseRangeText(rangeText);
 
-              const min =
-                c.range && typeof c.range.min === "number" && Number.isFinite(c.range.min)
-                  ? c.range.min
-                  : parsedRange.min;
-              const max =
-                c.range && typeof c.range.max === "number" && Number.isFinite(c.range.max)
-                  ? c.range.max
-                  : parsedRange.max;
+              // The span the current mode allows (`effective`) before the sensor's whole `range` (camControlSets).
+              const { min, max } = controlSpan(c, parsedRange);
               const options = parsedRange.options;
               const explicitInt =
                 valKind === "int" || defKind === "int" || effKind === "int" || rangeKind === "int";
@@ -841,12 +838,12 @@
                 const rawStr =
                   isAuto && autoOption
                     ? autoOption
-                    : String(valScalar ?? effScalar ?? defScalar ?? options[0]);
+                    : String(flagAsOption(options, valScalar ?? effScalar ?? defScalar) ?? options[0]);
                 value = options.includes(rawStr) ? rawStr : (options.find((o) => o.toLowerCase() === rawStr.toLowerCase()) ?? rawStr);
                 if (defKind === "auto" && autoOption) {
                   defaultValue = autoOption;
                 } else if (defScalar !== undefined) {
-                  const ds = String(defScalar);
+                  const ds = String(flagAsOption(options, defScalar));
                   defaultValue = options.find((o) => o.toLowerCase() === ds.toLowerCase()) ?? ds;
                 }
                 if (isAuto && !autoOption) {
@@ -967,6 +964,16 @@
           }
           styxStandardControls = stdList;
           styxDeviceControls = devList;
+          camSets.reset([
+            ...stdList.map((c): [string, { value: number | boolean | string; auto: boolean }] => [
+              c.name,
+              { value: c.value, auto: c.auto },
+            ]),
+            ...devList.map((d): [string, { value: number | boolean | string; auto: boolean }] => [
+              `dev:${d.id}`,
+              { value: d.value, auto: false },
+            ]),
+          ]);
           styxLoaded = stdList.length > 0 || devList.length > 0 || styxModes.length > 0;
         } catch {
           styxStandardControls = [];
@@ -1015,25 +1022,31 @@
     void pushPreview({ max_width: w });
   }
 
-  async function pushStandardAuto(ctl: StyxStandardControl, quiet = false): Promise<boolean> {
+  async function pushStandardAuto(ctl: StyxStandardControl, _quiet = false): Promise<boolean> {
     if (!online) return false;
+    const { name, label, unit } = ctl;
+    const latest = camSets.begin(name);
     try {
       await call("board.action", {
         id: boardId,
         action: "styx.set_control",
-        args: JSON.stringify({ camera: styxTargetId, name: ctl.name, value: { kind: "auto" } }),
+        args: JSON.stringify({ camera: styxTargetId, name, value: { kind: "auto" } }),
       });
-      const back = await readBackControls(styxTargetId, ctl.name);
-      if (!quiet) {
-        note =
+      const back = await readBackControls(styxTargetId, name);
+      if (latest()) {
+        camSets.say(
+          name,
           back === undefined || back.auto
-            ? { tone: "ok", text: `${ctl.label} = Auto` }
-            : { tone: "err", text: `${ctl.label}: sent Auto, the camera holds ${String(back.held)}${ctl.unit ? ` ${ctl.unit}` : ""}` };
+            ? null
+            : `${label}: sent Auto, the camera holds ${String(back.held)}${unit ? ` ${unit}` : ""}`,
+        );
       }
       return true;
     } catch (e) {
-      if (!quiet) note = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+      if (latest()) camSetFailed(name, label, e);
       return false;
+    } finally {
+      camSets.end();
     }
   }
 
@@ -1061,19 +1074,37 @@
       if (!entry) return c;
       if (String(entry.value?.kind ?? "").toLowerCase() === "auto") {
         const autoOption = c.options?.find((o) => o.toLowerCase() === "auto");
-        return { ...c, auto: true, value: autoOption ?? c.value };
+        const value = autoOption ?? c.value;
+        camSets.confirm(c.name, { value, auto: true });
+        return { ...c, auto: true, value };
       }
       const held = extractControlScalar(entry.value);
       if (held === undefined) return c;
       const value =
-        c.controlType === "enum" ? String(held) : c.controlType === "range" ? (toFiniteNumber(held) ?? c.value) : held;
+        c.controlType === "enum"
+          ? String(flagAsOption(c.options ?? [], held))
+          : c.controlType === "range"
+            ? (toFiniteNumber(held) ?? c.value)
+            : held;
+      camSets.confirm(c.name, { value, auto: false });
       return { ...c, auto: false, value };
     });
     const entry = byName.get(name);
     if (!entry) return undefined;
+    const own = styxStandardControls.find((c) => c.name === name);
     return String(entry.value?.kind ?? "").toLowerCase() === "auto"
       ? { auto: true }
-      : { held: extractControlScalar(entry.value), auto: false };
+      : { held: flagAsOption(own?.options ?? [], extractControlScalar(entry.value)) as number | boolean | string, auto: false };
+  }
+
+  /** A set that failed: the control shows what the camera last confirmed, and why on the control itself. */
+  function camSetFailed(name: string, label: string, e: unknown) {
+    const was = camSets.failed(name, label, e);
+    const live = styxStandardControls.find((c) => c.name === name);
+    if (live && was) {
+      live.value = was.value;
+      live.auto = was.auto;
+    }
   }
 
   /** Two values the same to the board: "0.40" holds what 0.4 sent. */
@@ -1103,31 +1134,38 @@
   async function pushStandardControl(
     ctl: StyxStandardControl,
     nextVal: number | boolean | string,
-    quiet = false,
+    _quiet = false,
   ): Promise<boolean> {
     if (!online) return false;
+    const { name, label } = ctl;
+    const latest = camSets.begin(name);
     try {
       const tagged = encodeStandardWireValue(ctl, nextVal);
       const camera = styxTargetId;
       await call("board.action", {
         id: boardId,
         action: "styx.set_control",
-        args: JSON.stringify({ camera, name: ctl.name, value: tagged }),
+        args: JSON.stringify({ camera, name, value: tagged }),
       });
-      // What Styx holds now, read back (`styx.controls`): the page shows that, not what was sent.
-      const back = await readBackControls(camera, ctl.name);
-      if (!quiet) {
+      // What Styx holds now, read back (`styx.controls`): the page shows that, not what was sent; a difference is
+      // said on the control.
+      const back = await readBackControls(camera, name);
+      if (latest()) {
         const unit = ctl.unit ? ` ${ctl.unit}` : "";
         const held = back?.auto ? "Auto" : back?.held;
-        note =
+        camSets.say(
+          name,
           held === undefined || sameValue(held, tagged.value)
-            ? { tone: "ok", text: `${ctl.label} = ${String(held ?? tagged.value)}${unit}` }
-            : { tone: "err", text: `${ctl.label}: sent ${String(tagged.value)}${unit}, the camera holds ${String(held)}${back?.auto ? "" : unit}` };
+            ? null
+            : `${label}: sent ${String(tagged.value)}${unit}, the camera holds ${String(held)}${back?.auto ? "" : unit}`,
+        );
       }
       return true;
     } catch (e) {
-      if (!quiet) note = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+      if (latest()) camSetFailed(name, label, e);
       return false;
+    } finally {
+      camSets.end();
     }
   }
 
@@ -1162,9 +1200,11 @@
   async function pushDeviceControl(
     ctl: StyxDeviceControl,
     nextVal: number | boolean,
-    quiet = false,
+    _quiet = false,
   ): Promise<boolean> {
     if (!online) return false;
+    const key = `dev:${ctl.id}`;
+    const latest = camSets.begin(key);
     try {
       const taggedValue =
         ctl.kind === "bool"
@@ -1176,11 +1216,20 @@
         action: "styx.set_control",
         args: JSON.stringify({ camera: styxTargetId, id: ctl.id, value: taggedValue }),
       });
-      if (!quiet) note = { tone: "ok", text: `Updated ${ctl.name} = ${String(nextVal)}` };
+      if (latest()) {
+        camSets.confirm(key, { value: nextVal, auto: false });
+        camSets.say(key, null);
+      }
       return true;
     } catch (e) {
-      if (!quiet) note = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+      if (latest()) {
+        const was = camSets.failed(key, ctl.name, e);
+        const live = styxDeviceControls.find((d) => d.id === ctl.id);
+        if (live && was) live.value = was.value as number | boolean;
+      }
       return false;
+    } finally {
+      camSets.end();
     }
   }
 
@@ -1477,10 +1526,32 @@
         >↺</button>
       </div>
     </div>
+  {:else if ctl.min === undefined || ctl.max === undefined}
+    <!-- The board reported no range for it: the page says so and makes none up. -->
+    <div class="ctl-card ctl-row-wrap" data-cam-no-range={ctl.name}>
+      <label class="row-sel" style="flex:1;min-width:0">
+        <span class="ell">{ctl.label}</span>
+        <input
+          class="inp mono"
+          inputmode="decimal"
+          aria-label={ctl.label}
+          disabled={ctl.access === "ro"}
+          value={String(ctl.value)}
+          onchange={(e) => {
+            const v = Number((e.currentTarget as HTMLInputElement).value);
+            if (!Number.isFinite(v)) return;
+            ctl.auto = false;
+            ctl.value = v;
+            void pushStandardControl(ctl, v);
+          }}
+        />
+      </label>
+      <span class="chip mono">no range from the board</span>
+    </div>
   {:else}
-    {@const safeNum = toFiniteNumber(ctl.value) ?? ctl.min ?? 0}
-    {@const safeMin = ctl.min ?? 0}
-    {@const safeMax = ctl.max ?? Math.max(100, Math.abs(safeNum) * 2 || 100)}
+    {@const safeNum = toFiniteNumber(ctl.value) ?? ctl.min}
+    {@const safeMin = ctl.min}
+    {@const safeMax = ctl.max}
     <div class="ctl-card ctl-range-block" class:ctl-auto-active={ctl.auto}>
       {#if ctl.supportsAuto}
         <div class="ctl-meta-bar">
@@ -1530,6 +1601,11 @@
           >↺</button>
         </div>
       </div>
+    </div>
+  {/if}
+  {#if camSets.faults[ctl.name]}
+    <div data-cam-fault={ctl.name}>
+      <Notice tone="err" text={camSets.faults[ctl.name] ?? ""} style="margin:2px 0 4px" ondismiss={() => camSets.say(ctl.name, null)} />
     </div>
   {/if}
 {/snippet}
@@ -1627,9 +1703,14 @@
       </div>
     </div>
   {/if}
+  {#if camSets.faults[`dev:${dctl.id}`]}
+    <div data-cam-fault={`dev:${dctl.id}`}>
+      <Notice tone="err" text={camSets.faults[`dev:${dctl.id}`] ?? ""} style="margin:2px 0 4px" ondismiss={() => camSets.say(`dev:${dctl.id}`, null)} />
+    </div>
+  {/if}
 {/snippet}
 
-<div class="cam-workspace" data-workspace="cameras">
+<div class="cam-workspace" data-workspace="cameras" data-cam-sets-pending={camSets.pending}>
   <!-- Generous, Unobstructed Live Video Stage with Compact Balanced Header -->
   <section class="panel fill cam-main" style="min-height:0">
     <div class="cam-ph">

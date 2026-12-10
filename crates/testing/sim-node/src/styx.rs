@@ -99,6 +99,54 @@ pub const CAM0_FPS_MILLI: u32 = PREVIEW_FPS_MILLI;
 const AWB_KELVIN: u32 = 4_600;
 const AWB_GAINS: (u32, u32) = (1_650, 2_010);
 
+/// Exposure as Raze #2's Styx lists it for cam0 (2026-12-09): the sensor's whole `range`, and the `effective`
+/// span its current mode allows. At 120 fps the sensor takes at most the frame length less ~25 lines (890 lines,
+/// ~8.1 ms); a longer exposure needs a longer frame. On Raze #2 one over `effective` hung the camera; the
+/// simulated one refuses it with the reason, as the board is to once Styx and Lemnos have fixed that.
+const EXPOSURE_RANGE_US: (u32, u32) = (9, 476_067);
+const EXPOSURE_EFFECTIVE_MAX_US: u32 = 8_099;
+/// How long Styx's control thread waits for the camera before it gives up ("the camera did not answer").
+pub const CONTROL_WAIT: Duration = Duration::from_secs(2);
+
+/// A fault the simulated Styx shows, so the app's pages are tested against a board that fails.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Fault {
+    /// None: every run answers at once.
+    #[default]
+    None,
+    /// Every control set is refused, with a reason.
+    Refuse,
+    /// Every run answers this late.
+    Slow(Duration),
+    /// The camera does not answer, as Raze #2's cam0 after 2026-12-09 03:53:02Z: a control set waits
+    /// [`CONTROL_WAIT`] and fails "the camera did not answer", and its frames stop.
+    Silent,
+    /// The previews stop (no frame advances); controls still answer.
+    StreamStop,
+}
+
+impl Fault {
+    /// `none`, `refuse`, `slow:<ms>`, `silent` or `stream_stop`.
+    #[must_use]
+    pub fn parse(words: &str) -> Option<Self> {
+        match words {
+            "none" => Some(Self::None),
+            "refuse" => Some(Self::Refuse),
+            "silent" => Some(Self::Silent),
+            "stream_stop" => Some(Self::StreamStop),
+            _ => words
+                .strip_prefix("slow:")
+                .and_then(|ms| ms.parse::<u64>().ok())
+                .map(|ms| Self::Slow(Duration::from_millis(ms))),
+        }
+    }
+
+    /// Whether frames stop under it.
+    const fn stops_frames(self) -> bool {
+        matches!(self, Self::Silent | Self::StreamStop)
+    }
+}
+
 /// The device control the simulated cameras list, by its V4L2 id (horizontal flip).
 const FLIP_ID: u32 = 0x0098_0914;
 
@@ -142,6 +190,9 @@ struct Camera {
     saturation_centi: i32,
     contrast_centi: i32,
     flip: i64,
+    /// Mains flicker avoidance: `off`, `50`, `60` or `auto`, as Raze #2's Styx takes it ("flicker takes off, 50,
+    /// 60 or auto"); it lists `off` as the flag false.
+    flicker: &'static str,
     fps_milli: u32,
     max_width: u32,
     quality: u8,
@@ -158,7 +209,7 @@ impl Camera {
             isp,
             rotation: 0,
             mono: false,
-            exposure_us: 10_000,
+            exposure_us: 7_500,
             gain_milli: 1_000,
             ae: true,
             awb: true,
@@ -169,6 +220,7 @@ impl Camera {
             saturation_centi: 100,
             contrast_centi: 100,
             flip: 0,
+            flicker: "off",
             fps_milli: PREVIEW_FPS_MILLI,
             max_width: 640,
             quality: 80,
@@ -266,10 +318,11 @@ impl Camera {
                 "name": "exposure",
                 "value": {"kind": "manual", "value": self.exposure_us},
                 "unit": "us",
-                "range": {"kind": "range", "min": 100, "max": 33_000},
-                "step": 1,
-                "default": {"kind": "manual", "value": 10_000},
-                "effective": null,
+                "range": {"kind": "range", "min": EXPOSURE_RANGE_US.0, "max": EXPOSURE_RANGE_US.1},
+                "range_text": format!("{}..{}", EXPOSURE_RANGE_US.0, EXPOSURE_RANGE_US.1),
+                "step": null,
+                "default": {"kind": "manual", "value": 7_500},
+                "effective": [EXPOSURE_RANGE_US.0, EXPOSURE_EFFECTIVE_MAX_US],
                 "auto": self.ae,
                 "access": "read_write",
             }),
@@ -360,6 +413,23 @@ impl Camera {
                 "range_text": "-1..1",
                 "step": null,
                 "default": {"kind": "text", "value": "0.00"},
+                "effective": null,
+                "auto": true,
+                "access": "read_write",
+            }));
+            // Listed as Raze #2's Styx lists it: `off` as the flag false, its choices only in `range_text`.
+            standard.push(json!({
+                "name": "flicker",
+                "value": match self.flicker {
+                    "off" => json!({"kind": "flag", "value": false}),
+                    "auto" => json!({"kind": "auto"}),
+                    hz => json!({"kind": "text", "value": hz}),
+                },
+                "unit": null,
+                "range": null,
+                "range_text": "off|50|60|auto",
+                "step": null,
+                "default": {"kind": "flag", "value": false},
                 "effective": null,
                 "auto": true,
                 "access": "read_write",
@@ -717,8 +787,36 @@ fn set_control(camera: &mut Camera, args: &Value) -> Result<(), Refusal> {
             camera.brightness_centi = (centi * 100.0).round() as i32;
         }
         "exposure" => {
-            camera.exposure_us = number(100..=33_000)?;
+            let us = number(EXPOSURE_RANGE_US.0..=EXPOSURE_RANGE_US.1)?;
+            if us > EXPOSURE_EFFECTIVE_MAX_US {
+                return Err(service(
+                    Outcome::Rejected,
+                    code::RANGE,
+                    format!(
+                        "exposure {us} us is over this mode's {EXPOSURE_EFFECTIVE_MAX_US} us (a longer one needs a lower frame rate)"
+                    ),
+                ));
+            }
+            camera.exposure_us = us;
             camera.ae = false;
+        }
+        "flicker" => {
+            if !camera.isp {
+                return Err(no_processed());
+            }
+            camera.flicker = match text.as_str() {
+                "off" => "off",
+                "50" => "50",
+                "60" => "60",
+                "auto" => "auto",
+                _ => {
+                    return Err(service(
+                        Outcome::Rejected,
+                        code::INVALID,
+                        "flicker takes off, 50, 60 or auto",
+                    ));
+                }
+            };
         }
         "gain" => {
             camera.gain_milli = number(1_000..=16_000)?;
@@ -813,6 +911,7 @@ pub struct SimStyx {
     thread: Option<JoinHandle<()>>,
     /// How many subscribers each camera's preview has, in the cameras' order, as of the last tick.
     subscribers: Arc<Mutex<Vec<u32>>>,
+    fault: Arc<Mutex<Fault>>,
 }
 
 impl SimStyx {
@@ -829,9 +928,11 @@ impl SimStyx {
         let flag = Arc::clone(&stop);
         let subscribers = Arc::new(Mutex::new(Vec::new()));
         let counts = Arc::clone(&subscribers);
+        let fault = Arc::new(Mutex::new(Fault::None));
+        let faults = Arc::clone(&fault);
         let thread = std::thread::Builder::new()
             .name("sim-styx".into())
-            .spawn(move || match Served::open(&socket, counts) {
+            .spawn(move || match Served::open(&socket, counts, faults) {
                 Ok(mut served) => {
                     let _ = ready_tx.send(Ok(()));
                     served.run(&flag);
@@ -848,7 +949,16 @@ impl SimStyx {
             stop,
             thread: Some(thread),
             subscribers,
+            fault,
         })
+    }
+
+    /// Makes the simulated Styx fail as [`Fault`] says, until told otherwise.
+    pub fn set_fault(&self, fault: Fault) {
+        *self
+            .fault
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = fault;
     }
 
     /// How many subscribers each camera's preview has, in the cameras' order: what a test reads to see
@@ -883,10 +993,15 @@ struct Served {
     /// Each camera's last preview's capture time (its frame on the grid, see [`frame_time_ns`]).
     last_preview: Vec<u64>,
     subscribers: Arc<Mutex<Vec<u32>>>,
+    fault: Arc<Mutex<Fault>>,
 }
 
 impl Served {
-    fn open(socket: &std::path::Path, subscribers: Arc<Mutex<Vec<u32>>>) -> Result<Self, String> {
+    fn open(
+        socket: &std::path::Path,
+        subscribers: Arc<Mutex<Vec<u32>>>,
+        fault: Arc<Mutex<Fault>>,
+    ) -> Result<Self, String> {
         let orion = Orion::connect(&Address::Local(socket.to_path_buf()), PROGRAM)
             .map_err(|e| e.to_string())?;
         let mut requests = None;
@@ -941,6 +1056,7 @@ impl Served {
             styx,
             last_preview,
             subscribers,
+            fault,
         })
     }
 
@@ -953,7 +1069,27 @@ impl Served {
                 Ok(Some(Request::Run {
                     call, name, args, ..
                 })) => {
-                    let (outcome, code, output, detail) = match self.styx.answer(&name, &args) {
+                    let answer = match self.fault() {
+                        Fault::Slow(late) => {
+                            std::thread::sleep(late);
+                            self.styx.answer(&name, &args)
+                        }
+                        Fault::Silent if name == "styx.set_control" => {
+                            std::thread::sleep(CONTROL_WAIT);
+                            Err(service(
+                                Outcome::Failed,
+                                code::SERVICE,
+                                "the camera did not answer",
+                            ))
+                        }
+                        Fault::Refuse if name == "styx.set_control" => Err(service(
+                            Outcome::Rejected,
+                            code::SERVICE,
+                            "the camera refused the value",
+                        )),
+                        _ => self.styx.answer(&name, &args),
+                    };
+                    let (outcome, code, output, detail) = match answer {
                         Ok(value) => (Outcome::Succeeded, 0, value.to_string(), String::new()),
                         Err((outcome, code, detail)) => (outcome, code, String::new(), detail),
                     };
@@ -971,8 +1107,17 @@ impl Served {
         }
     }
 
-    /// Publishes the camera listing when it changed, and each camera's preview at its rate.
+    fn fault(&self) -> Fault {
+        *self
+            .fault
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Publishes the camera listing when it changed, and each camera's preview at its rate (none while a
+    /// [`Fault`] stops the frames).
     fn publish(&mut self) -> Result<(), orion::Error> {
+        let frames_stopped = self.fault().stops_frames();
         let listing = self.styx.listing();
         // The listing without the counters that move with every frame: a change is a camera's.
         let mut steady = listing.clone();
@@ -1007,7 +1152,7 @@ impl Served {
         for (index, camera) in self.styx.cameras.iter_mut().enumerate() {
             // One preview per frame of the camera's grid, stamped with that frame's capture time.
             let captured = frame_time_ns(now_mono, camera.fps_milli);
-            if self.last_preview[index] == captured {
+            if frames_stopped || self.last_preview[index] == captured {
                 continue;
             }
             self.last_preview[index] = captured;
@@ -1053,7 +1198,7 @@ mod tests {
         run(
             &mut styx,
             "styx.set_control",
-            r#"{"camera":"lemnos:cam0","name":"exposure","value":12000}"#,
+            r#"{"camera":"lemnos:cam0","name":"exposure","value":6000}"#,
         )
         .unwrap();
         let controls = run(&mut styx, "styx.controls", r#"{"camera":"lemnos:cam0"}"#).unwrap();
@@ -1068,7 +1213,7 @@ mod tests {
         };
         assert_eq!(named("rotation"), json!({"kind": "manual", "value": 90}));
         assert_eq!(named("colour"), json!({"kind": "text", "value": "mono"}));
-        assert_eq!(named("exposure"), json!({"kind": "manual", "value": 12000}));
+        assert_eq!(named("exposure"), json!({"kind": "manual", "value": 6000}));
         assert_eq!(controls["device"][0]["value"], 1);
         // A quarter turn swaps width and height.
         let (_, width, height) = styx.cameras[0].picture();
@@ -1246,5 +1391,71 @@ mod tests {
             1_764_000_000_000_000_000
         );
         assert_eq!(&sample[64..67], &[0xFF, 0xD8, 0xFF]);
+    }
+
+    /// Exposure is listed with the span the mode allows (`effective`), and one over it is refused at once with
+    /// the reason, never left unanswered (Raze #2, 2026-12-09: 157709 us at 120 fps hung cam0).
+    #[test]
+    fn an_exposure_over_the_modes_span_is_refused_with_the_reason() {
+        let mut styx = Styx::new();
+        let controls = run(&mut styx, "styx.controls", r#"{"camera":"lemnos:cam0"}"#).unwrap();
+        let exposure = controls["standard"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "exposure")
+            .unwrap()
+            .clone();
+        assert_eq!(exposure["effective"], json!([9, 8_099]));
+        assert_eq!(exposure["range"]["max"], 476_067);
+        let (_, code, words) = run(
+            &mut styx,
+            "styx.set_control",
+            r#"{"camera":"lemnos:cam0","name":"exposure","value":{"kind":"int","value":157709}}"#,
+        )
+        .unwrap_err();
+        assert_eq!(code, code::RANGE);
+        assert!(words.contains("over this mode's 8099 us"), "{words}");
+        run(
+            &mut styx,
+            "styx.set_control",
+            r#"{"camera":"lemnos:cam0","name":"exposure","value":{"kind":"int","value":8099}}"#,
+        )
+        .unwrap();
+    }
+
+    /// Flicker takes off, 50, 60 or auto as text, and refuses anything else in Styx's words (Atlas sent
+    /// "false" on 2026-12-09).
+    #[test]
+    fn flicker_takes_its_four_words_and_refuses_others() {
+        let mut styx = Styx::new();
+        for word in ["50", "60", "auto", "off"] {
+            run(
+                &mut styx,
+                "styx.set_control",
+                &format!(r#"{{"camera":"lemnos:cam0","name":"flicker","value":{{"kind":"text","value":"{word}"}}}}"#),
+            )
+            .unwrap();
+        }
+        let (_, _, words) = run(
+            &mut styx,
+            "styx.set_control",
+            r#"{"camera":"lemnos:cam0","name":"flicker","value":{"kind":"text","value":"false"}}"#,
+        )
+        .unwrap_err();
+        assert_eq!(words, "control socket: flicker takes off, 50, 60 or auto");
+    }
+
+    #[test]
+    fn faults_are_named_as_the_app_tests_name_them() {
+        assert_eq!(Fault::parse("silent"), Some(Fault::Silent));
+        assert_eq!(
+            Fault::parse("slow:1500"),
+            Some(Fault::Slow(Duration::from_millis(1_500)))
+        );
+        assert_eq!(Fault::parse("refuse"), Some(Fault::Refuse));
+        assert_eq!(Fault::parse("stream_stop"), Some(Fault::StreamStop));
+        assert_eq!(Fault::parse("none"), Some(Fault::None));
+        assert_eq!(Fault::parse("slow"), None);
     }
 }

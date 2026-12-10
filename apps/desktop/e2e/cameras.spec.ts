@@ -1,6 +1,9 @@
 // The Cameras page on a board running Styx (the simulated Styx, atlas-sim-node `styx`): the camera list is Styx's own
 // listing (`styx.cameras`), the page opens on its first camera, a control is set in Styx's one shape and read back,
-// a camera without a processed stream refuses rotation in Styx's words, and Pause stops every moving figure.
+// a camera without a processed stream refuses rotation in Styx's words, and Pause stops every moving figure. What
+// the camera holds shows on each control; a set that fails says why on that control and the control returns to
+// what the camera last confirmed (Raze #2, 2026-12-09: five exposure sets went unanswered while the slider stayed on
+// the value sent).
 import type { Page } from "@playwright/test";
 import { DEMO, SETTLE, acted, demoSettled, expect, test } from "./bridge";
 
@@ -38,20 +41,22 @@ for (const colorScheme of ["light", "dark"] as const) {
       const rotation = ws.getByLabel("Rotation", { exact: true });
       await expect(rotation).toBeVisible(SETTLE);
       await rotation.selectOption("90");
-      await expect(ws).toContainText("Rotation = 90 deg", SETTLE);
-      await expect(rotation).toHaveValue("90");
       await expect(picker.locator("option").first()).toHaveText("lemnos:cam0 · 120×160", SETTLE);
+      await expect(rotation).toHaveValue("90");
       await ws.getByLabel("Colour", { exact: true }).selectOption("mono");
-      await expect(ws).toContainText("Colour = mono", SETTLE);
+      await expect(ws.getByLabel("Colour", { exact: true })).toHaveValue("mono");
+      await expect(ws.locator("[data-cam-fault]")).toHaveCount(0);
 
       // The second camera has no processed stream: rotation stays on the page and Styx's refusal is shown.
       await picker.selectOption("topic:styx.lemnos:cam1.preview:preview");
       await expect(ws.locator("[data-pipeline-simple-io]")).toContainText("lemnos:cam1");
       await ws.getByLabel("Rotation", { exact: true }).selectOption("90");
-      await expect(ws).toContainText(
+      await expect(ws.locator('[data-cam-fault="rotation"]')).toContainText(
         "camera lemnos:cam1 has no processed stream (isp is not set)",
         SETTLE,
       );
+      // The control is back on what the camera holds.
+      await expect(ws.getByLabel("Rotation", { exact: true })).toHaveValue("0");
     });
 
     // White balance and brightness as Raze #2's Styx gives them (2026-12-05): a temperature set from its slider
@@ -73,21 +78,83 @@ for (const colorScheme of ["light", "dark"] as const) {
 
       const box = (await slider("Colour Temperature").boundingBox())!;
       await slider("Colour Temperature").click({ position: { x: Math.round(box.width * 0.3), y: Math.round(box.height / 2) } });
-      await expect(ws).toContainText(/Colour Temperature = \d+ K/, SETTLE);
-      await expect(temp.locator(".cam-auto-pill")).toHaveText("Manual");
-      await expect(awb).not.toBeChecked();
+      await expect(temp.locator(".cam-auto-pill")).toHaveText("Manual", SETTLE);
+      await expect(awb).not.toBeChecked(SETTLE);
+      await expect(temp.locator(".sc-val")).toHaveText(/^\d+ K$/);
 
       await temp.locator(".cam-auto-pill").click();
-      await expect(ws).toContainText("Colour Temperature = Auto", SETTLE);
+      await expect(awb).toBeChecked(SETTLE);
       await expect(temp.locator(".cam-auto-pill")).toHaveText("Auto");
-      await expect(awb).toBeChecked();
 
       const bright = card("Brightness");
       await expect(bright.locator(".cam-auto-pill")).toHaveCount(0);
       const bbox = (await slider("Brightness").boundingBox())!;
       await slider("Brightness").click({ position: { x: Math.round(bbox.width * 0.7), y: Math.round(bbox.height / 2) } });
-      await expect(ws).toContainText(/Brightness = 0\.\d\d/, SETTLE);
-      await expect(ws).not.toContainText("the camera holds");
+      await expect(bright.locator(".sc-val")).toHaveText(/^0\.\d\d$/, SETTLE);
+      await expect(ws.locator("[data-cam-fault]")).toHaveCount(0);
+    });
+
+    // Raze #2, 2026-12-09: exposure offered the sensor's whole 9..476067 us while 120 fps allows 9..8099; a set past
+    // that hung the camera, and the next five sets each failed "the camera did not answer" while the slider stayed on
+    // the value sent. Flicker was sent as "false". Here: the slider spans what the mode allows; a set the camera does
+    // not answer says so on the control, which returns to what the camera last confirmed; flicker is one of its words.
+    test(`exposure spans the mode, an unanswered set shows on the control and returns, flicker sends its words (${colorScheme})`, async ({
+      app,
+      bridge,
+    }) => {
+      await openCameras(app, bridge);
+      const ws = app.locator('[data-workspace="pipelines"]');
+      const side = ws.locator("[data-pipeline-simple-io]");
+      const exposure = side.getByRole("slider", { name: "Exposure", exact: true });
+      const card = side.locator(".cam-ctl-range", { has: app.getByRole("slider", { name: "Exposure", exact: true }) });
+      await expect(exposure).toHaveAttribute("max", "8099", SETTLE);
+      await expect(exposure).toHaveAttribute("min", "9");
+      await expect(card.locator(".sc-val")).toHaveText("7500 us");
+
+      const type = async (value: string) => {
+        await card.locator(".sc-val").click();
+        await card.locator(".sc-edit").fill(value);
+        await card.locator(".sc-edit").press("Enter");
+      };
+      // Typed past the span, it is held to it before it is sent.
+      await type("157709");
+      await expect(side).toHaveAttribute("data-cam-sets-pending", "0", SETTLE);
+      await expect(card.locator(".sc-val")).toHaveText("8099 us");
+      await expect(ws.locator("[data-cam-fault]")).toHaveCount(0);
+
+      await bridge.call("sim.node", { styx_fault: "silent" });
+      await type("5000");
+      const fault = ws.locator('[data-cam-fault="exposure"]');
+      await expect(fault).toContainText("the camera did not answer", SETTLE);
+      await expect(fault).toContainText("showing 8099, what the camera last confirmed");
+      await expect(card.locator(".sc-val")).toHaveText("8099 us");
+
+      await bridge.call("sim.node", { styx_fault: "refuse" });
+      await type("4000");
+      await expect(fault).toContainText("the camera refused the value", SETTLE);
+      await expect(card.locator(".sc-val")).toHaveText("8099 us");
+
+      // Answered again: the failure goes, and the control holds the new value (on the slider's 50 us steps from 9).
+      await bridge.call("sim.node", { styx_fault: "none" });
+      await type("5009");
+      await expect(side).toHaveAttribute("data-cam-sets-pending", "0", SETTLE);
+      await expect(fault).toHaveCount(0);
+      await expect(card.locator(".sc-val")).toHaveText("5009 us");
+
+      // Flicker: Styx lists `off` as the flag false; the page shows and sends its words.
+      await side.locator("summary", { hasText: "More camera settings" }).click();
+      const flicker = side.getByLabel("Flicker", { exact: true });
+      await expect(flicker).toHaveValue("off", SETTLE);
+      const answered = () => expect(side).toHaveAttribute("data-cam-sets-pending", "0", SETTLE);
+      await flicker.selectOption("50");
+      await answered();
+      await expect(flicker).toHaveValue("50");
+      await expect(ws.locator('[data-cam-fault="flicker"]')).toHaveCount(0);
+      // Its reset sends the default, the flag false, as `off` (Atlas sent "false" on 2026-12-09, refused).
+      await side.getByRole("button", { name: "Reset Flicker to default" }).click();
+      await answered();
+      await expect(flicker).toHaveValue("off");
+      await expect(ws.locator('[data-cam-fault="flicker"]')).toHaveCount(0);
     });
 
     test(`Pause stops the picture and every moving figure (${colorScheme})`, async ({ app, bridge }) => {
@@ -102,3 +169,30 @@ for (const colorScheme of ["light", "dark"] as const) {
     });
   });
 }
+
+// 2026-12-09, Raze #2: the 3D field page asked `board.camera.calibration.get` (no such call) and
+// `board.camera.mount.get` with a preview topic for a camera, each about once a second, each failing. Each camera's
+// calibration (`board.calibration.get`) and mount are read once per set of cameras, with its Styx id.
+test("the 3D field reads each camera's calibration and mount once, by its Styx id", async ({ app, bridge }) => {
+  const asked: { name: string; camera: string }[] = [];
+  app.on("request", (request) => {
+    if (request.method() !== "POST" || !request.url().endsWith("/call")) return;
+    const body = request.postDataJSON() as { name?: string; args?: { camera?: string } | null } | null;
+    const name = body?.name ?? "";
+    if (name.startsWith("board.camera.") || name === "board.calibration.get") {
+      asked.push({ name, camera: String(body?.args?.camera ?? "") });
+    }
+  });
+  await openCameras(app, bridge);
+  await app.locator('[data-ws="results"]').click();
+  await expect(app.locator('[data-workspace="results"]')).toBeVisible(SETTLE);
+  await app.locator('[data-results-mode="field"]').click();
+  await expect(app.locator('[data-workspace="field"]')).toBeVisible(SETTLE);
+  await expect.poll(() => asked.filter((a) => a.name === "board.calibration.get").length, SETTLE).toBeGreaterThan(0);
+  // The board's camera listing is read again every second; six of those pass, and nothing is asked again.
+  const seen = asked.length;
+  await app.waitForTimeout(6_000);
+  expect(asked.length, JSON.stringify(asked)).toBe(seen);
+  expect(asked.filter((a) => a.name === "board.camera.calibration.get")).toEqual([]);
+  expect(asked.filter((a) => a.camera.startsWith("topic:"))).toEqual([]);
+});

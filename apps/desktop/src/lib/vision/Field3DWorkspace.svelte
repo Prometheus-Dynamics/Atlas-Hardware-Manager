@@ -795,10 +795,17 @@
     rebuildCamsFn?.(list);
   });
 
-  // Load saved extrinsics (`board.camera.mount.get`) for each reported camera on this board.
+  // The cameras as the board reads go: their ids, so a new listing of the same cameras (each second) reads nothing
+  // again. On 2026-12-09 both reads below ran every second, failing each time.
+  const cameraKey = $derived(cameras.map((c) => `${c.id}=${styxIdOf(c)}`).join(","));
+  const realCameraKey = $derived(realCameras.map((c) => `${c.id}=${styxIdOf(c)}`).join(","));
+
+  // Load saved extrinsics (`board.camera.mount.get`) for each reported camera on this board, once per board and set of
+  // cameras. It takes a Styx camera or stream, never a preview topic (HeliOS board.toml `camera.mount.get`).
   $effect(() => {
     const bid = boardId;
-    const list = cameras;
+    void cameraKey;
+    const list = untrack(() => cameras);
     if (!bid || list.length === 0) {
       if (Object.keys(untrack(() => savedMounts)).length > 0) savedMounts = {};
       if (Object.keys(untrack(() => boardSyncedMounts)).length > 0) boardSyncedMounts = {};
@@ -814,8 +821,8 @@
         const sid = styxIdOf(cam);
         const baseSid = sid.replace(/\.(isp\d+|preview|main|sub)$/i, "");
         const candidates: string[] = [];
-        for (const c of [sid, baseSid, cam.id, ...(i === 0 ? [""] : [])]) {
-          if (!candidates.includes(c)) candidates.push(c);
+        for (const c of [sid, baseSid]) {
+          if (c && !c.startsWith("topic:") && !candidates.includes(c)) candidates.push(c);
         }
         let boardDecoded: DecodedMount | null = null;
         for (const candidate of candidates) {
@@ -1601,26 +1608,27 @@
     }
   });
 
-  // Load real vertical FOV from saved camera calibration (`2 * atan(h / (2 * fy))`).
+  // Load real vertical FOV from saved camera calibration (`2 * atan(h / (2 * fy))`), once per board and set of cameras:
+  // `board.calibration.get` (HeliOS board.toml `calibration.get`; width and height 0: the newest), answering
+  // `{camera, width, height, calibration: {fx, fy, ...}}`. A camera with none keeps the default field of view.
   $effect(() => {
     const bid = boardId;
-    const list = realCameras;
+    void realCameraKey;
+    const list = untrack(() => realCameras);
     if (!bid || list.length === 0) return;
     let alive = true;
     void (async () => {
       const nextFovs: Record<string, number> = {};
       for (const cam of list) {
         const sid = styxIdOf(cam);
+        if (sid.startsWith("topic:")) continue;
         try {
           const cal = await call<{
             height?: number;
-            image_height?: number;
-            fy?: number;
-            intrinsics?: { fy?: number; height?: number };
-            matrix?: number[];
-          } | null>("board.camera.calibration.get", { id: bid, camera: sid });
-          const fy = cal?.fy ?? cal?.intrinsics?.fy ?? (Array.isArray(cal?.matrix) ? cal.matrix[4] : undefined);
-          const h = cal?.height ?? cal?.image_height ?? cal?.intrinsics?.height ?? 800;
+            calibration?: { fy?: number } | null;
+          } | null>("board.calibration.get", { id: bid, camera: sid, width: 0, height: 0 });
+          const fy = cal?.calibration?.fy;
+          const h = cal?.height || 800;
           const fov = verticalFovDegFromIntrinsics(h, fy, 68);
           nextFovs[cam.id] = fov;
           nextFovs[sid] = fov;

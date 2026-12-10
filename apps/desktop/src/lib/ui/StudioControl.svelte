@@ -38,7 +38,7 @@
   } = $props();
 
   let editing = $state(false);
-  let draft = $state("");
+  let draft = $state<string | number>("");
   let inputEl = $state<HTMLInputElement | null>(null);
 
   const pct = $derived(
@@ -64,11 +64,14 @@
   function commitEdit() {
     if (!editing) return;
     editing = false;
-    const parsed = Number(draft.trim());
+    // A number field binds a number, not text (`draft.trim` threw here, so a typed value was never sent).
+    const parsed = Number(String(draft).trim());
     if (!Number.isFinite(parsed)) return;
     const clamped = Math.max(min, Math.min(max, parsed));
     const snapped = step > 0 ? Math.round((clamped - min) / step) * step + min : clamped;
-    const finalVal = Number(snapped.toFixed(Math.max(decimals, 4)));
+    // Snapped to the step and held inside the span: a step from `min` can land past `max` (exposure 9..8099 in
+    // steps of 50 snapped 8099 to 8109, a value that hung Raze #2's camera on 2026-12-09).
+    const finalVal = Math.max(min, Math.min(max, Number(snapped.toFixed(Math.max(decimals, 4)))));
     value = finalVal;
     onchange?.(finalVal);
   }

@@ -596,6 +596,18 @@ impl SimNode {
             .map(crate::styx::SimStyx::preview_subscribers)
     }
 
+    /// Makes the simulated Styx fail as `fault` says (see [`crate::styx::Fault`]).
+    ///
+    /// # Errors
+    ///
+    /// If no simulated Styx runs.
+    pub fn set_styx_fault(&self, fault: crate::styx::Fault) -> Result<(), String> {
+        lock(&self.styx)
+            .as_ref()
+            .map(|styx| styx.set_fault(fault))
+            .ok_or_else(|| "no simulated Styx runs".to_owned())
+    }
+
     /// Stops the simulated Styx: its actions and topics go with its session.
     pub fn stop_styx(&self) {
         lock(&self.styx).take();
