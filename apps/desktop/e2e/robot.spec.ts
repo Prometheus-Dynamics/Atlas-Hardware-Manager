@@ -263,3 +263,29 @@ for (const size of SIZES) {
     await expectNoOverflow(app);
   });
 }
+
+// On a computer that draws in software the 3D view takes seconds to make, and nothing else on the page runs meanwhile.
+// The view then read that as an IMU gone quiet, took itself down and was made again, for ever (2026-12-10, CI).
+test("the controller's IMU view stays up on a computer that takes seconds to draw it", async ({ app, bridge }) => {
+  await app.addInitScript(() => {
+    const real = HTMLCanvasElement.prototype.getContext;
+    const slow = new Set<unknown>();
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, kind: string, ...rest: unknown[]) {
+      if (kind.startsWith("webgl") && this.isConnected === false && !slow.has(this)) {
+        slow.add(this);
+        (window as any).views = slow.size;
+        for (const until = performance.now() + 3000; performance.now() < until; );
+      }
+      return (real as any).call(this, kind, ...rest);
+    } as typeof real;
+  });
+  await app.goto("about:blank");
+  await app.goto(bridge.url);
+  await demoSettled(app);
+  await bridge.call("sim.set_online", { id: CONTROLLER_NODE, online: true });
+  await app.locator("aside.side").getByText(DEMO.controller.name, { exact: true }).click();
+  const imu = app.locator('[data-panel="controller-imu"] [data-imu-viewer]');
+  const tilt = () => imu.locator(".imu-readouts b").first().textContent();
+  await expect.poll(tilt, SETTLE).toMatch(/^-?\d/);
+  expect(await app.evaluate(() => (window as any).views), "views made").toBe(1);
+});

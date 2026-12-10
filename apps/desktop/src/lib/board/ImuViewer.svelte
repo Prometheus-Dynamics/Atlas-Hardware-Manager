@@ -322,9 +322,14 @@
 
   onMount(() => {
     let lastHudAt = -1;
+    let lookedAt = performance.now();
     const hudTimer = window.setInterval(() => {
-      // No frame for a while: the view is no longer live, and its angles say so.
-      if (hasLiveSignal && performance.now() - frameArrivedAt > LIVE_WINDOW_MS) {
+      // No frame for a while: the view is no longer live, and its angles say so. A page that was itself busy (drawing
+      // this view in software takes seconds) has not yet been given what arrived meanwhile, so it looks again first.
+      const now = performance.now();
+      const busy = now - lookedAt > 500;
+      lookedAt = now;
+      if (hasLiveSignal && !busy && now - frameArrivedAt > LIVE_WINDOW_MS) {
         hasLiveSignal = false;
         rateHz = 0;
         sourceKind = "standby";
@@ -741,14 +746,17 @@
   </div>
 
   <div class="imu-stage">
+    {#if hasImu || hasLiveSignal}
+      {#if webglFailed}
+        <canvas bind:this={fallbackCanvas} width="320" height="260" class="fallback-canvas" class:unseen={!hasLiveSignal}></canvas>
+      {:else}
+        <div class="three-host" class:unseen={!hasLiveSignal} bind:this={hostEl}></div>
+      {/if}
+    {/if}
     {#if !hasLiveSignal}
       <div class="imu-unavailable" data-imu-unavailable>
         <div class="imu-unavail-title">No IMU reading</div>
       </div>
-    {:else if webglFailed}
-      <canvas bind:this={fallbackCanvas} width="320" height="260" class="fallback-canvas"></canvas>
-    {:else}
-      <div class="three-host" bind:this={hostEl}></div>
     {/if}
     {#if hasImu || hasLiveSignal}
       <div class="imu-hint faint">Drag to orbit · Scroll to zoom · Double-click to reset</div>
@@ -821,6 +829,9 @@
     text-align: center;
     font-size: 11.5px;
     line-height: 1.45;
+  }
+  .unseen {
+    visibility: hidden;
   }
   .imu-unavail-title {
     font-weight: 600;
