@@ -147,6 +147,14 @@ cached() {
     return 0
   fi
   "$@" || return
+  # A pass is for the files the lane read. Changed while it ran (an edit, a commit, a checkout), it tested some mix of
+  # the two: no pass for either, and the lane is red.
+  local after
+  after=$(gate_tree_key "$name $*" "${_cached_paths[@]}")
+  if [ "$after" != "$key" ]; then
+    echo "    $name: the files it reads changed while it ran (key $key, now $after): no pass recorded" >&2
+    return 1
+  fi
   gate_mark "$name" "$key"
 }
 
@@ -204,6 +212,25 @@ lane_failure_self_test() {
     || { rm -r "${d:?}"; echo "gate self-test: a passing step did not pass or recorded no pass" >&2; return 1; }
   rm -r "${d:?}"
 }
+# A pass is for what was tested (2026-12-10 plants): a lane whose files change while it runs records no pass and is red;
+# a file's mode is in its key; a pass names the commit the run began at, not one made while it ran. In a scratch repo,
+# so the tree the gate is testing is not touched.
+lane_midrun_self_test() {
+  local repo=$PWD d out rc
+  d=$(mktemp -d "${TMPDIR:-/tmp}/gate-midrun.XXXXXX")
+  out=$(cd "$d" && git init -q && echo a >f && git add f && git -c user.name=t -c user.email=t@invalid commit -qm a \
+    && GATE_TARGET=$d/t GATE_HEAD= bash -c '. "$1/scripts/gate-lib.sh"; paths=(f); started=$GATE_HEAD
+      cached selftest paths bash -c "echo b >f && git -c user.name=t -c user.email=t@invalid commit -qam b"; rc=$?
+      [ "$rc" -ne 0 ] || { echo "a lane whose files changed while it ran passed"; exit 1; }
+      ! compgen -G "$GATE_TARGET/.gate-pass/selftest-*" >/dev/null || { echo "it recorded a pass"; exit 1; }
+      k1=$(gate_tree_key m f); chmod +x f; k2=$(gate_tree_key m f)
+      [ "$k1" != "$k2" ] || { echo "a mode change kept the key"; exit 1; }
+      cached selftest2 paths bash -c "git -c user.name=t -c user.email=t@invalid commit -qm c --allow-empty" || { echo "a run with an empty commit failed"; exit 1; }
+      read -r stamp _ < <(cat "$GATE_TARGET"/.gate-pass/selftest2-*)
+      [ "$stamp" = "$started" ] || { echo "the pass names $stamp, not the commit the run began at ($started)"; exit 1; }' _ "$repo" 2>&1) && rc=0 || rc=$?
+  rm -rf "${d:?}"
+  [ "$rc" -eq 0 ] || { echo "gate self-test: $out" >&2; return 1; }
+}
 # The files a lane's key reads: the gate's own scripts and the lock file, the pinned recipes by their commit, and not a
 # person's tools.
 lane_keys_self_test() {
@@ -218,7 +245,7 @@ lane_keys_self_test() {
   key=$(gate_tree_key self-test "${code[@]}") || return 1
   grep -qx "recipes $(gate_recipes_rev)" "$(gate_pass_dir)/inputs/$key" && [ -n "$(gate_recipes_rev)" ]
 }
-export -f no_match socket_room_ok socket_room_self_test no_match_self_test lane_failure_self_test lane_keys_self_test step cached
+export -f no_match socket_room_ok socket_room_self_test no_match_self_test lane_failure_self_test lane_keys_self_test lane_midrun_self_test step cached
 export SUN_PATH_BYTES SOCKET_SUFFIX_BYTES
 
 static_checks() {
@@ -240,6 +267,7 @@ static_checks() {
     s+=("the socket path room check refuses a TMPDIR too long for sun_path|socket_room_self_test")
     s+=("the grep guard refuses a match even with a missing directory|no_match_self_test")
     s+=("a failing step fails its lane and records no pass|lane_failure_self_test")
+    s+=("a lane whose files change while it runs records no pass; a pass names the commit the run began at|lane_midrun_self_test")
     s+=("a lane's key holds the scripts it runs and not a person's tools|lane_keys_self_test")
     s+=("no build, test or app reads a script outside the code lanes' key|. scripts/gate-lib.sh && python3 -I scripts/check-script-reads.py --self-test >/dev/null && python3 -I scripts/check-script-reads.py \"\${GATE_CODE_LANE_SCRIPTS[@]}\"")
     # Names in code are allowed where they make the thing work (the app, the tools, the controller driver). The layers
@@ -390,11 +418,11 @@ lane_cmd() {  # the body of a lane, by name
       fi ;;
     ui)
       # The app's own checks: its UI build, its Rust side with the simulated devices, and the click tests. The browser
-      # stays in the worktree's target (fetched once).
-      if [ -x scripts/ui-gate.sh ]; then
-        PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-$GATE_TARGET/ms-playwright} ATLAS_E2E_FRAMES_LATER=1 \
-          CARGO_TARGET_DIR=$(lane_target ui) run_cached ui code step "ui gate" scripts/ui-gate.sh
-      fi ;;
+      # stays in the worktree's target (fetched once). A ui-gate.sh that cannot run is red, never a lane skipped
+      # (2026-12-10: with it not executable the lane "passed in 0 s" and the gate recorded a pass).
+      [ -x scripts/ui-gate.sh ] || { echo "ui: scripts/ui-gate.sh is missing or not executable: the app's checks cannot run" >&2; return 1; }
+      PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-$GATE_TARGET/ms-playwright} ATLAS_E2E_FRAMES_LATER=1 \
+        CARGO_TARGET_DIR=$(lane_target ui) run_cached ui code step "ui gate" scripts/ui-gate.sh ;;
   esac
 }
 export -f lane_cmd
@@ -406,7 +434,9 @@ if have_crates; then
   lane alone lane_cmd alone
   lane tests lane_cmd tests
 else
-  echo "no crates yet"
+  # The Rust lanes would not run: red, not a gate of the static checks alone.
+  echo "gate: no crates found (crates/*/*/Cargo.toml, apps/*/src-tauri/Cargo.toml): the Rust lanes cannot run" >&2
+  exit 1
 fi
 # On small runners (e.g. 4-vCPU GitHub Actions), finish the Rust lanes before starting Chromium
 # click tests so 15 fps camera & 4 Hz rAF timing checks are not starved by concurrent compiles.
@@ -418,11 +448,16 @@ join_lanes
 # The click tests judged by drawn-frame timing run last, alone: one worker, in the timed slice, with no lane of this gate
 # beside them (coordinator, 2026-12-09: frame smoothness is not judged beside other browsers or builds). They use the
 # bridge and UI the ui lane built, and keep their own pass (ui-gate.sh --frames).
-if [ -x scripts/ui-gate.sh ]; then
-  PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-$GATE_TARGET/ms-playwright} CARGO_TARGET_DIR=$(lane_target ui) \
-    step "the click tests judged by drawn frames, alone" scripts/ui-gate.sh --frames
-fi
+PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-$GATE_TARGET/ms-playwright} CARGO_TARGET_DIR=$(lane_target ui) \
+  step "the click tests judged by drawn frames, alone" scripts/ui-gate.sh --frames || exit
 
+# The pass is for the tree the gate planned its lanes on. Changed since (an edit, a commit made while it ran), no pass is
+# recorded for either tree: the gate is red, and runs again on what is there now.
+gate_now=$(gate_tree_key gate "${GATE_CODE[@]}")
+if [ "$gate_now" != "$gate_key" ]; then
+  echo "gate: the tree changed while the gate ran (code tree $gate_key, now $gate_now): no pass recorded" >&2
+  exit 1
+fi
 gate_mark gate "$gate_key"
 # A green gate's target becomes the seed for its key when there is none yet (only with ATLAS_CARGO_SEED_DIR set).
 scripts/cargo-seed.sh save

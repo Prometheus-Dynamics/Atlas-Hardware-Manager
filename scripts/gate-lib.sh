@@ -51,6 +51,9 @@ gate_tree_key() {  # <label> <pathspec...>: prints the key of the files those pa
     # one entry, a directory, which has no bytes to hash.
     printf 'recipes %s\n' "$(gate_recipes_rev)"
     git ls-files -co --exclude-standard -z -- "$@" ':(exclude)helios' | sort -z | xargs -0 -r sha256sum
+    # Each file's mode too: a script that lost its executable bit is another input (2026-12-10: `chmod -x
+    # scripts/ui-gate.sh` kept the key of the tree that passed, and the ui lane did not run).
+    git ls-files -co --exclude-standard -z -- "$@" ':(exclude)helios' | sort -z | xargs -0 -r stat -c 'mode %a %n'
   } >"$tmp"
   key=$(sha256sum <"$tmp" | cut -c1-32)
   mv -f "$tmp" "$dir/$key"
@@ -82,10 +85,19 @@ gate_known() {  # <lane> <key>: 0 when this lane passed with this key (and ATLAS
   [ -f "$(gate_pass_dir)/$1-$2" ]
 }
 
-gate_mark() {  # <lane> <key>: records a pass
+gate_mark() {  # <lane> <key>: records a pass, stamped with the commit the run began at (GATE_HEAD)
   mkdir -p "$(gate_pass_dir)"
-  printf '%s %s\n' "$(git rev-parse HEAD 2>/dev/null || echo none)" "$(date -u +%FT%TZ)" > "$(gate_pass_dir)/$1-$2"
+  printf '%s %s\n' "${GATE_HEAD:-none}" "$(date -u +%FT%TZ)" > "$(gate_pass_dir)/$1-$2"
 }
+
+# The commit a run began at, read once when the first script of the run sources this file and passed on to every lane:
+# a pass names the commit whose tree it tested, never one made while the run went on (2026-12-10: a commit made 40 s
+# into a gate was named on every pass that gate recorded). `+changes` when the tree differed from that commit.
+if [ -z "${GATE_HEAD:-}" ]; then
+  GATE_HEAD=$(git rev-parse HEAD 2>/dev/null || echo none)
+  if [ -n "$(git status --porcelain --ignore-submodules=none 2>/dev/null | head -n 1)" ]; then GATE_HEAD="$GATE_HEAD+changes"; fi
+  export GATE_HEAD
+fi
 
 gate_known_since() {  # <lane> <key>: the commit and time the pass was recorded at
   cat "$(gate_pass_dir)/$1-$2" 2>/dev/null || true
