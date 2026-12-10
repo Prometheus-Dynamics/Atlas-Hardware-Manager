@@ -77,6 +77,9 @@ Items:
               its photon.sqlite), the board restarts, the marker must be read back, the node's key fingerprint and the
               identity files' times must be unchanged, then the marker is removed. Without --persist it is printed as
               not checked: a first flash's fresh defaults can never make it GREEN.
+  data-clean  (with settings' restart) the boot that restart made needed no journal recovery on the partition /data is
+              mounted from: its kernel log has the mount, and no "recovery complete" for it. No other boot is judged:
+              after a power cut the recovery is right.
 The items about the PhotonVision app (the app's own store in data, app-info, nt, app-version, the app's half of settings, the
 photonvision.local alias in mdns) apply to a PhotonVision slot (os.slot=photonvision-...).
 On any other image they are printed as not checked, never as GREEN; `app` (HTTP 200 on --app) applies to every image.
@@ -89,6 +92,7 @@ import io
 import json
 import os
 import re
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -1427,6 +1431,49 @@ class DarkLeds:
         rep.add("leds", dark and back, lines)
 
 
+def mounted_from(mounts, path):
+    """What `path` is mounted from, by a board's /proc/mounts; None when it is not mounted. The last mount is on top."""
+    found = [f[0] for f in (l.split() for l in mounts.splitlines()) if len(f) > 1 and f[1] == path]
+    return found[-1] if found else None
+
+
+def link_target(listing):
+    """The path an `ls -l` line says it links to; None when it is no link."""
+    return listing.strip().rpartition(" -> ")[2] if " -> " in listing else None
+
+
+def data_recovery(source, log):
+    """(ok, lines) of data-clean: the kernel log of a boot that followed a planned restart, for /data's device."""
+    device = source.rsplit("/", 1)[-1]
+    about = [l.strip() for l in log.splitlines() if f"EXT4-fs ({device}):" in l]
+    recovered = [l for l in about if "recovery complete" in l]
+    if recovered:
+        return False, [f"/data ({device}) needed a recovery after a planned restart: {l}" for l in recovered]
+    mounted = [l for l in about if "mounted filesystem" in l]
+    if not mounted:
+        return False, [f"could not check: this boot's kernel log has no mount of {device}, which /data is mounted from"]
+    return True, [f"/data ({device}) mounted with no recovery: {mounted[0]}"]
+
+
+def check_data_clean(rep, board):
+    """The board has no readlink or awk (2026-12-10): what it prints is worked out here."""
+    for cmd in ("cat /proc/mounts", "journalctl -b -k --no-pager -o cat"):
+        rc, out = run(board, cmd)
+        if rc != 0:
+            rep.add("data-clean", False, [f"could not check: {cmd} ended {rc}: {out.strip()[:200]}"])
+            return
+        if cmd.startswith("cat"):
+            source = mounted_from(out, "/data")
+    if source is None or not source.startswith("/dev/"):
+        rep.add("data-clean", False, [f"could not check: /data is mounted from {source}, not a device"])
+        return
+    rc, listing = run(board, f"ls -l {shlex.quote(source)}")
+    if rc != 0:
+        rep.add("data-clean", False, [f"could not check: ls -l {source} ended {rc}: {listing.strip()[:200]}"])
+        return
+    rep.add("data-clean", *data_recovery(link_target(listing) or source, out))
+
+
 def check_settings(rep, board, app, pv):
     """A marker setting is written, the board restarts, the marker is read back, and the marker is removed: the item
     proves persistence itself, so a board that carried nothing (a first flash) cannot pass on its fresh defaults.
@@ -1436,10 +1483,12 @@ def check_settings(rep, board, app, pv):
     from the app's export. The node's key fingerprint and the identity files' times must be the same after the restart.
     """
     lines, ok = [], True
+    boot_after = None
     marker = f"board-check-{int(time.time())}"
     before, why = orion_hostname(board)
     if before is None:
         rep.add("settings", False, [f"the board's host name cannot be read through Orion: {why}"])
+        rep.skip("data-clean", "the board was not restarted")
         return
     fp_before, files_before = orion_identity(board)
     lines.append(f"before: host name {before.get('name')!r} (image's {before.get('default')!r}); Orion identity {fp_before}")
@@ -1491,6 +1540,10 @@ def check_settings(rep, board, app, pv):
             ok &= app_back
             lines.append(f"marker removed: the app's hostname {'put back' if app_back else 'NOT put back'}")
     rep.add("settings", ok, lines)
+    if boot_after:
+        check_data_clean(rep, board)
+    else:
+        rep.skip("data-clean", "the board was not restarted")
 
 
 def pv_ws():
@@ -1728,7 +1781,19 @@ def self_test():
     assert restart_lines("restart-styx", "styx-service", {}, 15.0)[0], "no camera was named: nothing to wait for"
     assert helios_resource("raze", "e5226d57") == "helios-raze-e5226d57"
 
-    print("board-check: self-test passed (5.0 V floor, AVG/P50/P90/P99/MAX stats, zero-min guard, slot-init KNOWN, plain-line table, acceleration, slot's app items, camera frames advancing, restart frames, bench supply verdict)")
+    # data-clean: no recovery on /data's own partition after a planned restart.
+    mount = "EXT4-fs (mmcblk0p2): mounted filesystem 5ade-01 r/w with ordered data mode. Quota mode: none."
+    assert data_recovery("/dev/mmcblk0p2", mount)[0]
+    assert data_recovery("/dev/mmcblk0p2", mount + "\nEXT4-fs (sda1): recovery complete")[0], "another disk's recovery"
+    ok, lines = data_recovery("/dev/mmcblk0p2", "EXT4-fs (mmcblk0p2): recovery complete\n" + mount)
+    assert not ok and "recovery complete" in lines[0], lines
+    assert not data_recovery("/dev/nvme0n1p2", mount)[0], "no mount of /data's device in the log"
+    mounts = "/dev/root / erofs ro 0 0\n/dev/disk/by-label/data /data ext4 rw 0 0\n/dev/mmcblk0p2 /data/app ext4 rw 0 0\n"
+    assert mounted_from(mounts, "/data") == "/dev/disk/by-label/data" and mounted_from(mounts, "/none") is None
+    assert link_target("lrwxrwxrwx 1 root root 15 Dec 10 12:00 /dev/disk/by-label/data -> ../../mmcblk0p2\n") == "../../mmcblk0p2"
+    assert link_target("brw-rw---- 1 root disk 179, 2 Dec 10 12:00 /dev/mmcblk0p2") is None
+
+    print("board-check: self-test passed (5.0 V floor, AVG/P50/P90/P99/MAX stats, zero-min guard, slot-init KNOWN, plain-line table, acceleration, slot's app items, camera frames advancing, restart frames, /data clean, bench supply verdict)")
     return 0
 
 
@@ -1817,10 +1882,12 @@ def checks(rep, a, host):
     if a.persist:
         if pv and not a.app:
             rep.add("settings", False, ["a PhotonVision slot's settings item needs --app (the app's own setting)"])
+            rep.skip("data-clean", "the board was not restarted")
         else:
             check_settings(rep, a.board, a.app, pv)
     else:
         rep.skip("settings", "needs --persist (it restarts the board)")
+        rep.skip("data-clean", "needs --persist (it judges the boot after that restart)")
 
 
 if __name__ == "__main__":
