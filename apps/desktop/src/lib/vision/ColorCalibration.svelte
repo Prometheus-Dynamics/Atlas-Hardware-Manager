@@ -332,6 +332,17 @@
     }
   }
 
+  /** A corner handle moved by the arrow keys, a hundredth of the picture at a time (five with Shift). */
+  function onCornerKey(e: KeyboardEvent, idx: number) {
+    const step = e.shiftKey ? 5 : 1;
+    const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+    const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+    if (!dx && !dy) return;
+    e.preventDefault();
+    const within = (v: number) => Math.max(0, Math.min(100, v));
+    corners = corners.map((c, i) => (i === idx ? { x: within(c.x + dx), y: within(c.y + dy) } : c)) as [Pt, Pt, Pt, Pt];
+  }
+
   function onStagePointerUp() {
     if (roiDrag?.mode === "draw") {
       const w = Math.abs(corners[1].x - corners[0].x);
@@ -469,7 +480,7 @@
   {/snippet}
 
   {#snippet actions()}
-    <button type="button" class="btn quiet" onclick={resetCalibration}>Reset</button>
+    <button type="button" class="btn quiet" disabled={!styxTargetId && !sampledAt} onclick={resetCalibration}>Reset</button>
     {#if activeCamera && selectedBoardId}
       <button
         type="button"
@@ -643,6 +654,8 @@
             tabindex="0"
             aria-label="ROI corner {idx + 1}"
             aria-valuenow={Math.round(pt.x)}
+            aria-valuetext="{Math.round(pt.x)}% across, {Math.round(pt.y)}% down"
+            onkeydown={(e) => onCornerKey(e, idx)}
             onpointerdown={(e) => {
               e.stopPropagation();
               roiDrag = { mode: "corner", idx: idx as 0 | 1 | 2 | 3 };
