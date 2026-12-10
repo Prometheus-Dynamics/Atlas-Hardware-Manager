@@ -57,12 +57,14 @@ Items:
               docs/diagnostics.md) before anything is restarted: fetched, checked against its hash and saved under
               <state>/captures (else beside this check's JSON report, else the working folder), each part's outcome
               listed. The board's state before the restarts, for a stall found by them.
-  restart-lemnosd / restart-styx  (unless --no-restarts; they change the board's state, so they run after every
-              read-only item and before settings) `systemctl restart lemnosd` (then styx-service), and every camera
-              that streamed before must deliver new frames (its frame id moving in styx.list) within RESTART_FRAMES_S
-              (15 s) of the unit being active again; the measured time to the first new frame is printed per camera.
-              RED past 15 s, naming the camera. A RED that KNOWN_RESTART_RED names is still RED, with its known owner
-              and fix beside it, so it is not read as a new fault.
+  restart-lemnosd / restart-styx / kill-lemnosd  (unless --no-restarts; they change the board's state, so they run
+              after every read-only item and before settings) `systemctl restart lemnosd`, then styx-service, then
+              `systemctl kill -s KILL lemnosd`. After each, every camera the check's first styx.list named must give
+              frames (its frame id going up between two reads made after the unit is active) within RESTART_FRAMES_S
+              (15 s) of the unit being active again, and go on giving them for RESTART_STEADY_S (2 s); the time is
+              printed per camera. Else RED, naming the camera and its state. A RED that KNOWN_RESTART_RED names is
+              still RED, with its known owner and fix beside it, so it is not read as a new fault. A kill-lemnosd that
+              is RED restarts styx-service after it, so the board is left with its cameras.
   app         the application answers on --app (HTTP 200).
   nt          (--nt-python) an NT4 server on this PC: the app connects to it and publishes /photonvision/version.
               The app's ntServerAddress is pointed at this PC for the check and put back after.
@@ -229,6 +231,10 @@ STYX_BRIDGE = "styx-orion-bridge"
 CAMERA_GAP_S = 3.0
 
 
+# Each board's cameras as the check's first styx.list named them: what every later item expects back.
+FIRST_CAMERAS = {}
+
+
 def styx_list(board):
     """(cameras, None) as styx.list answers, or (None, why) when it did not succeed."""
     p = subprocess.run([ORION_RUN, board, "--call", "styx.list"], capture_output=True, text=True, timeout=120)
@@ -245,6 +251,7 @@ def styx_list(board):
         assert isinstance(cameras, list) and all(isinstance(c, dict) and "id" in c for c in cameras)
     except (ValueError, KeyError, TypeError, AssertionError):
         return None, f"styx.list's reply is not the documented JSON: {p.stdout[:160]!r}"
+    FIRST_CAMERAS.setdefault(board, cameras)
     return cameras, None
 
 
@@ -354,92 +361,110 @@ def check_camera(rep, board, want):
 RESTART_FRAMES_S = 15.0
 # How often styx.list is read while frames are waited for after a restart.
 RESTART_POLL_S = 0.5
+# Frames that came back must go on coming this long. A camera can give its last frames from before the stop after its
+# unit is active again (Raze #2, 2026-12-10: cam0's stream ended after a check that had already passed it).
+RESTART_STEADY_S = 2.0
 # A restart item's RED that is a known fault, with its owner and fix: still RED, named so it is not read as new.
-# Each entry says when it goes: drop it when the fix is in the image.
+# Each entry says when it goes: drop it when the fix is in the image. Empty of the clean restarts since dev.1271.
 KNOWN_RESTART_RED = {
-    "lemnosd": ("Styx (styx-service)", "styx-service does not reconnect to a restarted lemnosd (Raze #2, 2026-12-10: cam0 "
-                "dead from 05:57:34); Styx's reconnect fix, its next commit"),
-    "styx-service": ("Styx (styx-service)", "Styx's reconnect fix, its next commit (HeliOS 2026-12-10: expected RED on "
-                     "images without it)"),
+    "kill-lemnosd": ("Lemnos", "a lemnosd ended by SIGKILL leaves its cameras retrying until styx-service restarts "
+                     "(HeliOS 2026-12-10, dev.1271); Lemnos a19ada09"),
 }
 
 
-def unit_active(board, unit):
-    rc, out = run(board, f"systemctl is-active {unit}")
-    return rc == 0 and out.strip().splitlines()[-1:] == ["active"]
+def unit_pid(board, unit):
+    """The unit's main process when the unit is active, else 0."""
+    rc, out = run(board, f"systemctl is-active {unit} && systemctl show -p MainPID --value {unit}")
+    last = out.strip().splitlines()[-1:]
+    return int(last[0]) if rc == 0 and last and last[0].isdigit() else 0
 
 
-def restart_frames(cameras_before, poll, deadline_s):
-    """Waits for each camera that streamed in `cameras_before` to show a frame id past the one it had then.
-    `poll()` gives (cameras, seconds since the unit was active) or (None, seconds). Returns
-    {id: seconds to its first new frame, or None when none came within deadline_s}."""
-    base = {c["id"]: c.get("last_id") for c in cameras_before if c.get("state") == "streaming"}
-    came = {cid: None for cid in base}
+def restart_frames(expected, poll, deadline_s):
+    """Waits until every camera in `expected` (ids) gives frames and goes on giving them for RESTART_STEADY_S.
+    `poll()` gives (cameras, seconds since the unit was active) or (None, seconds); every read is after that. A camera
+    gives frames between two reads that both say streaming, the frame id gone up: an id that went down is a new stream,
+    not a frame. Returns {id: (seconds to the read its lasting frames began at, or None, the last state read)}."""
+    begun, seen, state = {cid: None for cid in expected}, {}, {cid: "not listed" for cid in expected}
+    steady = {cid: False for cid in expected}
     while True:
         cameras, since = poll()
-        for cam in cameras or []:
-            cid, last = cam["id"], cam.get("last_id")
-            if cid in came and came[cid] is None and isinstance(last, int) and cam.get("state") == "streaming" \
-                    and (not isinstance(base[cid], int) or last != base[cid]):
-                came[cid] = since
-        if all(v is not None for v in came.values()) or since > deadline_s:
-            return came
+        if cameras is not None:
+            listed = {c["id"]: c for c in cameras}
+            for cid in expected:
+                cam = listed.get(cid)
+                state[cid] = cam.get("state") or "no state" if cam else "not listed"
+                last = cam.get("last_id") if cam and state[cid] == "streaming" else None
+                was, seen[cid] = seen.get(cid), last
+                if not (isinstance(last, int) and isinstance(was, int) and last > was):
+                    begun[cid], steady[cid] = None, False
+                elif begun[cid] is None:
+                    begun[cid] = since
+                steady[cid] = begun[cid] is not None and since - begun[cid] >= RESTART_STEADY_S
+        if all(steady.values()):
+            break
+        # Frames that began in time get their RESTART_STEADY_S; nothing else does.
+        if since > deadline_s and not any(t is not None and t <= deadline_s and not steady[cid]
+                                          for cid, t in begun.items()):
+            break
+        if since > deadline_s + 2 * RESTART_STEADY_S:
+            break
+    return {cid: (begun[cid] if steady[cid] and begun[cid] <= deadline_s else None, state[cid]) for cid in expected}
 
 
-def restart_lines(unit, came, deadline_s):
+def restart_lines(item, unit, came, deadline_s):
     """(ok, lines) of a restart item from restart_frames' answer."""
     if not came:
-        return True, [f"{unit} restarted; no camera streamed before it, so no frames were waited for"]
+        return True, [f"{unit} restarted; the check's first styx.list named no camera, so no frames were waited for"]
     lines, ok = [], True
     for cid in sorted(came):
-        t = came[cid]
+        t, state = came[cid]
         if t is None:
             ok = False
-            lines.append(f"{cid}: no new frame within {deadline_s:.0f} s of {unit} active (owner Styx)")
+            lines.append(f"{cid}: no lasting frames within {deadline_s:.0f} s of {unit} active; state {state} (owner Styx)")
         else:
-            lines.append(f"{cid}: first new frame {t:.1f} s after {unit} was active again")
-    if not ok and unit in KNOWN_RESTART_RED:
-        owner, why = KNOWN_RESTART_RED[unit]
+            lines.append(f"{cid}: frames {t:.1f} s after {unit} was active again, and steady")
+    if not ok and item in KNOWN_RESTART_RED:
+        owner, why = KNOWN_RESTART_RED[item]
         lines.append(f"known fault, still RED: {why} (owner {owner})")
     return ok, lines
 
 
-def check_restart(rep, board, item, unit):
-    """restart-<unit>: restart it, then every camera that streamed must deliver frames again within RESTART_FRAMES_S."""
-    before, why = styx_list(board)
-    if before is None:
-        rep.add(item, False, [f"styx.list before the restart did not succeed: {why} (owner Styx)"])
-        return
-    rc, out = run(board, f"systemctl restart {unit}")
+def check_restart(rep, board, item, unit, how="systemctl restart"):
+    """restart-<unit>: end it (`how`), then every camera of the check's first styx.list must give frames again within
+    RESTART_FRAMES_S of the unit being active, and go on giving them. False when they did not."""
+    if board not in FIRST_CAMERAS:
+        rep.add(item, False, ["styx.list has not succeeded yet, so which cameras must come back is not known (owner Styx)"])
+        return True
+    pid = unit_pid(board, unit)
+    rc, out = run(board, f"{how} {unit}")
     if rc != 0:
-        rep.add(item, False, [f"systemctl restart {unit} failed (exit {rc}): {out.strip()[-300:]}"])
-        return
+        rep.add(item, False, [f"{how} {unit} failed (exit {rc}): {out.strip()[-300:]}"])
+        return False
     t0 = time.monotonic()
-    while not unit_active(board, unit):
+    while unit_pid(board, unit) in (0, pid):
         if time.monotonic() - t0 > RESTART_FRAMES_S:
-            rep.add(item, False, [f"{unit} was not active within {RESTART_FRAMES_S:.0f} s of its restart"])
-            return
+            rep.add(item, False, [f"{unit} was not active again within {RESTART_FRAMES_S:.0f} s of {how}"])
+            return False
         time.sleep(RESTART_POLL_S)
     active = time.monotonic()
 
     failed = []
 
     def poll():
+        time.sleep(RESTART_POLL_S)
         cameras, why = styx_list(board)
         if cameras is None:
             failed.append(why)
-        since = time.monotonic() - active
-        if since <= RESTART_FRAMES_S:
-            time.sleep(RESTART_POLL_S)
-        return cameras, since
+        return cameras, time.monotonic() - active
 
-    came = restart_frames(before, poll, RESTART_FRAMES_S)
-    ok, lines = restart_lines(unit, came, RESTART_FRAMES_S)
-    lines.insert(0, f"{unit} active {active - t0:.1f} s after systemctl restart returned")
+    came = restart_frames([c["id"] for c in FIRST_CAMERAS.get(board, [])], poll, RESTART_FRAMES_S)
+    ok, lines = restart_lines(item, unit, came, RESTART_FRAMES_S)
+    lines.insert(0, f"{unit} active again {active - t0:.1f} s after {how}")
     if failed:
         # Not the frames' verdict: Styx could not be asked (e.g. Orion refusing its actions), named apart from no frames.
         lines.append(f"styx.list did not succeed {len(failed)} times after the restart, last: {failed[-1]} (owner Styx)")
     rep.add(item, ok, lines)
+    return ok
 
 
 def helios_resource(family, serial):
@@ -1665,20 +1690,40 @@ def self_test():
     assert not camera_progress(stuck, [dict(stuck[0], frames=43600)], 2.0)["lemnos:cam0-sensor"][0]
     ok, text, _g = camera_progress(stuck, [dict(stuck[0], frames=43826, last_id=33012)], 2.0)["lemnos:cam0-sensor"]
     assert ok and "frame id 32772 → 33012 over 2.0 s (120.0 fps); state streaming" in text, text
-    # A restart item: the time to each camera's first new frame; past the bound RED, naming the camera, a known fault named.
-    before = [dict(stuck[0]), {"id": "usb:x", "state": "streaming", "last_id": 9}]
-    reads = iter([(None, 0.4), (before, 1.0), ([dict(before[0], last_id=1), before[1]], 2.6),
-                  ([dict(before[0], last_id=5), dict(before[1], last_id=12)], 3.1)])
-    came = restart_frames(before, lambda: next(reads), 15.0)
-    assert came == {"lemnos:cam0-sensor": 2.6, "usb:x": 3.1}, came
-    assert restart_lines("lemnosd", came, 15.0)[0]
-    reads = iter([(before, t) for t in (1.0, 8.0, 15.5)])
-    came = restart_frames(before, lambda: next(reads), 15.0)
-    ok, lines = restart_lines("lemnosd", {"lemnos:cam0-sensor": None, "usb:x": 3.1}, 15.0)
-    assert came["lemnos:cam0-sensor"] is None and not ok, (came, lines)
-    assert any(l.startswith("lemnos:cam0-sensor: no new frame within 15 s of lemnosd active") for l in lines), lines
-    assert any(l.startswith("known fault, still RED") and "reconnect" in l for l in lines), lines
-    assert restart_lines("styx-service", {}, 15.0)[0], "no camera streamed before: nothing to wait for"
+    # A restart item: the time to each camera's frames that last; past the bound RED, naming the camera and its state.
+    def cams(cam0, usb, states=("streaming", "streaming")):
+        return [{"id": "lemnos:cam0-sensor", "state": states[0], "last_id": cam0},
+                {"id": "usb:x", "state": states[1], "last_id": usb}]
+    ids = ["lemnos:cam0-sensor", "usb:x"]
+
+    def frames_after(reads):
+        reads = iter(reads)
+        return restart_frames(ids, lambda: next(reads), 15.0)
+    came = frames_after([(None, 0.4), (cams(3862, 9), 1.0), (cams(22, 12), 1.5), (cams(80, 18), 2.0), (cams(140, 24), 2.5),
+                         (cams(200, 30), 3.0), (cams(260, 36), 3.5), (cams(320, 42), 4.0)])
+    assert came == {"lemnos:cam0-sensor": (2.0, "streaming"), "usb:x": (1.5, "streaming")}, came
+    ok, lines = restart_lines("restart-lemnosd", "lemnosd", came, 15.0)
+    assert ok and "lemnos:cam0-sensor: frames 2.0 s after lemnosd was active again, and steady" in lines, lines
+    # Raze #2 on 2026-12-10: cam0's last frames from before the stop, then its stream ended. Not frames back.
+    off = ("backoff", "streaming")
+    came = frames_after([(cams(3800, 9), 0.0), (cams(3862, 12), 0.5), *[(cams(3862, 12 + 6 * n, off), 0.5 + n) for n in range(1, 20)]])
+    assert came["lemnos:cam0-sensor"] == (None, "backoff") and came["usb:x"][0] == 0.5, came
+    ok, lines = restart_lines("restart-lemnosd", "lemnosd", came, 15.0)
+    assert not ok and any(l.startswith("lemnos:cam0-sensor: no lasting frames within 15 s of lemnosd active; state backoff")
+                          for l in lines), lines
+    assert not any("known fault" in l for l in lines), "a clean restart has no known fault"
+    assert any("known fault, still RED" in l for l in restart_lines("kill-lemnosd", "lemnosd", came, 15.0)[1])
+    # A camera gone from the list is RED, named; so is one whose frame id stands.
+    came = frames_after([(cams(3862, 9 + 6 * n)[1:], 0.5 * n) for n in range(40)])
+    assert came["lemnos:cam0-sensor"] == (None, "not listed"), came
+    came = frames_after([(cams(3862, 9 + 6 * n), 0.5 * n) for n in range(40)])
+    assert came["lemnos:cam0-sensor"] == (None, "streaming") and came["usb:x"][0] == 0.5, came
+    # Frames that began just inside the bound get their steady time; frames past it are RED.
+    came = frames_after([(cams(22 if t < 14.6 else int(60 * t), int(60 * t)), t) for t in (0.5 * n for n in range(40))])
+    assert came["lemnos:cam0-sensor"][0] == 15.0, came
+    came = frames_after([(cams(22 if t < 15.6 else int(60 * t), int(60 * t)), t) for t in (0.5 * n for n in range(40))])
+    assert came["lemnos:cam0-sensor"][0] is None, came
+    assert restart_lines("restart-styx", "styx-service", {}, 15.0)[0], "no camera was named: nothing to wait for"
     assert helios_resource("raze", "e5226d57") == "helios-raze-e5226d57"
 
     print("board-check: self-test passed (5.0 V floor, AVG/P50/P90/P99/MAX stats, zero-min guard, slot-init KNOWN, plain-line table, acceleration, slot's app items, camera frames advancing, restart frames, bench supply verdict)")
@@ -1697,7 +1742,7 @@ def main():
     ap.add_argument("--persist", action="store_true", help="the settings item: write a marker, restart the board, read it back, remove it")
     ap.add_argument("--no-load", action="store_true", help="skip the supply item's one-core load")
     ap.add_argument("--no-restarts", action="store_true",
-                    help="skip the capture and the restart-lemnosd and restart-styx items (they change the board's state)")
+                    help="skip the capture, the two restart items and kill-lemnosd (they change the board's state)")
     ap.add_argument("--camera", help="a camera that must be listed with frames flowing, or * for any: Styx's camera id "
                                      "(the camera item), and on a PV slot the app's nickname for it (app-info)")
     ap.add_argument("--json-out", help="write a structured zero-min Gaia-compatible JSON report to this path")
@@ -1754,10 +1799,10 @@ def checks(rep, a, host):
     # What changes the board's state comes after every read-only item: the capture first (the board as it was), then the
     # restarts, then the settings item's reboot.
     if a.no_restarts:
-        for name in ("capture", "restart-lemnosd", "restart-styx"):
+        for name in ("capture", "restart-lemnosd", "restart-styx", "kill-lemnosd"):
             rep.skip(name, "--no-restarts")
     elif not styx:
-        for name in ("capture", "restart-lemnosd", "restart-styx"):
+        for name in ("capture", "restart-lemnosd", "restart-styx", "kill-lemnosd"):
             rep.skip(name, f"no {STYX_BRIDGE} runs on this image: no camera's frames to read after a restart")
     else:
         folder = (os.path.join(a.state, "captures") if a.state
@@ -1765,6 +1810,8 @@ def checks(rep, a, host):
         check_capture(rep, a.board, a.family, a.serial, folder)
         check_restart(rep, a.board, "restart-lemnosd", "lemnosd")
         check_restart(rep, a.board, "restart-styx", "styx-service")
+        if not check_restart(rep, a.board, "kill-lemnosd", "lemnosd", how="systemctl kill -s KILL"):
+            run(a.board, "systemctl restart styx-service")
     if a.persist:
         if pv and not a.app:
             rep.add("settings", False, ["a PhotonVision slot's settings item needs --app (the app's own setting)"])
