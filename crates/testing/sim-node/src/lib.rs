@@ -49,6 +49,7 @@ pub mod bridge;
 pub mod bundle;
 pub mod calibration;
 pub mod describe;
+pub mod diagnostics;
 #[cfg(target_os = "linux")]
 pub mod helios;
 pub mod image;

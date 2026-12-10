@@ -15,6 +15,10 @@ atlas-types = { path = "../../core/types" }
 ed25519-dalek = "3"
 # HeliOS's add-on store (docs/addons.md), run as the simulated board's add-on manager: the one reader of the format.
 helios-addons = { path = "../../../helios/crates/helios-addons" }
+# HeliOS's diagnostics capture (docs/diagnostics.md), the code helios-api serves, run on the simulated board's folders.
+helios-diagnostics = { path = "../../../helios/crates/helios-diagnostics" }
+# A fetched piece's bytes, to change one for the hash-mismatch test (src/diagnostics.rs).
+base64 = "0.23"
 # The signing record and message of a slot bundle, read and written by Lemnos's own code at the pin.
 lemnos-slot-store = { workspace = true }
 serde_json = "1"

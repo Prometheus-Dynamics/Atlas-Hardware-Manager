@@ -3686,11 +3686,27 @@ pub(crate) async fn run_action(
     target: OrionTarget,
     args: Vec<u8>,
 ) -> Result<Vec<u8>, String> {
+    run_action_for(handle, name, target, args, None).await
+}
+
+/// As [`run_action`], for a run whose own bound on the board is `run_wait` (one longer than a short action's): the
+/// run is waited that long, and the call the margin more, so the board's own answer, or its own limit's, comes first.
+pub(crate) async fn run_action_for(
+    handle: &Handle,
+    name: &str,
+    target: OrionTarget,
+    args: Vec<u8>,
+    run_wait: Option<std::time::Duration>,
+) -> Result<Vec<u8>, String> {
+    let long = run_wait.map(|run| handle.waiting(run.saturating_add(atlas_session::ANSWER_MARGIN)));
+    let handle = long.as_ref().unwrap_or(handle);
     let call_wait = handle.call_wait();
-    let wait = call_wait
-        .saturating_sub(atlas_session::ANSWER_MARGIN)
-        .max(call_wait / 2)
-        .min(atlas_session::BRIDGE_RUN_WAIT);
+    let wait = run_wait.unwrap_or_else(|| {
+        call_wait
+            .saturating_sub(atlas_session::ANSWER_MARGIN)
+            .max(call_wait / 2)
+            .min(atlas_session::BRIDGE_RUN_WAIT)
+    });
     let name = name.to_owned();
     enum Reply {
         Ok(Vec<u8>),

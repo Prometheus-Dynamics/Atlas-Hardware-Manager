@@ -324,6 +324,7 @@ dependencies = [
  "atlas-usb-gateway",
  "base64 0.23.1",
  "helios-addons",
+ "helios-diagnostics",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -334,6 +335,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tar",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
@@ -912,8 +914,10 @@ dependencies = [
  "atlas-bundle",
  "atlas-image",
  "atlas-types",
+ "base64 0.23.1",
  "ed25519-dalek",
  "helios-addons",
+ "helios-diagnostics",
  "lemnos-slot-store",
  "orion",
  "orion-device-actions",
@@ -2680,6 +2684,14 @@ dependencies = [
  "serde_json",
  "sha2",
  "toml",
+]
+
+[[package]]
+name = "helios-diagnostics"
+version = "0.1.0-next"
+dependencies = [
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

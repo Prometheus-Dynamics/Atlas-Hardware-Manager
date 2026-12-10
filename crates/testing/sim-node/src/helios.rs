@@ -54,7 +54,7 @@ use serde_json::{Value, json};
 /// The program name it connects as (a board's is `helios-api`).
 pub const PROGRAM: &str = "helios-api";
 /// The calls it offers.
-pub const CALLS: [&str; 49] = [
+pub const CALLS: [&str; 51] = [
     "board.journal",
     "board.journal.units",
     "board.software.restart",
@@ -105,6 +105,8 @@ pub const CALLS: [&str; 49] = [
     "addon.claims.get",
     "addon.claims.set",
     "addon.nt4.set",
+    "board.diagnostics.capture",
+    "board.diagnostics.fetch",
 ];
 /// The stream a simulated calibration session reads, and its frame size (the simulated camera's).
 pub const CALIBRATION_STREAM: &str = crate::calibration::STREAM;
@@ -1095,6 +1097,8 @@ pub struct SimHelios {
     pipeline_fault: Arc<std::sync::atomic::AtomicU8>,
     /// Add-ons to make fail by themselves, taken by the serving thread.
     addon_fail: Arc<Mutex<Vec<String>>>,
+    /// What the diagnostics capture is made to do ([`crate::diagnostics::Faults`]).
+    diagnostics: Arc<crate::diagnostics::Faults>,
 }
 
 impl SimHelios {
@@ -1130,6 +1134,9 @@ impl SimHelios {
         let served_fault = Arc::clone(&pipeline_fault);
         let addon_fail: Arc<Mutex<Vec<String>>> = Arc::default();
         let served_addon_fail = Arc::clone(&addon_fail);
+        let diagnostics: Arc<crate::diagnostics::Faults> = Arc::default();
+        let served_diagnostics = Arc::clone(&diagnostics);
+        let board = board_id.to_owned();
         let imu: Arc<Mutex<crate::imu_cal::ImuCal>> = Arc::default();
         let served_imu = Arc::clone(&imu);
         let socket = socket.to_path_buf();
@@ -1137,8 +1144,15 @@ impl SimHelios {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("sim-helios".into())
-            .spawn(
-                move || match Served::open(&socket, &resource, nodes, served_imu) {
+            .spawn(move || {
+                match Served::open(
+                    &socket,
+                    &resource,
+                    &board,
+                    nodes,
+                    served_imu,
+                    served_diagnostics,
+                ) {
                     Ok(mut served) => {
                         let _ = ready_tx.send(Ok(()));
                         served.run(
@@ -1152,8 +1166,8 @@ impl SimHelios {
                     Err(error) => {
                         let _ = ready_tx.send(Err(error));
                     }
-                },
-            )
+                }
+            })
             .map_err(|error| error.to_string())?;
         ready_rx
             .recv_timeout(crate::DEADLINE)
@@ -1166,7 +1180,35 @@ impl SimHelios {
             tags,
             pipeline_fault,
             addon_fail,
+            diagnostics,
         })
+    }
+
+    /// What the board's diagnostics capture is made to do: each fault given is set, the others are kept.
+    pub fn set_diagnostics(
+        &self,
+        security_on: Option<bool>,
+        styx_silent: Option<bool>,
+        corrupt: Option<bool>,
+        caller: Option<String>,
+    ) {
+        if let Some(caller) = caller {
+            *self
+                .diagnostics
+                .caller
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                (!caller.is_empty()).then_some(caller);
+        }
+        for (flag, on) in [
+            (&self.diagnostics.security_on, security_on),
+            (&self.diagnostics.styx_silent, styx_silent),
+            (&self.diagnostics.corrupt, corrupt),
+        ] {
+            if let Some(on) = on {
+                flag.store(on, Ordering::SeqCst);
+            }
+        }
     }
 
     /// Makes add-on `name` fail by itself on the board (see [`crate::addons::SimAddons::fail`]).
@@ -1229,14 +1271,18 @@ struct Served {
     /// The add-on list last published on `addons`, and when the list was last read.
     addons_said: Value,
     addons_looked: Instant,
+    /// The diagnostics capture, HeliOS's own code on the simulated board's folders.
+    diagnostics: crate::diagnostics::SimDiagnostics,
 }
 
 impl Served {
     fn open(
         socket: &std::path::Path,
         name: &str,
+        board: &str,
         nodes: usize,
         imu: Arc<Mutex<crate::imu_cal::ImuCal>>,
+        diagnostics: Arc<crate::diagnostics::Faults>,
     ) -> Result<Self, String> {
         let orion = Orion::connect(&Address::Local(socket.to_path_buf()), PROGRAM)
             .map_err(|e| e.to_string())?;
@@ -1284,7 +1330,13 @@ impl Served {
                 .join("helios-addons"),
         )?;
         addons.follow();
+        let diagnostics = crate::diagnostics::SimDiagnostics::start(
+            &crate::diagnostics::root_beside(socket),
+            board,
+            diagnostics,
+        )?;
         Ok(Self {
+            diagnostics,
             _orion: orion,
             topics,
             last_frame: 0,
@@ -1324,13 +1376,28 @@ impl Served {
                 .set_target(target.load(Ordering::SeqCst));
             match self.requests.wait(TICK) {
                 Ok(Some(Request::Run {
-                    call, name, args, ..
+                    call,
+                    name,
+                    args,
+                    caller,
+                    ..
                 })) => {
                     let changes_a_pipeline =
                         name == "board.pipeline.activate" || name == "board.pipeline.stop";
                     let fault = PipelineFault::decode(pipeline_fault.load(Ordering::SeqCst));
                     // Never answered: the caller's own wait runs out (the board took it and went quiet).
                     if changes_a_pipeline && fault == PipelineFault::Silent {
+                        continue;
+                    }
+                    // A capture runs on its own thread, as helios-api runs it; its answer is given when it ends.
+                    if name.starts_with("board.diagnostics.") {
+                        let args: Value =
+                            serde_json::from_slice(&args).unwrap_or_else(|_| json!({}));
+                        if let Some(answered) = self.diagnostics.call(call, &name, &args, &caller)
+                            && self.finish(call, answered).is_err()
+                        {
+                            return;
+                        }
                         continue;
                     }
                     let answered = if changes_a_pipeline && fault == PipelineFault::Refuse {
@@ -1354,20 +1421,17 @@ impl Served {
                     {
                         self.give(1, &update);
                     }
-                    let (outcome, output, detail) = match answered {
-                        Ok(value) => (Outcome::Succeeded, value.to_string(), String::new()),
-                        Err(detail) => (Outcome::Failed, String::new(), detail),
-                    };
-                    if self
-                        .requests
-                        .finish_with_code(call, outcome, 0, output.as_bytes(), &detail)
-                        .is_err()
-                    {
+                    if self.finish(call, answered).is_err() {
                         return;
                     }
                 }
                 Ok(_) => {}
                 Err(_) => return,
+            }
+            for (call, answered) in self.diagnostics.done() {
+                if self.finish(call, answered).is_err() {
+                    return;
+                }
             }
             self.addons.serve();
             if !failing.is_empty() || self.addons_looked.elapsed() >= ADDONS_WATCH {
@@ -1384,6 +1448,18 @@ impl Served {
                 self.give(2, &batch);
             }
         }
+    }
+
+    /// Ends run `call` with its answer.
+    fn finish(&mut self, call: u64, answered: Result<Value, String>) -> Result<(), ()> {
+        let (outcome, output, detail) = match answered {
+            Ok(value) => (Outcome::Succeeded, value.to_string(), String::new()),
+            Err(detail) => (Outcome::Failed, String::new(), detail),
+        };
+        self.requests
+            .finish_with_code(call, outcome, 0, output.as_bytes(), &detail)
+            .map(|_| ())
+            .map_err(|_| ())
     }
 
     /// Once per simulated camera frame: the running pipeline's tag result and the calibration session's frame

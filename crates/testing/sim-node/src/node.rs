@@ -684,6 +684,25 @@ impl SimNode {
         Ok(())
     }
 
+    /// Sets what the board's diagnostics capture is made to do (see [`crate::diagnostics::Faults`]); each given is
+    /// set, the others kept (an empty `caller` goes back to Orion's).
+    ///
+    /// # Errors
+    ///
+    /// When no simulated helios-api runs.
+    pub fn set_diagnostics(
+        &self,
+        security_on: Option<bool>,
+        styx_silent: Option<bool>,
+        corrupt: Option<bool>,
+        caller: Option<String>,
+    ) -> Result<(), String> {
+        let helios = lock(&self.helios);
+        let helios = helios.as_ref().ok_or("no simulated helios-api runs")?;
+        helios.set_diagnostics(security_on, styx_silent, corrupt, caller);
+        Ok(())
+    }
+
     /// Sets how many tags the simulated pipeline finds per frame (see [`crate::helios::Tags`]).
     ///
     /// # Errors

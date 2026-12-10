@@ -293,6 +293,15 @@ pub const READS: &[(&str, &[&str])] = &[
     ("board.hardware", &["hardware", "next"]),
     ("board.locate", &[]),
     ("board.software.restart", &[]),
+    // The diagnostics capture, taken to the computer by `diagnostics.rs`.
+    (
+        "board.diagnostics.capture",
+        &["name", "bytes", "sha256", "parts"],
+    ),
+    (
+        "board.diagnostics.fetch",
+        &["size", "sha256", "data_base64"],
+    ),
     (
         "board.journal",
         &[

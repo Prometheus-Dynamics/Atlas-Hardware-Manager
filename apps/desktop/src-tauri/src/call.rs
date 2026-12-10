@@ -365,6 +365,7 @@ async fn route(core: &Core, name: &str, arguments: Value) -> CallResult {
             crate::controller::call(core, name, arguments).await
         }
         _ if name.starts_with("board.addon.") => crate::addons::call(core, name, arguments).await,
+        "board.diagnostics.capture" => crate::diagnostics::capture(core, arguments).await,
         _ if name.starts_with("board.") => crate::board::call(core, name, arguments).await,
         _ if name.starts_with("esp.") => crate::esp::call(core, name, arguments).await,
         _ if name.starts_with("device_ports.") => crate::mcu::call(core, name, arguments),

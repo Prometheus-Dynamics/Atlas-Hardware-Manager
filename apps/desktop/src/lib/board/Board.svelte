@@ -22,6 +22,8 @@
   import Skel from "../ui/Skel.svelte";
   import Notice from "../ui/Notice.svelte";
   import AddonsWorkspace from "./AddonsWorkspace.svelte";
+  import CaptureDiagnostics from "./CaptureDiagnostics.svelte";
+  import CaptureOutcome from "./CaptureOutcome.svelte";
   import type { IconRef } from "./AddonIcon.svelte";
   import Lazy from "../ui/Lazy.svelte";
   import { call } from "../api/client";
@@ -863,6 +865,9 @@
   let heliosCallsFor = "";
   const journalOffered = $derived(online && heliosCalls.includes("board.journal"));
   const softwareRestartOffered = $derived(online && heliosCalls.includes("board.software.restart"));
+  // The board's diagnostics capture (HeliOS docs/diagnostics.md): offered first wherever a restart is, so a fault's
+  // state is taken before a restart clears it.
+  const captureOffered = $derived(online && heliosCalls.includes("board.diagnostics.capture"));
   const addonsOffered = $derived(heliosCalls.includes("addon.list"));
   // Who drives the LED ring: the running add-on holding the `led-ring` hardware claim (HeliOS docs/addons.md 4.5),
   // from the board's add-on list (read when the Hardware page opens, then its `addons` topic). Atlas names no
@@ -1862,6 +1867,9 @@
                 <span>Web UI</span>
               </button>
             {/if}
+            {#if captureOffered}
+              <CaptureDiagnostics boardId={id} menu disabled={!!busy} onstart={() => (systemMenuOpen = false)} />
+            {/if}
             {#if softwareRestartOffered}
               <button
                 type="button"
@@ -1956,6 +1964,9 @@
                     <Icon name="external" />Web UI
                   </button>
                 {/if}
+                {#if captureOffered}
+                  <CaptureDiagnostics boardId={id} disabled={!!busy} />
+                {/if}
                 {#if softwareRestartOffered}
                   <button
                     type="button"
@@ -1986,6 +1997,8 @@
                 {/if}
               </div>
             </div>
+
+            <CaptureOutcome boardId={id} />
 
             {#if tiles.length > 0 && online}
               <div class="pb flush tiles">

@@ -72,6 +72,32 @@ pub async fn call(
     call: &str,
     args: &Value,
 ) -> Result<Value, String> {
+    call_for(handle, board_id, call, args, None).await
+}
+
+/// As [`call`], for a call whose bound on the board is `run_wait`, longer than a short call's (a diagnostics capture:
+/// HeliOS `helios_diagnostics::CAPTURE_LIMIT`).
+///
+/// # Errors
+///
+/// As [`call`].
+pub async fn call_waiting(
+    handle: &Handle,
+    board_id: &str,
+    call: &str,
+    args: &Value,
+    run_wait: std::time::Duration,
+) -> Result<Value, String> {
+    call_for(handle, board_id, call, args, Some(run_wait)).await
+}
+
+async fn call_for(
+    handle: &Handle,
+    board_id: &str,
+    call: &str,
+    args: &Value,
+    run_wait: Option<std::time::Duration>,
+) -> Result<Value, String> {
     let name = resource_name(board_id);
     let resource: ResourceName = name
         .parse()
@@ -88,15 +114,16 @@ pub async fn call(
         other => serde_json::to_vec(other).map_err(|e| e.to_string())?,
     };
     // Orion's word for a call no program registered on the resource is only "not found": say what it means.
-    let output = crate::board::run_action(handle, call, Target::Resource(resource), bytes)
-        .await
-        .map_err(|why| {
-            if why == "not found" {
-                format!("{call} is not on this board: no helios-api answers it over Orion")
-            } else {
-                why
-            }
-        })?;
+    let output =
+        crate::board::run_action_for(handle, call, Target::Resource(resource), bytes, run_wait)
+            .await
+            .map_err(|why| {
+                if why == "not found" {
+                    format!("{call} is not on this board: no helios-api answers it over Orion")
+                } else {
+                    why
+                }
+            })?;
     if output.iter().all(u8::is_ascii_whitespace) {
         return Ok(Value::Null);
     }

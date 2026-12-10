@@ -26,6 +26,7 @@ pub mod call;
 pub mod contract;
 pub mod controller;
 pub mod core;
+pub mod diagnostics;
 pub mod drivers;
 pub mod esp;
 pub mod exit;

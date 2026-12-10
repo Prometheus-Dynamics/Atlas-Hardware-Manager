@@ -288,7 +288,8 @@ struct DiagnosticsOptions {
     calibration_json: Option<Value>,
 }
 
-fn sanitize_name(id: &str) -> String {
+/// A board id as a file name's part: letters, digits and `-` kept, the rest `_`.
+pub(crate) fn sanitize_name(id: &str) -> String {
     id.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '-' {

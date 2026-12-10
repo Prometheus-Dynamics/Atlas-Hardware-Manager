@@ -759,11 +759,20 @@ const SIM_MCU_PID: u16 = 0x1001;
 #[derive(Debug, Default)]
 pub struct Picks {
     queued: Mutex<VecDeque<PathBuf>>,
+    /// Where the simulated person saves next, in a save dialog (`sim.save_to`); none queued: they chose nothing.
+    saves: Mutex<VecDeque<PathBuf>>,
 }
 
 impl crate::board::Picker for Picks {
     fn pick(&self, _title: &str, _extensions: &[&str]) -> Option<PathBuf> {
         self.queued
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front()
+    }
+
+    fn pick_save(&self, _title: &str, _suggested: &str, _extensions: &[&str]) -> Option<PathBuf> {
+        self.saves
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .pop_front()
@@ -1409,6 +1418,23 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         }
         // Queues an OS image holding one slot as the next file the person chooses in a file dialog.
         // The firmware the simulated person chooses next in the file dialog: a merged `.bin` named `name`.
+        // Where the simulated person saves next in a save dialog: `name` in the app's sim-files folder (answered).
+        "sim.save_to" => {
+            #[derive(Deserialize)]
+            struct Save {
+                name: String,
+            }
+            let Save { name: file } = args(name, arguments)?;
+            let dir = core
+                .dirs()
+                .map(|dirs| dirs.data.join("sim-files"))
+                .ok_or_else(|| CallError::from("the app has no data directory"))?;
+            std::fs::create_dir_all(&dir).map_err(|error| CallError(error.to_string()))?;
+            let path = dir.join(&file);
+            let _ = std::fs::remove_file(&path);
+            lock(&world.inner.picks.saves).push_back(path.clone());
+            Ok(serde_json::json!({ "path": path }))
+        }
         "sim.pick_firmware" => {
             #[derive(Deserialize)]
             struct Firmware {
@@ -1609,6 +1635,13 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 /// An add-on of the simulated helios-api to make fail by itself (atlas-sim-node `addons`): only the
                 /// board's `addons` topic says so.
                 addon_fail: Option<String>,
+                /// The board's diagnostics capture: its security switch on, Styx's control socket silent (the `styx`
+                /// part times out), each fetched piece with one byte changed.
+                diagnostics_security: Option<bool>,
+                diagnostics_styx_silent: Option<bool>,
+                diagnostics_corrupt: Option<bool>,
+                /// The caller the board's capture sees, for a run another node forwarded (`peer:<node>`); empty: Orion's.
+                diagnostics_caller: Option<String>,
                 /// What the board is doing for the simulated helios-api's IMU: `still`, `face:+x` … `face:-z`,
                 /// `turn`, `turn-half` or `moving` (atlas-sim-node `imu_cal`).
                 imu_motion: Option<String>,
@@ -1723,6 +1756,22 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                         helios.and_then(|()| tags.map_or(Ok(()), |tags| node.set_tags(tags)));
                     let helios = helios.and_then(|()| {
                         pipeline_fault.map_or(Ok(()), |fault| node.set_pipeline_fault(fault))
+                    });
+                    let helios = helios.and_then(|()| {
+                        if hook.diagnostics_security.is_some()
+                            || hook.diagnostics_styx_silent.is_some()
+                            || hook.diagnostics_corrupt.is_some()
+                            || hook.diagnostics_caller.is_some()
+                        {
+                            node.set_diagnostics(
+                                hook.diagnostics_security,
+                                hook.diagnostics_styx_silent,
+                                hook.diagnostics_corrupt,
+                                hook.diagnostics_caller.clone(),
+                            )
+                        } else {
+                            Ok(())
+                        }
                     });
                     let helios = helios.and_then(|()| {
                         hook.addon_fail
