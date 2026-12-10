@@ -49,11 +49,31 @@ be rerun: their frames and generator were not recorded. Eidos is measuring repla
 | "Vision that just works." | Tagline from the brief, not a factual claim. |
 | prometheus-dynamics.ca | The brief. |
 
+## Music
+
+Song "Into the Night" by Creo, https://youtu.be/pTaMImXesvA (212 s; Creo's Bandcamp, creo-music.com, released
+2025-06-01). The user chose it (coordinator, 2026-12-09). The terms, as the coordinator read them from the song's
+video: it may be used in monetized YouTube videos alongside your own original content if this attribution is
+included: Song "Into the Night" by Creo, https://youtu.be/pTaMImXesvA. The audio or visuals may not be re-uploaded
+by themselves.
+
+- The closing card carries that line, small (`CREDIT` in `capture-showcase.mjs`). **Whoever uploads the video puts
+  the same line in its description:** Song "Into the Night" by Creo, https://youtu.be/pTaMImXesvA
+- The file is the artist's own (Bandcamp purchase supplied by the user; source and sha256 in coord/downloads.md),
+  never audio taken from YouTube.
+- `showcase-silent.mp4` is the same cut with no audio, for uses the terms do not cover.
+
 ## Timing
 
-Version 2 is cut to a beat grid for a music track: 120 BPM, 4/4, a bar every 2 s. Every section is a whole number of
-bars and every cut lands on a bar line (`BARS` in `capture-showcase.mjs`); the Atlas sections are played up to 1.8
-times as fast to fit their bars. The audio track is empty.
+The cut is laid on the song's bars. `showcase-music.py` finds the beats (librosa), puts the grid on the kicks
+(onsets below 150 Hz) and the downbeats on the strongest of the four phases, measures each bar's loudness, and picks
+the 41-bar excerpt whose bar 8 (the first bar of the Raze race) has the biggest rise over the four bars before it:
+the build lands on the race. Every section is a whole number of bars and every cut lands on one of the song's own
+downbeats (frame-rounded); the Atlas sections are played 0.8 to 1.8 times as fast to fit them, the Raze shots are
+drawn at the song's bar. The audio fades in over 0.3 s and out over the last bar, with one gain to -14 LUFS (less if
+the true peak would pass -1 dBTP), so the build stays quieter than the drop. Tested on a synthetic 126 BPM track with
+a drop at a known time: the drop landed on the race's first frame (0 ms), the downbeats within -17 to +5 ms of the
+true beats, the build-to-drop rise kept (9.9 dB out, 9.8 dB in). Without a song the grid is 120 BPM, a bar every 2 s.
 
 ## What the app screens show
 

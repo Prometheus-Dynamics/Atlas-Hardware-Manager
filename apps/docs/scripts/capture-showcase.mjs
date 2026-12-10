@@ -13,7 +13,7 @@
 //   node apps/docs/scripts/capture-showcase.mjs [--only open,plug,...] [--keep]
 // Output: $CARGO_TARGET_DIR/showcase/ (showcase.mjs sections in sections/, the cut as showcase.mp4).
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -44,6 +44,10 @@ const args = process.argv.slice(2);
 const onlyArg = args.includes("--only") ? args[args.indexOf("--only") + 1] : null;
 const only = onlyArg ? new Set(onlyArg.split(",")) : null;
 const keepFrames = args.includes("--keep");
+// --music <file>: lay the cut on that song's bars (showcase-music.py finds them); --recut: cut the recorded sections
+// again without recording.
+const musicArg = args.includes("--music") ? args[args.indexOf("--music") + 1] : null;
+const recut = args.includes("--recut");
 
 const requireFromDesktop = createRequire(join(desktopDir, "package.json"));
 const { chromium } = requireFromDesktop("@playwright/test");
@@ -61,9 +65,25 @@ const LAYOUT = { cardX: 160, cardY: 22, cardW: 1600, hdrH: 32, vpW: 1600, vpH: 9
 const PACE = { move: 0.62, hold: 0.5 };
 // Version 2 is cut to a beat grid so a track can be laid in: 120 BPM, 4/4, a bar every 2 s. Every section is a whole
 // number of bars and every cut lands on a bar line.
-const BPM = 120;
-const BAR = (60 / BPM) * 4;
+// The shots and titles are written against a 2 s bar (120 BPM); with a song, each is played at the song's bar.
+const AUTHOR_BAR = 2;
 const BARS = { open: 4, hardware: 3, speed: 6, boost: 3, plug: 3, see: 4, where: 3, depth: 2, ai: 2, setup: 2, mount: 2, leds: 1, slots: 1, diag: 1, close: 4 };
+const ORDER = Object.keys(BARS);
+const TOTAL_BARS = ORDER.reduce((n, k) => n + BARS[k], 0);
+// The song's drop lands on the first bar of the Raze race.
+const DROP_BAR = BARS.open + BARS.hardware;
+const MUSIC = musicArg ? analyseMusic(musicArg) : null;
+const BAR = MUSIC ? MUSIC.bar_s : AUTHOR_BAR;
+const BPM = MUSIC ? MUSIC.tempo : 120;
+// Seconds from the cut's start to the start of bar `n`: the song's own downbeats, else the steady grid.
+const barAt = (n) => (MUSIC ? MUSIC.downbeats[n] : n * BAR);
+
+function analyseMusic(song) {
+  const out = join(targetRoot, "showcase", "music.json");
+  mkdirSync(dirname(out), { recursive: true });
+  execFileSync("python3", [join(dirname(fileURLToPath(import.meta.url)), "showcase-music.py"), song, String(TOTAL_BARS), String(DROP_BAR), out], { stdio: "inherit" });
+  return { ...JSON.parse(readFileSync(out, "utf8")), song };
+}
 const ACCENT = "#e5484d";
 const SITE = "http://showcase.local";
 
@@ -172,6 +192,10 @@ const TURNTABLE_HTML = `<!doctype html><html><head><meta charset="utf-8"><style>
 const fade = (t, a, d = 0.6) => Math.max(0, Math.min(1, (t - a) / d));
 const out = (t, a, d = 0.5) => 1 - fade(t, a, d);
 
+// The song's attribution, as its artist's terms ask (showcase-CLAIMS.md, Music): small, on the closing card.
+const CREDIT = (t) =>
+  `<div style="position:absolute;left:0;right:0;bottom:44px;text-align:center;font:400 20px 'IBM Plex Mono';color:#94a3b8;letter-spacing:0.03em;opacity:${fade(t, 2.6, 0.8)}">Song “Into the Night” by Creo, https://youtu.be/pTaMImXesvA</div>`;
+
 /** The titles over a turntable shot at `t` seconds (the page styles them). */
 function titlesFor(shot, t, seconds) {
   if (shot === "open") {
@@ -190,7 +214,7 @@ function titlesFor(shot, t, seconds) {
     return `<div class="shot" style="opacity:${fade(t, 0.4, 0.8)};transform:translateY(${(1 - fade(t, 0.4, 1.0)) * 24}px)"><img src="${SITE}/atlas-shot.jpg"></div>
       <div class="t closing" style="opacity:${fade(t, 1.4, 0.8)}">
         <h1><img src="${SITE}/flame.png">Raze <em>+</em> Atlas</h1>
-        <p style="opacity:${fade(t, 2.2, 0.8)}">prometheus-dynamics.ca</p></div>`;
+        <p style="opacity:${fade(t, 2.2, 0.8)}">prometheus-dynamics.ca</p></div>${MUSIC ? CREDIT(t) : ""}`;
   }
   return "";
 }
@@ -269,7 +293,7 @@ function npuHtml(t) {
     barRow({ label: "With the accelerator", value: 1.87, max: 20.97, fig: (g) => `${num(1.87 * g, 2)} ms`, sub: "a frame", ours: true, at: 1.0, t }),
     barRow({ label: "On the board's CPU", value: 20.97, max: 20.97, fig: (g) => `${num(20.97 * g, 2)} ms`, sub: "a frame", ours: false, at: 1.3, t }),
   ].join("");
-  return `<div style="${PANEL};opacity:${fade(t, 0.05, 0.25) * out(t, BARS.boost * BAR - 0.2, 0.2)}">
+  return `<div style="${PANEL};opacity:${fade(t, 0.05, 0.25) * out(t, BARS.boost * AUTHOR_BAR - 0.2, 0.2)}">
     <div style="font:600 64px/1.05 'IBM Plex Sans';color:#fff">AI on the plug-in accelerator</div>
     <div style="margin-top:6px;font:600 190px/1 'IBM Plex Mono';color:${ACCENT};letter-spacing:-0.02em">${fps}<span style="font-size:72px;color:#cbd5e1"> fps</span></div>
     ${bars}
@@ -554,10 +578,12 @@ async function recordTurntable(browser, turntableJs, section) {
   mkdirSync(framesDir, { recursive: true });
   let n = 0;
   for (const shot of section.shots) {
+    // Shots are written against a 2 s bar; on a song they play at its bar (t stays in the shot's own seconds).
     const seconds = await page.evaluate((s) => window.__turntable.shots[s].seconds, shot);
-    const frames = Math.round(seconds * FPS);
+    const scale = BAR / AUTHOR_BAR;
+    const frames = Math.round(seconds * scale * FPS);
     for (let i = 0; i < frames; i++) {
-      const t = i / FPS;
+      const t = i / FPS / scale;
       await page.evaluate(([s, tt, html]) => window.__turntable.renderAt(s, tt, html), [shot, t, titlesFor(shot, t, seconds)]);
       const { data } = await cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 94 });
       writeFileSync(join(framesDir, `frame_${String(n++).padStart(5, "0")}.jpg`), Buffer.from(data, "base64"));
@@ -632,28 +658,60 @@ function probeSeconds(mp4) {
   return Number(s.trim());
 }
 
-/** Fits a section to its bars: played up to 1.8 times as fast (never slower), then cut at its last bar line. */
-function onBeat(name) {
+/** Fits a section to `frames` frames: played 0.8 to 1.8 times as fast, then held on its last frame or cut there. */
+function onBeat(name, frames) {
   const src = join(sectionsDir, `${name}.mp4`);
-  const want = BARS[name] * BAR;
+  const want = frames / FPS;
   const have = probeSeconds(src);
-  const speed = Math.min(1.8, Math.max(1, have / want));
+  const speed = Math.min(1.8, Math.max(0.8, have / want));
   const outMp4 = join(sectionsDir, `${name}.beat.mp4`);
   execFileSync("ffmpeg", ["-y", "-v", "error", "-i", src, "-vf", `setpts=PTS/${speed.toFixed(4)},fps=${FPS},tpad=stop_mode=clone:stop_duration=${want}`,
-    "-t", want.toFixed(3), "-c:v", "libx264", "-preset", "medium", "-crf", "12", "-pix_fmt", "yuv420p", outMp4]);
+    "-frames:v", String(frames), "-c:v", "libx264", "-preset", "medium", "-crf", "12", "-pix_fmt", "yuv420p", outMp4]);
   return { outMp4, speed, have, want };
 }
 
-/** The cut: each section on its bars, joined by hard cuts on the bar lines. */
+/**
+ * The cut: each section on its bars, joined by hard cuts on the bar lines. With a song, the bar lines are its own
+ * downbeats (frame-rounded from the excerpt's start, so rounding never adds up), and the song is laid under it from
+ * its excerpt's first downbeat: a 0.3 s fade in, the last bar faded out, loudness to -14 LUFS (the level YouTube
+ * plays at). A copy without audio is kept beside it.
+ */
 function cut(order) {
-  const parts = order.map((n) => ({ n, ...onBeat(n) }));
-  for (const p of parts) console.log(`  ${p.n}: ${p.have.toFixed(1)} s at ${p.speed.toFixed(2)}x -> ${BARS[p.n]} bars (${p.want} s)`);
+  let bar = 0;
+  const parts = order.map((n) => {
+    const from = Math.round(barAt(bar) * FPS);
+    bar += BARS[n];
+    const frames = Math.round(barAt(bar) * FPS) - from;
+    return { n, ...onBeat(n, frames) };
+  });
+  for (const p of parts) console.log(`  ${p.n}: ${p.have.toFixed(1)} s at ${p.speed.toFixed(2)}x -> ${BARS[p.n]} bars (${p.want.toFixed(3)} s)`);
   const list = join(sectionsDir, "beat-list.txt");
   writeFileSync(list, parts.map((p) => `file '${p.outMp4}'`).join("\n"));
-  const outMp4 = join(outRoot, "showcase.mp4");
+  const silent = join(outRoot, "showcase-silent.mp4");
   execFileSync("ffmpeg", ["-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", list,
     "-c:v", "libx264", "-preset", "slow", "-crf", "16", "-profile:v", "high", "-pix_fmt", "yuv420p", "-r", String(FPS),
-    "-movflags", "+faststart", "-an", outMp4]);
+    "-movflags", "+faststart", "-an", silent]);
+  const seconds = probeSeconds(silent);
+  if (!MUSIC) {
+    const outMp4 = join(outRoot, "showcase.mp4");
+    copyFileSync(silent, outMp4);
+    return { outMp4, seconds };
+  }
+  const outMp4 = join(outRoot, "showcase.mp4");
+  const fadeOut = Math.max(0, seconds - BAR);
+  const fades = `afade=t=in:st=0:d=0.3,afade=t=out:st=${fadeOut.toFixed(3)}:d=${BAR.toFixed(3)}`;
+  const excerpt = ["-ss", MUSIC.start_s.toFixed(4), "-t", seconds.toFixed(4), "-i", MUSIC.song];
+  // Loudness: one gain for the whole excerpt, so the build stays quieter than the drop (loudnorm adapts its gain, and
+  // falls back to that even in its linear mode when the peaks do not allow the target). The gain takes it to -14 LUFS,
+  // the level YouTube plays at, or less where the true peak would pass -1 dBTP.
+  const measured = spawnSync("ffmpeg", ["-hide_banner", "-nostats", ...excerpt, "-af", `${fades},loudnorm=print_format=json`, "-f", "null", "-"], { encoding: "utf8" }).stderr;
+  const m = JSON.parse(measured.match(/\{[^{}]*"input_i"[^{}]*\}/)[0]);
+  const gain = Math.min(-14 - Number(m.input_i), -1 - Number(m.input_tp));
+  console.log(`  audio: ${m.input_i} LUFS, true peak ${m.input_tp} dBTP; gain ${gain.toFixed(2)} dB`);
+  const norm = `volume=${gain.toFixed(2)}dB`;
+  execFileSync("ffmpeg", ["-y", "-v", "error", "-i", silent, ...excerpt,
+    "-filter_complex", `[1:a]${fades},${norm},aresample=48000[a]`,
+    "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "320k", "-shortest", "-movflags", "+faststart", outMp4]);
   return { outMp4, seconds: probeSeconds(outMp4) };
 }
 
@@ -670,7 +728,7 @@ async function main() {
 
   const results = [];
   try {
-    for (const section of SECTIONS) {
+    for (const section of recut ? [] : SECTIONS) {
       if (only && !only.has(section.name)) continue;
       const t0 = Date.now();
       console.log(`> ${section.name}`);
@@ -682,7 +740,9 @@ async function main() {
     await browser.close();
   }
   const order = SECTIONS.map((s) => s.name).filter((n) => existsSync(join(sectionsDir, `${n}.mp4`)));
-  console.log(`beat grid: ${BPM} BPM, a bar every ${BAR} s`);
+  console.log(MUSIC
+    ? `music: ${MUSIC.song}, ${BPM} BPM, a bar every ${BAR} s; excerpt ${MUSIC.start_s}-${MUSIC.end_s} s, the drop ${MUSIC.drop_s} s in (+${MUSIC.drop_rise_db} dB)`
+    : `beat grid: ${BPM} BPM, a bar every ${BAR} s (no music)`);
   const { outMp4, seconds } = cut(order);
   copyFileSync(join(__dirname, "showcase-CLAIMS.md"), join(outRoot, "CLAIMS.md"));
   console.log(`showcase: ${outMp4} (${seconds.toFixed(1)} s, sections ${order.join(", ")})`);
