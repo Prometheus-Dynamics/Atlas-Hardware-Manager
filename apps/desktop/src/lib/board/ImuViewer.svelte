@@ -317,13 +317,13 @@
       lastHudAt = frameAt;
       const ang = euler(displayQuat);
       if (rollEl) {
-        rollEl.textContent = `${ang.roll.toFixed(1)}°`;
+        rollEl.textContent = hasLiveSignal ? `${ang.roll.toFixed(1)}°` : "—";
         // When the angles shown were drawn (the view's frame time, ms): what the readout's motion is timed by.
         rollEl.dataset.at = frameAt.toFixed(1);
         rollEl.dataset.samples = String(samplesIn);
       }
-      if (pitchEl) pitchEl.textContent = `${ang.pitch.toFixed(1)}°`;
-      if (yawEl) yawEl.textContent = `${ang.yaw.toFixed(1)}°`;
+      if (pitchEl) pitchEl.textContent = hasLiveSignal ? `${ang.pitch.toFixed(1)}°` : "—";
+      if (yawEl) yawEl.textContent = hasLiveSignal ? `${ang.yaw.toFixed(1)}°` : "—";
     }, 80);
 
     return () => {
@@ -740,9 +740,9 @@
 
   {#if hasImu || hasLiveSignal}
     <div class="imu-readouts mono">
-      <div><span class="faint">Roll</span><b bind:this={rollEl}>0.0°</b></div>
-      <div><span class="faint">Pitch</span><b bind:this={pitchEl}>0.0°</b></div>
-      <div><span class="faint">Yaw</span><b bind:this={yawEl}>0.0°</b></div>
+      <div><span class="faint">Roll</span><b bind:this={rollEl}>—</b></div>
+      <div><span class="faint">Pitch</span><b bind:this={pitchEl}>—</b></div>
+      <div><span class="faint">Yaw</span><b bind:this={yawEl}>—</b></div>
     </div>
   {/if}
 </div>

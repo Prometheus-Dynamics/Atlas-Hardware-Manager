@@ -13,7 +13,8 @@ const BRIDGE = process.env.ATLAS_UI_BRIDGE ?? "";
 // Set by scripts/ui-gate.sh, which starts the tests while it still builds the bridge: the file
 // appears once this run's bridge is in place.
 const READY = process.env.ATLAS_UI_BRIDGE_READY ?? "";
-const DIST = resolve(import.meta.dirname, "../dist");
+// Another built UI can be tested without touching dist/, which the app crate embeds.
+const DIST = process.env.ATLAS_UI_DIST || resolve(import.meta.dirname, "../dist");
 
 /** A flash-page state for `Bridge.ready`: the run's step `step` in one of `states` (by default any
  *  state it rests in: not pending or running) with at least `attempt` tries, the run's status in

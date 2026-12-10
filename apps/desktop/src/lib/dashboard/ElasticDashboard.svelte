@@ -308,7 +308,7 @@
     return [
       { id: "ci-1", label: "SoC Thermal", boardId, sourceKey: "thermal:temp", unit: "°C", color: "#f59e0b", min: 0, max: 100, warn: 75, kind: "bar" },
       { id: "ci-2", label: "Supply Rail", boardId, sourceKey: "power:voltage", unit: "V", color: "#10b981", min: 0, max: 14, kind: "kpi" },
-      { id: "ci-3", label: "Bus Power", boardId, sourceKey: "power:watts", unit: "W", color: "#e5484d", min: 0, max: 15, kind: "spark" },
+      { id: "ci-3", label: "Bus Power", boardId, sourceKey: "power:power", unit: "W", color: "#e5484d", min: 0, max: 15, kind: "spark" },
     ];
   }
 
@@ -351,15 +351,11 @@
         cols: 12,
         rows: 8,
         widgets: [
-          { id: "w-banner", kind: "banner", title: "Robot Telemetry", boardId: primaryId, sourceKey: "local:status", col: 1, row: 1, w: 8, h: 1, color: "#10b981", bannerText: "AUTO READY · ORION TELEMETRY NOMINAL" },
-          { id: "w-led", kind: "led", title: "Target Lock", boardId: primaryId, sourceKey: "local:lock", col: 9, row: 1, w: 2, h: 2, color: "#10b981", localBool: true },
-          { id: "w-toggle", kind: "toggle", title: "Field Centric", boardId: primaryId, sourceKey: "local:fc", col: 11, row: 1, w: 2, h: 2, color: "#38bdf8", localBool: true },
-          { id: "w-field", kind: "field", title: "Robot Field Pose", boardId: primaryId, sourceKey: "field:pose", col: 1, row: 2, w: 5, h: 4, color: "#38bdf8" },
-          { id: "w-compass", kind: "compass", title: "Heading Gyro", boardId: primaryId, sourceKey: "imu:yaw", unit: "°", col: 6, row: 2, w: 3, h: 4, min: -180, max: 180, color: "#38bdf8" },
-          { id: "w-gauge", kind: "gauge", title: "SoC Thermal", boardId: primaryId, sourceKey: "thermal:temp", unit: "°C", col: 9, row: 3, w: 4, h: 3, min: 0, max: 100, warn: 75, color: "#f59e0b" },
-          { id: "w-chart", kind: "chart", title: "Bus Power (30 Hz)", boardId: primaryId, sourceKey: "power:watts", unit: "W", col: 1, row: 6, w: 6, h: 3, min: 0, max: 15, warn: 12, color: "#e5484d" },
-          { id: "w-bar", kind: "bar", title: "Supply Rail", boardId: primaryId, sourceKey: "power:voltage", unit: "V", col: 7, row: 6, w: 3, h: 3, min: 0, max: 14, color: "#10b981" },
-          { id: "w-slider", kind: "slider", title: "Max Speed", boardId: primaryId, sourceKey: "local:speed", unit: "%", col: 10, row: 6, w: 3, h: 3, min: 0, max: 100, localNum: 85, color: "#a855f7" },
+          { id: "w-field", kind: "field", title: "Robot Field Pose", boardId: primaryId, sourceKey: "field:pose", col: 1, row: 1, w: 5, h: 5, color: "#38bdf8" },
+          { id: "w-compass", kind: "compass", title: "Heading Gyro", boardId: primaryId, sourceKey: "imu:yaw", unit: "°", col: 6, row: 1, w: 3, h: 5, min: -180, max: 180, color: "#38bdf8" },
+          { id: "w-gauge", kind: "gauge", title: "SoC Thermal", boardId: primaryId, sourceKey: "thermal:temp", unit: "°C", col: 9, row: 1, w: 4, h: 5, min: 0, max: 100, warn: 75, color: "#f59e0b" },
+          { id: "w-chart", kind: "chart", title: "Bus Power", boardId: primaryId, sourceKey: "power:power", unit: "W", col: 1, row: 6, w: 8, h: 3, min: 0, max: 15, warn: 12, color: "#e5484d" },
+          { id: "w-bar", kind: "bar", title: "Supply Rail", boardId: primaryId, sourceKey: "power:voltage", unit: "V", col: 9, row: 6, w: 4, h: 3, min: 0, max: 14, color: "#10b981" },
         ],
       },
       {
@@ -370,8 +366,7 @@
         widgets: [
           { id: "v-cam", kind: "camera", title: "Front Camera", boardId: primaryId, sourceKey: "camera:0", col: 1, row: 1, w: 6, h: 5, color: "#38bdf8" },
           { id: "v-imu", kind: "imu", title: "3D IMU Attitude", boardId: primaryId, sourceKey: "imu:3d", col: 7, row: 1, w: 6, h: 5, color: "#a855f7" },
-          { id: "v-kpi", kind: "kpi", title: "Pipeline Latency", boardId: primaryId, sourceKey: "local:lat", unit: "ms", col: 1, row: 6, w: 4, h: 3, localNum: 8.1, color: "#10b981" },
-          { id: "v-field", kind: "field", title: "Tag Pose Map", boardId: primaryId, sourceKey: "field:pose", col: 5, row: 6, w: 8, h: 3, color: "#38bdf8" },
+          { id: "v-field", kind: "field", title: "Tag Pose Map", boardId: primaryId, sourceKey: "field:pose", col: 1, row: 6, w: 12, h: 3, color: "#38bdf8" },
         ],
       },
     ];
@@ -512,6 +507,11 @@
   const camCells = new Map<string, CamCell>();
   const chartSeriesCache = new Map<string, { sig: string; series: ChartSeries[] }>();
 
+  /** Whether one of the board's devices has exactly the reading a widget names. */
+  function readsExactly(hw: { name: string; readings: { name: string }[] }[], sourceKey: string): boolean {
+    return hw.some((dev) => dev.readings.some((r) => `${dev.name}:${r.name}` === sourceKey));
+  }
+
   // Structural board topic catalog (updated ONLY when devices/reading keys/cameras change — NEVER on value ticks)
   let boardCatalog = $state.raw<Record<string, BoardTopicCatalog>>({});
 
@@ -533,8 +533,17 @@
     return d;
   }
 
+  // The cells of the page's widgets, made here and not by the widget that reads one: Svelte does not track state in
+  // the calculation that made it, so a widget that made its own cell would never hear of its reading.
+  const pageCells = $derived.by(() => {
+    for (const key of activePageKeys) {
+      if (!liveCells.has(key)) liveCells.set(key, new LiveCell(liveRawValues.get(key), liveRawHist.get(key)));
+    }
+    return liveCells;
+  });
+
   function getLiveCell(key: string, wantsHistory = false, wantsAngle = false): LiveCell {
-    let cell = liveCells.get(key);
+    let cell = pageCells.get(key);
     if (!cell) {
       const seed = liveRawValues.get(key);
       const seedHist = wantsHistory ? liveRawHist.get(key) : undefined;
@@ -933,6 +942,27 @@
     savePages(next);
   }
 
+  /** Saved pages without what the first pages used to hold that no board reports (a fixed "AUTO READY" banner, a lock
+   *  light always on, a latency of 8.1 ms), and with the power reading's real name. */
+  function withoutMadeUp(saved: DashPage[]): DashPage[] {
+    const renamed = <T extends { sourceKey: string }>(w: T): T => (w.sourceKey === "power:watts" ? { ...w, sourceKey: "power:power" } : w);
+    return saved.map((p) => ({
+      ...p,
+      widgets: p.widgets
+        .filter(
+          (w) =>
+            !(w.kind === "banner" && w.bannerText === "AUTO READY · ORION TELEMETRY NOMINAL") &&
+            !(w.kind === "led" && w.sourceKey === "local:lock") &&
+            !(w.kind === "kpi" && w.sourceKey === "local:lat"),
+        )
+        .map((w) => ({
+          ...renamed(w),
+          ...(w.bannerText === "ORION TELEMETRY ACTIVE" && { bannerText: undefined }),
+          ...(w.items && { items: w.items.map(renamed) }),
+        })),
+    }));
+  }
+
   // Load persisted multi-page Telemetry Grid once per STORAGE_KEY
   $effect(() => {
     const key = STORAGE_KEY;
@@ -943,7 +973,7 @@
       if (raw) {
         const parsed = JSON.parse(raw) as DashPage[];
         if (Array.isArray(parsed) && parsed.length > 0) {
-          pages = parsed;
+          pages = withoutMadeUp(parsed);
           activePageId = parsed[0]!.id;
           return;
         }
@@ -1027,7 +1057,7 @@
       boardHardwareCache.set(bid, hw);
 
       // 1) Ingest live reading values into plain non-reactive maps
-      const bidFuzzy = fuzzyList.filter((f) => f.boardId === bid);
+      const bidFuzzy = fuzzyList.filter((f) => f.boardId === bid && !readsExactly(hw, f.sourceKey));
       for (const dev of hw) {
         const dLo = dev.name.toLowerCase();
         for (const r of dev.readings) {
@@ -1245,39 +1275,13 @@
     };
   });
 
-  // Deterministic preview fallbacks (constant references — zero per-frame allocations)
-  const FB_TEMP = { num: 47.2, text: "47.2", history: [45.1, 45.8, 46.2, 46.7, 47.0, 47.2] };
-  const FB_VOLT = { num: 12.4, text: "12.4", history: [12.3, 12.4, 12.4, 12.35, 12.4] };
-  const FB_WATT = { num: 4.8, text: "4.8", history: [4.2, 4.4, 4.9, 4.7, 4.6, 5.1, 4.8] };
-  const FB_YAW = { num: 24.5, text: "24.5", history: [20.0, 22.1, 23.8, 24.5] };
-  const FB_EMPTY_HIST: number[] = [];
-
-  function fallbackForSource(
-    sourceKey: string,
-    fallbackKind?: string,
-    localNum?: number,
-    bannerText?: string,
-  ): { num: number | null; text: string; history: number[] } {
-    const sk = sourceKey.toLowerCase();
-    if (sk.includes("temp")) return FB_TEMP;
-    if (sk.includes("voltage")) return FB_VOLT;
-    if (sk.includes("watt") || sk.includes("power")) return FB_WATT;
-    if (sk.includes("yaw")) return FB_YAW;
-    if (fallbackKind === "compass") return FB_YAW;
-    if (fallbackKind === "gauge") return FB_TEMP;
-    if (fallbackKind === "bar") return FB_VOLT;
-    if (fallbackKind === "chart" || fallbackKind === "spark" || fallbackKind === "sparkline") return FB_WATT;
-    if (fallbackKind === "text" || fallbackKind === "banner") {
-      return { num: null, text: bannerText || "NOMINAL", history: FB_EMPTY_HIST };
-    }
-    return { num: localNum ?? null, text: localNum !== undefined ? String(localNum) : "—", history: FB_EMPTY_HIST };
-  }
+  // What a widget shows of a reading no board reports: a dash, never a figure.
+  const NO_READING: { num: number | null; text: string; history: number[] } = { num: null, text: "—", history: [] };
 
   // Fine-grained isolated per-widget readers (each widget subscribes ONLY to its own topic's LiveCell fields!)
   function readScalarCell(
     boardId: string,
     sourceKey: string,
-    fallbackKind?: string,
     localNum?: number,
     localBool?: boolean,
   ): { num: number | null; text: string } {
@@ -1289,36 +1293,35 @@
       const cell = getLiveCell(`${boardId}|${sourceKey}`, false, false);
       if (cell.hasLive) return { num: cell.num, text: cell.text };
     }
-    return fallbackForSource(sourceKey, fallbackKind, localNum);
+    return NO_READING;
   }
 
   function readCompassCell(
     boardId: string,
     sourceKey: string,
     localNum?: number,
-  ): { deg: number; needleDeg: number; text: string } {
+  ): { needleDeg: number | null; text: string } {
     if (sourceKey.startsWith("local:")) {
-      const deg = localNum ?? 24.5;
-      return { deg, needleDeg: deg, text: deg.toFixed(1) };
+      if (localNum === undefined) return { needleDeg: null, text: NO_READING.text };
+      const deg = localNum;
+      return { needleDeg: deg, text: `${deg.toFixed(1)}°` };
     }
     if (boardId) {
       const key = `${boardId}|${sourceKey}`;
       const cell = getLiveCell(key, false, true);
       if (cell.hasLive) {
-        const raw = cell.num ?? 0;
+        const raw = cell.num;
+        if (raw === null) return { needleDeg: null, text: NO_READING.text };
         const needle = liveAngleDisplay.has(key) ? cell.angleDeg : raw;
-        return { deg: raw, needleDeg: needle, text: raw.toFixed(1) };
+        return { needleDeg: needle, text: `${raw.toFixed(1)}°` };
       }
     }
-    const fb = fallbackForSource(sourceKey, "compass", localNum);
-    const deg = fb.num ?? 24.5;
-    return { deg, needleDeg: deg, text: deg.toFixed(1) };
+    return { needleDeg: null, text: NO_READING.text };
   }
 
   function readSparkCell(
     boardId: string,
     sourceKey: string,
-    fallbackKind?: string,
     localNum?: number,
     localBool?: boolean,
   ): { num: number | null; text: string; history: number[] } {
@@ -1332,17 +1335,16 @@
         return {
           num: cell.num,
           text: cell.text,
-          history: cell.history.length > 0 ? cell.history : cell.num !== null ? [cell.num] : FB_EMPTY_HIST,
+          history: cell.history.length > 0 ? cell.history : cell.num !== null ? [cell.num] : NO_READING.history,
         };
       }
     }
-    return fallbackForSource(sourceKey, fallbackKind, localNum);
+    return NO_READING;
   }
 
   function readTextCell(
     boardId: string,
     sourceKey: string,
-    fallbackKind?: string,
     localNum?: number,
     localBool?: boolean,
     bannerText?: string,
@@ -1354,14 +1356,14 @@
           ? localBool
             ? "ACTIVE"
             : "INACTIVE"
-          : "ORION TELEMETRY ACTIVE");
+          : "");
       return { num: localNum ?? (localBool ? 1 : 0), text: txt, bool: localBool };
     }
     if (boardId) {
       const cell = getLiveCell(`${boardId}|${sourceKey}`, false, false);
       if (cell.hasLive) return { num: cell.num, text: cell.text, bool: cell.bool };
     }
-    return fallbackForSource(sourceKey, fallbackKind, localNum, bannerText);
+    return NO_READING;
   }
 
   function readBoolCell(
@@ -1369,7 +1371,7 @@
     sourceKey: string,
     localBool?: boolean,
     localNum?: number,
-  ): boolean {
+  ): boolean | null {
     if (sourceKey.startsWith("local:")) {
       return Boolean(localBool ?? (localNum !== undefined && localNum > 0));
     }
@@ -1377,16 +1379,16 @@
       const cell = getLiveCell(`${boardId}|${sourceKey}`, false, false);
       if (cell.hasLive) {
         if (cell.bool !== undefined) return cell.bool;
-        return cell.num !== null && cell.num > 0;
+        return cell.num !== null ? cell.num > 0 : null;
       }
     }
-    return Boolean(localBool);
+    return null;
   }
 
   // Only subscribes a card's warning state when `w.warn` is actually configured (returns memoized boolean)
   function readWarnState(w: WidgetDef): boolean {
     if (w.warn === undefined) return false;
-    const s = readScalarCell(w.boardId, w.sourceKey, w.kind, w.localNum, w.localBool);
+    const s = readScalarCell(w.boardId, w.sourceKey, w.localNum, w.localBool);
     return s.num !== null && s.num >= w.warn;
   }
 
@@ -1398,13 +1400,12 @@
     const cacheKey = `${w.boardId}|${w.sourceKey}`;
     const rawHist = liveRawHist.get(cacheKey);
     const rawVal = liveRawValues.get(cacheKey);
-    const fb = fallbackForSource(w.sourceKey, "chart", w.localNum);
     const seed =
       rawHist && rawHist.length > 1
         ? rawHist.slice()
         : rawVal && rawVal.num !== null
           ? [rawVal.num, rawVal.num]
-          : fb.history;
+          : [];
     const series: ChartSeries[] = [
       {
         label: w.title,
@@ -1468,8 +1469,10 @@
         parts[i] = `${x.toFixed(1)},${y.toFixed(1)}`;
       }
       line = parts.join(" ");
+    } else if (len === 0) {
+      return { line: "", area: "", warnY: null };
     } else {
-      const v0 = len === 1 ? vals[0]! : 0;
+      const v0 = vals[0]!;
       const t = Math.max(0, Math.min(1, (v0 - lo) * invSpan));
       const y = (pad + (1 - t) * innerH).toFixed(1);
       line = `0.0,${y} ${width.toFixed(1)},${y}`;
@@ -1524,7 +1527,7 @@
       color: def.color ?? PALETTE[activePage.widgets.length % PALETTE.length],
       localBool: def.localBool ?? true,
       localNum: def.localNum ?? 50,
-      bannerText: def.bannerText ?? "ORION TELEMETRY ACTIVE",
+      bannerText: def.bannerText,
       items: isContainerKind(def.kind) ? (def.items ?? defaultContainerItems(boardId)) : def.items,
       carouselIntervalSec: def.kind === "carousel" ? (def.carouselIntervalSec ?? 4) : def.carouselIntervalSec,
     };
@@ -2223,11 +2226,9 @@
     const base: TreeItem[] = [
       { kind: "gauge",   boardId: primary, title: "SoC Thermal",      sourceKey: "thermal:temp",  unit: "°C", min: 0, max: 100, warn: 75, badge: "°C",     dataKind: "scalar" },
       { kind: "bar",     boardId: primary, title: "Supply Rail",      sourceKey: "power:voltage", unit: "V",  min: 0, max: 14,            badge: "V",      dataKind: "scalar" },
-      { kind: "chart",   boardId: primary, title: "Bus Power",        sourceKey: "power:watts",   unit: "W",  min: 0, max: 15, warn: 12,  badge: "W",      dataKind: "scalar" },
+      { kind: "chart",   boardId: primary, title: "Bus Power",        sourceKey: "power:power",   unit: "W",  min: 0, max: 15, warn: 12,  badge: "W",      dataKind: "scalar" },
       { kind: "compass", boardId: primary, title: "Heading Gyro",     sourceKey: "imu:yaw",       unit: "°",  min: -180, max: 180,        badge: "°",      dataKind: "scalar" },
-      { kind: "led",     boardId: primary, title: "Target Lock",      sourceKey: "local:lock",                                             badge: "Bool",   dataKind: "boolean" },
       { kind: "toggle",  boardId: primary, title: "Field Centric",    sourceKey: "local:fc",                                               badge: "Bool",   dataKind: "boolean" },
-      { kind: "text",    boardId: primary, title: "Robot Status",     sourceKey: "local:status",                                           badge: "Text",   dataKind: "text" },
       { kind: "field",   boardId: primary, title: "Robot Field Pose", sourceKey: "field:pose",                                             badge: "Pose",   dataKind: "pose" },
       { kind: "camera",  boardId: primary, title: "Camera Stream",    sourceKey: "camera:0",                                               badge: "Camera", dataKind: "camera" },
     ];
@@ -2262,7 +2263,7 @@
     const out: { sourceKey: string; label: string; unit?: string; min?: number; max?: number; warn?: number }[] = [
       { sourceKey: "thermal:temp", label: "thermal:temp (SoC Thermal)", unit: "°C", min: 0, max: 100, warn: 75 },
       { sourceKey: "power:voltage", label: "power:voltage (Supply Rail)", unit: "V", min: 0, max: 14 },
-      { sourceKey: "power:watts", label: "power:watts (Bus Power)", unit: "W", min: 0, max: 15, warn: 12 },
+      { sourceKey: "power:power", label: "power:power (Bus Power)", unit: "W", min: 0, max: 15, warn: 12 },
       { sourceKey: "imu:yaw", label: "imu:yaw (Heading)", unit: "°", min: -180, max: 180 },
       { sourceKey: "imu:pitch", label: "imu:pitch (Pitch)", unit: "°", min: -90, max: 90 },
       { sourceKey: "imu:roll", label: "imu:roll (Roll)", unit: "°", min: -180, max: 180 },
@@ -2383,7 +2384,7 @@
   {@const bid = item.boardId || parentBoardId}
   {@const col = item.color || "#38bdf8"}
   {#if item.kind === "bar"}
-    {@const r = readScalarCell(bid, item.sourceKey, "bar", item.localNum, item.localBool)}
+    {@const r = readScalarCell(bid, item.sourceKey, item.localNum, item.localBool)}
     {@const isWarn = item.warn !== undefined && r.num !== null && r.num >= item.warn}
     {@const accent = isWarn ? "#e5484d" : col}
     {@const lo = item.min ?? 0}
@@ -2399,11 +2400,11 @@
   {:else if item.kind === "led"}
     {@const on = readBoolCell(bid, item.sourceKey, item.localBool, item.localNum)}
     <div class="ci-metric ci-led-row" class:large>
-      <span class="ci-led-dot" class:on style="--orb:{col}"></span>
-      <b class="mono">{on ? "TRUE" : "FALSE"}</b>
+      <span class="ci-led-dot" class:on={Boolean(on)} style="--orb:{col}"></span>
+      <b class="mono">{on === null ? "—" : on ? "TRUE" : "FALSE"}</b>
     </div>
   {:else if item.kind === "spark"}
-    {@const r = readSparkCell(bid, item.sourceKey, "spark", item.localNum, item.localBool)}
+    {@const r = readSparkCell(bid, item.sourceKey, item.localNum, item.localBool)}
     {@const isWarn = item.warn !== undefined && r.num !== null && r.num >= item.warn}
     {@const accent = isWarn ? "#e5484d" : col}
     {@const sp = buildSparkGeometry(r.history, item.min, item.max, item.warn, 120, 34)}
@@ -2421,7 +2422,7 @@
       </svg>
     </div>
   {:else}
-    {@const r = readScalarCell(bid, item.sourceKey, "kpi", item.localNum, item.localBool)}
+    {@const r = readScalarCell(bid, item.sourceKey, item.localNum, item.localBool)}
     {@const isWarn = item.warn !== undefined && r.num !== null && r.num >= item.warn}
     <div class="ci-metric" class:large>
       <div class="ci-val-row mono">
@@ -2776,11 +2777,11 @@
               <div class="w-body">
                 {#if w.kind === "banner"}
                   {@const isBoolBanner = inferDataKind(w.sourceKey, w.boardId, w.kind) === "boolean"}
-                  {@const bVal = readTextCell(w.boardId, w.sourceKey, "banner", w.localNum, w.localBool, w.bannerText)}
-                  {@const boolOn = isBoolBanner ? readBoolCell(w.boardId, w.sourceKey, w.localBool, w.localNum) : true}
+                  {@const bVal = readTextCell(w.boardId, w.sourceKey, w.localNum, w.localBool, w.bannerText)}
+                  {@const boolOn = isBoolBanner ? readBoolCell(w.boardId, w.sourceKey, w.localBool, w.localNum) : null}
                   <div class="w-banner" style="background:{accent}24;border-color:{accent}88;color:{accent}">
-                    <span class="dot {isBoolBanner ? (boolOn ? 'ok pulse' : 'off') : 'ok pulse'}"></span>
-                    <b class="ell">{isBoolBanner ? (w.bannerText || (boolOn ? "TRUE · ACTIVE" : "FALSE · INACTIVE")) : (w.bannerText || bVal.text || w.title)}</b>
+                    <span class="dot {isBoolBanner && boolOn ? 'ok pulse' : 'off'}"></span>
+                    <b class="ell">{isBoolBanner ? (w.bannerText || (boolOn === null ? "—" : boolOn ? "TRUE · ACTIVE" : "FALSE · INACTIVE")) : (w.bannerText || bVal.text || w.title)}</b>
                     <span class="w-banner-acts">
                       <button
                         type="button"
@@ -2801,19 +2802,19 @@
                     </span>
                   </div>
                 {:else if w.kind === "text"}
-                  {@const tVal = readTextCell(w.boardId, w.sourceKey, "text", w.localNum, w.localBool, w.bannerText)}
+                  {@const tVal = readTextCell(w.boardId, w.sourceKey, w.localNum, w.localBool, w.bannerText)}
                   <div class="w-text">
                     <span class="w-text-val">{w.sourceKey.startsWith("local:") && w.bannerText ? w.bannerText : tVal.text}</span>
                     {#if w.unit}<span class="w-text-unit mono">{w.unit}</span>{/if}
                   </div>
                 {:else if w.kind === "kpi"}
-                  {@const kVal = readScalarCell(w.boardId, w.sourceKey, "kpi", w.localNum, w.localBool)}
+                  {@const kVal = readScalarCell(w.boardId, w.sourceKey, w.localNum, w.localBool)}
                   <div class="w-kpi">
                     <span class="kpi-num mono" style="color:{isWarn ? 'var(--err-fg)' : 'var(--fg)'}">{kVal.text}</span>
                     {#if w.unit}<span class="kpi-unit">{w.unit}</span>{/if}
                   </div>
                 {:else if w.kind === "sparkline"}
-                  {@const sVal = readSparkCell(w.boardId, w.sourceKey, "sparkline", w.localNum, w.localBool)}
+                  {@const sVal = readSparkCell(w.boardId, w.sourceKey, w.localNum, w.localBool)}
                   {@const sp = buildSparkGeometry(sVal.history, w.min, w.max, w.warn, 160, 64)}
                   <div class="w-spark-full">
                     <div class="w-spark-hdr mono">
@@ -2829,7 +2830,7 @@
                     </svg>
                   </div>
                 {:else if w.kind === "bar"}
-                  {@const bVal = readScalarCell(w.boardId, w.sourceKey, "bar", w.localNum, w.localBool)}
+                  {@const bVal = readScalarCell(w.boardId, w.sourceKey, w.localNum, w.localBool)}
                   {@const lo = w.min ?? 0}
                   {@const hi = w.max ?? 100}
                   {@const frac = bVal.num !== null ? Math.max(0, Math.min(1, (bVal.num - lo) / Math.max(0.001, hi - lo))) : 0}
@@ -2849,8 +2850,8 @@
                 {:else if w.kind === "led"}
                   {@const on = readBoolCell(w.boardId, w.sourceKey, w.localBool, w.localNum)}
                   <div class="w-led">
-                    <span class="led-orb" class:on style="--orb:{accent}"></span>
-                    {#if !isTiny}<b class="led-lbl mono">{on ? "TRUE" : "FALSE"}</b>{/if}
+                    <span class="led-orb" class:on={Boolean(on)} style="--orb:{accent}"></span>
+                    {#if !isTiny}<b class="led-lbl mono">{on === null ? "—" : on ? "TRUE" : "FALSE"}</b>{/if}
                   </div>
                 {:else if w.kind === "toggle"}
                   <button
@@ -2939,7 +2940,7 @@
                     {/if}
                   </div>
                 {:else if w.kind === "gauge"}
-                  {@const gVal = readScalarCell(w.boardId, w.sourceKey, "gauge", w.localNum, w.localBool)}
+                  {@const gVal = readScalarCell(w.boardId, w.sourceKey, w.localNum, w.localBool)}
                   {@const lo = w.min ?? 0}
                   {@const hi = w.max ?? 100}
                   {@const frac = gVal.num !== null ? Math.max(0, Math.min(1, (gVal.num - lo) / Math.max(0.001, hi - lo))) : 0}
@@ -2984,16 +2985,18 @@
                     <text x="90" y="58" text-anchor="middle" fill="var(--fg-muted)" font-size="8">90°</text>
                     <text x="55" y="95" text-anchor="middle" fill="var(--fg-muted)" font-size="8">180°</text>
                     <text x="20" y="58" text-anchor="middle" fill="var(--fg-muted)" font-size="8">-90°</text>
-                    <g class="compass-needle" style="transform:rotate({cVal.needleDeg.toFixed(2)}deg)">
-                      <polygon points="55,16 61,55 55,49 49,55" fill={accent} />
-                      <polygon points="55,94 59,55 55,61 51,55" fill="var(--fg-faint)" />
-                    </g>
+                    {#if cVal.needleDeg !== null}
+                      <g class="compass-needle" style="transform:rotate({cVal.needleDeg.toFixed(2)}deg)">
+                        <polygon points="55,16 61,55 55,49 49,55" fill={accent} />
+                        <polygon points="55,94 59,55 55,61 51,55" fill="var(--fg-faint)" />
+                      </g>
+                    {/if}
                     <circle cx="55" cy="55" r="4" fill="var(--fg)" />
-                    <text x="55" y="74" text-anchor="middle" fill="var(--fg)" font-size="10.5" font-weight="700" class="mono">{cVal.text}°</text>
+                    <text x="55" y="74" text-anchor="middle" fill="var(--fg)" font-size="10.5" font-weight="700" class="mono">{cVal.text}</text>
                   </svg>
                 {:else if w.kind === "chart"}
                   {#if isCompact}
-                    {@const sVal = readSparkCell(w.boardId, w.sourceKey, "chart", w.localNum, w.localBool)}
+                    {@const sVal = readSparkCell(w.boardId, w.sourceKey, w.localNum, w.localBool)}
                     {@const sp = buildSparkGeometry(sVal.history, w.min, w.max, w.warn, 120, 44)}
                     <div class="w-spark-compact">
                       <svg class="w-spark-svg" viewBox="0 0 120 44" preserveAspectRatio="none">
@@ -3026,12 +3029,7 @@
                     <rect x="318" y="4" width="8" height="157" fill="#dc2626" opacity="0.7" />
                     <circle cx="62" cy="82" r="4" fill="#10b981" />
                     <circle cx="268" cy="82" r="4" fill="#10b981" />
-                    <line x1="110" y1="92" x2="62" y2="82" stroke="#38bdf8" stroke-width="1.5" stroke-dasharray="3 2" />
-                    <g class="field-robot" transform="translate(110 92) rotate(-14)">
-                      <rect x="-12" y="-12" width="24" height="24" rx="4" fill="#dc2626" stroke="#f8fafc" stroke-width="1.5" />
-                      <line x1="0" y1="0" x2="18" y2="0" stroke="#f8fafc" stroke-width="2" />
-                    </g>
-                    <text x="12" y="152" fill="#94a3b8" font-size="9" class="mono">X 5.42m · Y 3.84m · 14.0°</text>
+                    <text x="12" y="152" fill="#94a3b8" font-size="9" class="mono">—</text>
                   </svg>
                 {:else if w.kind === "imu"}
                   <div class="w-imu-wrap">
@@ -3078,7 +3076,7 @@
                           <b class="ell">{item.label}</b>
                           <span class="sp"></span>
                           {#if !open}
-                            {@const previewR = readScalarCell(item.boardId || w.boardId, item.sourceKey, item.kind ?? "kpi", item.localNum, item.localBool)}
+                            {@const previewR = readScalarCell(item.boardId || w.boardId, item.sourceKey, item.localNum, item.localBool)}
                             <span class="mono faint">{previewR.text}{item.unit ? ` ${item.unit}` : ""}</span>
                           {/if}
                         </button>
@@ -4711,10 +4709,6 @@
     height: 100%;
     display: block;
     contain: layout style paint;
-  }
-  .field-robot {
-    will-change: transform;
-    transition: none;
   }
   .w-spark-compact {
     position: relative;

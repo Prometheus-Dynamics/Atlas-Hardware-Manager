@@ -76,7 +76,6 @@
     inputs: CatalogPort[];
     outputs: CatalogPort[];
     params: CatalogParam[];
-    baseUs: number;
   };
 
   type GraphEdge = {
@@ -100,10 +99,11 @@
 
   type NodeTiming = {
     avg: number;
-    p50: number;
-    p90: number;
-    p99: number;
-    max: number;
+    /** Null when the board does not give it. */
+    p50: number | null;
+    p90: number | null;
+    p99: number | null;
+    max: number | null;
   };
 
   // ── On-Board AI Models Manager (`/api/models`: GET, PUT, DELETE) ───────────
@@ -657,7 +657,7 @@
     };
   }
 
-  function makeNode(uid: string, catalogId: string, x: number, y: number, overrideUs?: number): GraphNode {
+  function makeNode(uid: string, catalogId: string, x: number, y: number): GraphNode {
     const def =
       EIDOS_CATALOG.find((n) => n.id === catalogId) ??
       EIDOS_CATALOG[0]!;
@@ -672,7 +672,6 @@
       inputs: def.inputs.map((p) => ({ ...p })),
       outputs: def.outputs.map((p) => ({ ...p })),
       params: def.params.map(cloneParam),
-      baseUs: overrideUs ?? def.baseUs ?? 650,
     };
   }
 
@@ -682,12 +681,12 @@
       return {
         cameraIds: ["cam0"],
         nodes: [
-          makeNode(`${prefix}1`, "styx.camera_source", 24, 116, 920),
-          makeNode(`${prefix}2`, "detectors.apriltag_tracked", 274, 72, 2940),
-          makeNode(`${prefix}3`, "aruco.multi_tag_pose", 528, 72, 1320),
-          makeNode(`${prefix}4`, "daedalus.frame_annotate", 528, 252, 840),
-          makeNode(`${prefix}5`, "daedalus.orion_publish", 782, 72, 240),
-          makeNode(`${prefix}6`, "styx.preview_sink", 782, 252, 680),
+          makeNode(`${prefix}1`, "styx.camera_source", 24, 116),
+          makeNode(`${prefix}2`, "detectors.apriltag_tracked", 274, 72),
+          makeNode(`${prefix}3`, "aruco.multi_tag_pose", 528, 72),
+          makeNode(`${prefix}4`, "daedalus.frame_annotate", 528, 252),
+          makeNode(`${prefix}5`, "daedalus.orion_publish", 782, 72),
+          makeNode(`${prefix}6`, "styx.preview_sink", 782, 252),
         ],
         edges: [
           { id: `${prefix}e1`, fromNode: `${prefix}1`, fromPort: 0, toNode: `${prefix}2`, toPort: 0, type: "Frame" },
@@ -704,11 +703,11 @@
       return {
         cameraIds: ["cam0"],
         nodes: [
-          makeNode(`${prefix}1`, "styx.camera_source", 28, 120, 920),
-          makeNode(`${prefix}2`, "color.hsv_range", 280, 120, 1460),
-          makeNode(`${prefix}3`, "filter.morph_open_close", 532, 120, 760),
-          makeNode(`${prefix}4`, "contour.find_contours", 784, 120, 1580),
-          makeNode(`${prefix}5`, "daedalus.orion_publish", 1036, 120, 240),
+          makeNode(`${prefix}1`, "styx.camera_source", 28, 120),
+          makeNode(`${prefix}2`, "color.hsv_range", 280, 120),
+          makeNode(`${prefix}3`, "filter.morph_open_close", 532, 120),
+          makeNode(`${prefix}4`, "contour.find_contours", 784, 120),
+          makeNode(`${prefix}5`, "daedalus.orion_publish", 1036, 120),
         ],
         edges: [
           { id: `${prefix}e1`, fromNode: `${prefix}1`, fromPort: 0, toNode: `${prefix}2`, toPort: 0, type: "Frame" },
@@ -722,11 +721,11 @@
       return {
         cameraIds: ["cam0", "cam1"],
         nodes: [
-          makeNode(`${prefix}1`, "styx.stereo_source", 28, 134, 1380),
-          makeNode(`${prefix}2`, "aruco.pose", 300, 60, 1680),
-          makeNode(`${prefix}3`, "aruco.pose", 300, 232, 1680),
-          makeNode(`${prefix}4`, "daedalus.pose_fuse", 576, 142, 540),
-          makeNode(`${prefix}5`, "daedalus.nt4_sink", 848, 142, 270),
+          makeNode(`${prefix}1`, "styx.stereo_source", 28, 134),
+          makeNode(`${prefix}2`, "aruco.pose", 300, 60),
+          makeNode(`${prefix}3`, "aruco.pose", 300, 232),
+          makeNode(`${prefix}4`, "daedalus.pose_fuse", 576, 142),
+          makeNode(`${prefix}5`, "daedalus.nt4_sink", 848, 142),
         ],
         edges: [
           { id: `${prefix}e1`, fromNode: `${prefix}2`, fromPort: 0, toNode: `${prefix}4`, toPort: 0, type: "Pose" },
@@ -739,11 +738,11 @@
       return {
         cameraIds: ["cam0", "cam1"],
         nodes: [
-          makeNode(`${prefix}1`, "styx.stereo_source", 24, 72, 1380),
-          makeNode(`${prefix}2`, "lemnos.orientation", 24, 232, 35),
-          makeNode(`${prefix}3`, "eidos:depth.stereo_sgbm", 300, 120, 4100),
-          makeNode(`${prefix}4`, "eidos:export.depth_json", 576, 68, 180),
-          makeNode(`${prefix}5`, "eidos:export.map_json", 576, 214, 140),
+          makeNode(`${prefix}1`, "styx.stereo_source", 24, 72),
+          makeNode(`${prefix}2`, "lemnos.orientation", 24, 232),
+          makeNode(`${prefix}3`, "eidos:depth.stereo_sgbm", 300, 120),
+          makeNode(`${prefix}4`, "eidos:export.depth_json", 576, 68),
+          makeNode(`${prefix}5`, "eidos:export.map_json", 576, 214),
         ],
         edges: [
           { id: `${prefix}e1`, fromNode: `${prefix}1`, fromPort: 0, toNode: `${prefix}3`, toPort: 0, type: "Frame" },
@@ -758,9 +757,9 @@
       return {
         cameraIds: ["cam0", "cam1"],
         nodes: [
-          makeNode(`${prefix}1`, "styx.stereo_source", 24, 120, 1380),
-          makeNode(`${prefix}2`, "eidos:depth.stereo_sgbm", 300, 120, 4100),
-          makeNode(`${prefix}3`, "eidos:export.depth_json", 576, 120, 180),
+          makeNode(`${prefix}1`, "styx.stereo_source", 24, 120),
+          makeNode(`${prefix}2`, "eidos:depth.stereo_sgbm", 300, 120),
+          makeNode(`${prefix}3`, "eidos:export.depth_json", 576, 120),
         ],
         edges: [
           { id: `${prefix}e1`, fromNode: `${prefix}1`, fromPort: 0, toNode: `${prefix}2`, toPort: 0, type: "Frame" },
@@ -773,9 +772,9 @@
       return {
         cameraIds: ["cam0"],
         nodes: [
-          makeNode(`${prefix}1`, "styx.camera_source", 24, 120, 920),
-          makeNode(`${prefix}2`, "eidos:ml.yolo_detect", 300, 120, 6800),
-          makeNode(`${prefix}3`, "eidos:export.detections_2d_json", 580, 120, 140),
+          makeNode(`${prefix}1`, "styx.camera_source", 24, 120),
+          makeNode(`${prefix}2`, "eidos:ml.yolo_detect", 300, 120),
+          makeNode(`${prefix}3`, "eidos:export.detections_2d_json", 580, 120),
         ],
         edges: [
           { id: `${prefix}e1`, fromNode: `${prefix}1`, fromPort: 0, toNode: `${prefix}2`, toPort: 0, type: "Frame" },
@@ -787,9 +786,9 @@
       return {
         cameraIds: ["cam0"],
         nodes: [
-          makeNode(`${prefix}1`, "styx.camera_source", 24, 120, 920),
-          makeNode(`${prefix}2`, "eidos:ml.classify", 300, 120, 4200),
-          makeNode(`${prefix}3`, "eidos:export.detections_2d_json", 580, 120, 140),
+          makeNode(`${prefix}1`, "styx.camera_source", 24, 120),
+          makeNode(`${prefix}2`, "eidos:ml.classify", 300, 120),
+          makeNode(`${prefix}3`, "eidos:export.detections_2d_json", 580, 120),
         ],
         edges: [
           { id: `${prefix}e1`, fromNode: `${prefix}1`, fromPort: 0, toNode: `${prefix}2`, toPort: 0, type: "Frame" },
@@ -801,11 +800,11 @@
       return {
         cameraIds: ["cam0"],
         nodes: [
-          makeNode(`${prefix}1`, "styx.camera_source", 24, 72, 920),
-          makeNode(`${prefix}2`, "lemnos.orientation", 24, 224, 35),
-          makeNode(`${prefix}3`, "eidos:depth.mono_keyframe", 292, 118, 3400),
-          makeNode(`${prefix}4`, "eidos:export.depth_json", 564, 64, 180),
-          makeNode(`${prefix}5`, "eidos:export.map_json", 564, 212, 140),
+          makeNode(`${prefix}1`, "styx.camera_source", 24, 72),
+          makeNode(`${prefix}2`, "lemnos.orientation", 24, 224),
+          makeNode(`${prefix}3`, "eidos:depth.mono_keyframe", 292, 118),
+          makeNode(`${prefix}4`, "eidos:export.depth_json", 564, 64),
+          makeNode(`${prefix}5`, "eidos:export.map_json", 564, 212),
         ],
         edges: [
           { id: `${prefix}e1`, fromNode: `${prefix}1`, fromPort: 0, toNode: `${prefix}3`, toPort: 0, type: "Frame" },
@@ -818,12 +817,12 @@
     return {
       cameraIds: ["cam0"],
       nodes: [
-        makeNode(`${prefix}1`, "styx.camera_source", 24, 120, 920),
-        makeNode(`${prefix}2`, "filter.gaussian_blur", 272, 120, 980),
-        makeNode(`${prefix}3`, "filter.canny_edges", 520, 120, 1240),
-        makeNode(`${prefix}4`, "contour.find_contours", 768, 120, 1580),
-        makeNode(`${prefix}5`, "contour.sort_target", 1016, 72, 210),
-        makeNode(`${prefix}6`, "styx.preview_sink", 1016, 232, 680),
+        makeNode(`${prefix}1`, "styx.camera_source", 24, 120),
+        makeNode(`${prefix}2`, "filter.gaussian_blur", 272, 120),
+        makeNode(`${prefix}3`, "filter.canny_edges", 520, 120),
+        makeNode(`${prefix}4`, "contour.find_contours", 768, 120),
+        makeNode(`${prefix}5`, "contour.sort_target", 1016, 72),
+        makeNode(`${prefix}6`, "styx.preview_sink", 1016, 232),
       ],
       edges: [
         { id: `${prefix}e1`, fromNode: `${prefix}1`, fromPort: 0, toNode: `${prefix}2`, toPort: 0, type: "Frame" },
@@ -1328,7 +1327,7 @@
         const x = typeof rn.x === "number" && Number.isFinite(rn.x) ? rn.x : 36 + ni * 252;
         const y = typeof rn.y === "number" && Number.isFinite(rn.y) ? rn.y : 100 + (ni % 2) * 120;
         if (catMatch) {
-          const gn = makeNode(uid, catMatch.id, x, y, typeof rn.baseUs === "number" ? rn.baseUs : undefined);
+          const gn = makeNode(uid, catMatch.id, x, y);
           if (typeof rn.name === "string" && rn.name.trim()) gn.name = rn.name.trim();
           if (rn.params && typeof rn.params === "object" && !Array.isArray(rn.params)) {
             applyParamMapToNodes([gn], rn.params as Record<string, unknown>);
@@ -1346,7 +1345,6 @@
           inputs: Array.isArray(rn.inputs) ? rn.inputs : [{ name: "in", type: "Frame" }],
           outputs: Array.isArray(rn.outputs) ? rn.outputs : [{ name: "out", type: "Frame" }],
           params: [],
-          baseUs: typeof rn.baseUs === "number" && Number.isFinite(rn.baseUs) ? rn.baseUs : 550,
         };
       });
       edges =
@@ -1584,11 +1582,6 @@
         inputs: parsePorts(item.inputs, [{ name: "in", type: "Frame" }]),
         outputs: parsePorts(item.outputs, [{ name: "out", type: "Frame" }]),
         params,
-        baseUs: typeof item.base_us === "number" && Number.isFinite(item.base_us)
-          ? Math.round(item.base_us)
-          : typeof item.baseUs === "number" && Number.isFinite(item.baseUs)
-            ? Math.round(item.baseUs)
-            : 450,
       });
     }
     return out;
@@ -1735,24 +1728,19 @@
           : NaN;
     const avg = Number(src.avg_us ?? src.avg ?? src.mean_us ?? src.mean ?? avgFromMs);
     if (!Number.isFinite(avg) || avg < 0) return null;
-    const toUs = (usVal: unknown, msVal: unknown, fallback: number): number => {
-      const u = Number(usVal);
-      if (Number.isFinite(u) && u >= 0) return u;
-      const m = Number(msVal);
-      if (Number.isFinite(m) && m >= 0) return m * 1000;
-      return fallback;
+    const toUs = (usVal: unknown, msVal: unknown): number | null => {
+      const u = Number(usVal ?? NaN);
+      if (Number.isFinite(u) && u >= 0) return Math.round(u);
+      const m = Number(msVal ?? NaN);
+      return Number.isFinite(m) && m >= 0 ? Math.round(m * 1000) : null;
     };
-    const p50 = toUs(src.p50_us ?? src.p50 ?? src.median_us, src.p50_ms, avg * 0.95);
-    const p90 = toUs(src.p90_us ?? src.p90, src.p90_ms, avg * 1.18);
-    const p99 = toUs(src.p99_us ?? src.p99, src.p99_ms, avg * 1.38);
-    const max = toUs(src.max_us ?? src.max, src.max_ms, p99 * 1.12);
     // STRICTLY avg / p50 / p90 / p99 / max µs — NEVER min!
     return {
       avg: Math.round(avg),
-      p50: Math.round(p50),
-      p90: Math.round(p90),
-      p99: Math.round(p99),
-      max: Math.round(max),
+      p50: toUs(src.p50_us ?? src.p50 ?? src.median_us, src.p50_ms),
+      p90: toUs(src.p90_us ?? src.p90, src.p90_ms),
+      p99: toUs(src.p99_us ?? src.p99, src.p99_ms),
+      max: toUs(src.max_us ?? src.max, src.max_ms),
     };
   }
 
@@ -2157,27 +2145,6 @@
   }
 
   // ── Timing & Heatmap Computation (STRICTLY avg / p50 / p90 / p99 / max — NO min!) ──
-  function nodeTiming(node: GraphNode): NodeTiming {
-    let factor = 1.0;
-    for (const p of node.params) {
-      if (p.key === "decimate" && p.value >= 1) {
-        factor *= 2 / Math.max(1, p.value);
-      } else if (p.key === "kernel" && p.value >= 3) {
-        factor *= 0.7 + p.value / 10;
-      } else if (p.key === "scale" && p.value > 0) {
-        factor *= 0.5 + p.value * 0.8;
-      }
-    }
-    const avg = Math.max(35, Math.round(node.baseUs * factor));
-    return {
-      avg,
-      p50: Math.max(30, Math.round(avg * 0.94)),
-      p90: Math.round(avg * 1.18),
-      p99: Math.round(avg * 1.38),
-      max: Math.round(avg * 1.56),
-    };
-  }
-
   function lookupLiveTiming(node: GraphNode, liveMap: Record<string, NodeTiming> | null): NodeTiming | null {
     if (!liveMap) return null;
     const directKeys = [
@@ -2198,11 +2165,13 @@
     return null;
   }
 
+  // Each step's time, as the board reports it; a step it reports no time for is not in the map.
   const timingByUid = $derived.by(() => {
     const map = new Map<string, NodeTiming>();
     const liveMap = isActiveRunning ? liveHeatmapByKey : null;
     for (const n of activePipe.nodes) {
-      map.set(n.uid, lookupLiveTiming(n, liveMap) ?? nodeTiming(n));
+      const timing = lookupLiveTiming(n, liveMap);
+      if (timing) map.set(n.uid, timing);
     }
     return map;
   });
@@ -2214,7 +2183,7 @@
   const totalUs = $derived(
     isHeatmapLive && liveHeatmapTotalUs !== null
       ? liveHeatmapTotalUs
-      : activePipe.nodes.reduce((sum, n) => sum + (timingByUid.get(n.uid)?.avg ?? n.baseUs), 0),
+      : activePipe.nodes.reduce((sum, n) => sum + (timingByUid.get(n.uid)?.avg ?? 0), 0),
   );
   const totalMs = $derived(totalUs / 1000);
   const liveMlFps = $derived.by(() => {
@@ -2290,7 +2259,6 @@
               inputs: [{ name: "in", type: "Frame" }],
               outputs: [{ name: "out", type: "Frame" }],
               params: [],
-              baseUs: 420,
             });
           }
         }
@@ -3732,7 +3700,6 @@
       inputs: def.inputs.map((p) => ({ ...p })),
       outputs: def.outputs.map((p) => ({ ...p })),
       params: def.params.map(cloneParam),
-      baseUs: def.baseUs ?? 650,
     };
     mutatePipe((p) => ({ ...p, nodes: [...p.nodes, newNode] }));
     selectedNodeUid = uid;
@@ -3839,7 +3806,7 @@
       fallbackName = tpl.name;
       preferredId = tpl.id;
     } else if (newSource === "blank") {
-      nodes = [makeNode(`${prefix}1`, "styx.camera_source", 60, 120, 920)];
+      nodes = [makeNode(`${prefix}1`, "styx.camera_source", 60, 120)];
       edges = [];
       fallbackName = `Blank Graph ${pipelines.length + 1}`;
     } else if (newSource === "clone-local") {
@@ -4800,8 +4767,6 @@
                               {@render socketSvg(p.type, 9)}
                             {/each}
                           </span>
-                          <span class="sp"></span>
-                          <span class="faint mono" style="font-size:9.5px">+{item.baseUs ?? 500} µs</span>
                         </div>
                       </button>
                     {/each}
@@ -5512,8 +5477,8 @@
                 {@const isSel = node.uid === selectedNodeUid}
                 {@const isWireSource = wiring?.fromNode === node.uid}
                 {@const hasCompat = wiring ? nodeHasCompatibleInput(node, wiring.fromNode, wiring.type) : true}
-                {@const t = timingByUid.get(node.uid) ?? nodeTiming(node)}
-                {@const pct = totalUs > 0 ? Math.round((t.avg / totalUs) * 100) : 0}
+                {@const t = timingByUid.get(node.uid)}
+                {@const pct = t && totalUs > 0 ? Math.round((t.avg / totalUs) * 100) : 0}
                 {@const heat = heatMeta(pct)}
                 {@const catCol = CATEGORY_COLOR[node.category] ?? "#64748b"}
                 <div
@@ -5521,7 +5486,7 @@
                   class:selected={isSel}
                   class:heat-on={showHeatmap}
                   class:wire-dim={Boolean(wiring && !isWireSource && !hasCompat)}
-                  style="left:{node.x}px; top:{node.y}px; width:{NODE_W}px; {showHeatmap && !isSel ? `border-color:${heat.color};box-shadow:0 0 0 1px ${heat.color}66, 0 10px 24px rgba(0,0,0,0.48);` : ''}"
+                  style="left:{node.x}px; top:{node.y}px; width:{NODE_W}px; {showHeatmap && t && !isSel ? `border-color:${heat.color};box-shadow:0 0 0 1px ${heat.color}66, 0 10px 24px rgba(0,0,0,0.48);` : ''}"
                   data-graph-node={node.uid}
                   role="button"
                   tabindex="0"
@@ -5532,11 +5497,11 @@
                 >
                   <div
                     class="g-node-head"
-                    style="border-top:3px solid {showHeatmap ? heat.color : catCol}; {showHeatmap ? `background:${heat.bg};` : ''}"
+                    style="border-top:3px solid {showHeatmap && t ? heat.color : catCol}; {showHeatmap && t ? `background:${heat.bg};` : ''}"
                   >
                     <span class="src-pill src-{node.source.toLowerCase()}">{node.source}</span>
                     <b class="ell">{node.name}</b>
-                    <span class="ms-pill mono">{(t.avg / 1000).toFixed(2)}ms</span>
+                    <span class="ms-pill mono">{t ? `${(t.avg / 1000).toFixed(2)}ms` : "—"}</span>
                   </div>
 
                   <div class="node-heat-strip mono" class:open={showHeatmap} aria-hidden={!showHeatmap}>
@@ -5544,14 +5509,14 @@
                       <div class="heat-track">
                         <div class="heat-fill" style="width:{Math.min(100, pct)}%;background:{heat.color}"></div>
                       </div>
-                      <span style="color:{heat.color};font-weight:700">{pct}%</span>
+                      <span style="color:{heat.color};font-weight:700">{t ? `${pct}%` : "—"}</span>
                     </div>
                     <div class="heat-stats">
-                      <span>a:{t.avg}</span>
-                      <span>p50:{t.p50}</span>
-                      <span>p90:{t.p90}</span>
-                      <span>p99:{t.p99}</span>
-                      <span>max:{t.max}</span>
+                      <span>a:{t?.avg ?? "—"}</span>
+                      <span>p50:{t?.p50 ?? "—"}</span>
+                      <span>p90:{t?.p90 ?? "—"}</span>
+                      <span>p99:{t?.p99 ?? "—"}</span>
+                      <span>max:{t?.max ?? "—"}</span>
                     </div>
                   </div>
 
@@ -5692,7 +5657,7 @@
               <span class="leg-chip" style="--c:#10b981">&lt;15% cool</span>
               <span class="leg-chip" style="--c:#f59e0b">15–32% warm</span>
               <span class="leg-chip" style="--c:#e5484d">&gt;32% hot</span>
-              <span class="faint">Total {totalUs} µs</span>
+              <span class="faint">Total {isHeatmapLive ? `${totalUs} µs` : "—"}</span>
             </div>
 
             <!-- Real Interactive Minimap Overlay (Bottom-Right: live viewport rect + click/drag pan!) -->
@@ -5730,15 +5695,15 @@
                   {/if}
                 {/each}
                 {#each activePipe.nodes as n (n.uid)}
-                  {@const t = timingByUid.get(n.uid) ?? nodeTiming(n)}
-                  {@const pct = totalUs > 0 ? Math.round((t.avg / totalUs) * 100) : 0}
+                  {@const t = timingByUid.get(n.uid)}
+                  {@const pct = t && totalUs > 0 ? Math.round((t.avg / totalUs) * 100) : 0}
                   <rect
                     x={n.x}
                     y={n.y}
                     width={NODE_W}
                     height="96"
                     rx="14"
-                    fill={n.uid === selectedNodeUid ? "#e5484d" : showHeatmap ? heatMeta(pct).color : "#64748b"}
+                    fill={n.uid === selectedNodeUid ? "#e5484d" : showHeatmap && t ? heatMeta(pct).color : "#64748b"}
                   />
                 {/each}
                 <!-- Exact Live Viewport Rectangle synced 1:1 to panX, panY, zoom & canvasEl size -->
@@ -5967,8 +5932,8 @@
         {#if showInspector}
           <aside class="node-insp">
             {#if selectedNode}
-              {@const t = timingByUid.get(selectedNode.uid) ?? nodeTiming(selectedNode)}
-              {@const pct = totalUs > 0 ? Math.round((t.avg / totalUs) * 100) : 0}
+              {@const t = timingByUid.get(selectedNode.uid)}
+              {@const pct = t && totalUs > 0 ? Math.round((t.avg / totalUs) * 100) : 0}
               {@const heat = heatMeta(pct)}
               <div class="insp-head">
                 <div style="flex:1;min-width:0">
@@ -5989,17 +5954,17 @@
                 <div class="insp-timing-card">
                   <div class="insp-timing-top">
                     <span class="sec-lbl">Execution Timing (µs){isHeatmapLive ? " · LIVE" : ""}</span>
-                    <span class="mono" style="font-size:10.5px;font-weight:700;color:{heat.color}">{pct}% of frame</span>
+                    <span class="mono" style="font-size:10.5px;font-weight:700;color:{heat.color}">{t ? `${pct}% of frame` : "—"}</span>
                   </div>
                   <div class="heat-track" style="margin:4px 0 6px">
                     <div class="heat-fill" style="width:{Math.min(100, pct)}%;background:{heat.color}"></div>
                   </div>
                   <div class="timing-grid mono">
-                    <div><span class="faint">avg</span><b>{t.avg}</b></div>
-                    <div><span class="faint">p50</span><b>{t.p50}</b></div>
-                    <div><span class="faint">p90</span><b>{t.p90}</b></div>
-                    <div><span class="faint">p99</span><b>{t.p99}</b></div>
-                    <div><span class="faint">max</span><b>{t.max}</b></div>
+                    <div><span class="faint">avg</span><b>{t?.avg ?? "—"}</b></div>
+                    <div><span class="faint">p50</span><b>{t?.p50 ?? "—"}</b></div>
+                    <div><span class="faint">p90</span><b>{t?.p90 ?? "—"}</b></div>
+                    <div><span class="faint">p99</span><b>{t?.p99 ?? "—"}</b></div>
+                    <div><span class="faint">max</span><b>{t?.max ?? "—"}</b></div>
                   </div>
                 </div>
 

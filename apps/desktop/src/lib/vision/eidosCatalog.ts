@@ -145,8 +145,6 @@ export type CatalogNode = {
   inputs: CatalogPort[];
   outputs: CatalogPort[];
   params: CatalogParam[];
-  /** Typical average execution time in microseconds (µs). */
-  baseUs?: number;
 };
 
 export const EIDOS_CATALOG: CatalogNode[] = [
@@ -163,7 +161,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { name: "gyro", type: "Scalar" },
     ],
     params: [],
-    baseUs: 40,
   },
   {
     id: "lemnos.orientation",
@@ -174,7 +171,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     inputs: [],
     outputs: [{ name: "orientation", type: "Pose" }],
     params: [],
-    baseUs: 35,
   },
   {
     id: "lemnos.magnetometer",
@@ -185,7 +181,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     inputs: [],
     outputs: [{ name: "mag", type: "Scalar" }],
     params: [],
-    baseUs: 40,
   },
   {
     id: "lemnos.power",
@@ -199,7 +194,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { name: "watts", type: "Scalar" },
     ],
     params: [],
-    baseUs: 30,
   },
   {
     id: "lemnos.thermal",
@@ -210,7 +204,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     inputs: [],
     outputs: [{ name: "temp_c", type: "Scalar" }],
     params: [],
-    baseUs: 25,
   },
   {
     id: "lemnos.lights",
@@ -221,7 +214,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     inputs: [{ name: "trigger", type: "Bool" }],
     outputs: [],
     params: [],
-    baseUs: 30,
   },
   {
     id: "lemnos.read",
@@ -235,7 +227,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { name: "pose", type: "Pose" },
     ],
     params: [],
-    baseUs: 35,
   },
   {
     id: "lemnos.write",
@@ -249,7 +240,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     ],
     outputs: [],
     params: [],
-    baseUs: 35,
   },
   {
     id: "lemnos.catalog",
@@ -260,7 +250,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     inputs: [],
     outputs: [{ name: "devices", type: "Scalar" }],
     params: [],
-    baseUs: 20,
   },
   {
     id: "eidos:localization.imu_fuse",
@@ -274,7 +263,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     ],
     outputs: [{ name: "robot_pose", type: "Pose" }],
     params: [],
-    baseUs: 120,
   },
   {
     id: "eidos:depth.mono_keyframe",
@@ -294,7 +282,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "min_parallax_px", label: "Min Parallax (px)", value: 14, min: 4, max: 48, step: 2 },
       { key: "max_depth_m", label: "Max Depth (m)", value: 6, min: 1, max: 15, step: 0.5 },
     ],
-    baseUs: 3400,
   },
   {
     id: "eidos:depth.stereo_sgbm",
@@ -315,7 +302,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "num_disparities", label: "Disparities", value: 64, min: 16, max: 160, step: 16 },
       { key: "max_depth_m", label: "Max Depth (m)", value: 6, min: 1, max: 15, step: 0.5 },
     ],
-    baseUs: 4100,
   },
   // ── Camera & Input (#38bdf8) ────────────────────────────────────────────────
   {
@@ -330,7 +316,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "exposure_us", label: "Exposure (µs)", value: 4200, min: 100, max: 30000, step: 100 },
       { key: "gain_db", label: "Sensor Gain", value: 4, min: 0, max: 24, step: 1 },
     ],
-    baseUs: 920,
   },
   {
     id: "styx.stereo_source",
@@ -347,7 +332,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "exposure_us", label: "Exposure (µs)", value: 3800, min: 100, max: 25000, step: 100 },
       { key: "sync_tol_ms", label: "Sync Tolerance (ms)", value: 2, min: 1, max: 15, step: 1 },
     ],
-    baseUs: 1380,
   },
   {
     id: "styx.mjpeg_source",
@@ -371,7 +355,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "max_fps", label: "Max FPS", value: 30, min: 5, max: 120, step: 5 },
       { key: "timeout_ms", label: "Reconnect (ms)", value: 2000, min: 250, max: 10000, step: 250 },
     ],
-    baseUs: 1150,
   },
   {
     id: "eidos:stereo.split_sbs",
@@ -388,7 +371,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "swap_lr", label: "Swap L / R", value: 0, min: 0, max: 1, step: 1, options: ["Normal (L | R)", "Swapped (R | L)"], choice: "Normal (L | R)" },
       { key: "crop_px", label: "Seam Crop (px)", value: 0, min: 0, max: 64, step: 2 },
     ],
-    baseUs: 190,
   },
   {
     id: "helios.nt4_limelight_source",
@@ -406,7 +388,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "min_tags", label: "Min Tags", value: 1, min: 1, max: 8, step: 1 },
       { key: "max_ambiguity", label: "Max Ambiguity", value: 0.25, min: 0.05, max: 0.9, step: 0.05 },
     ],
-    baseUs: 110,
   },
   {
     id: "helios.nt4_photonvision_source",
@@ -424,7 +405,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "max_ambiguity", label: "Max Ambiguity", value: 0.2, min: 0.05, max: 0.9, step: 0.05 },
       { key: "min_area", label: "Min Target Area", value: 0.15, min: 0.01, max: 10, step: 0.05 },
     ],
-    baseUs: 120,
   },
   {
     id: "helios.orion_pose_source",
@@ -438,7 +418,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "peer_id", label: "Peer Board ID", value: 0, min: 0, max: 1, step: 1, text: "raze-front", placeholder: "raze-front" },
       { key: "topic", label: "Orion Topic", value: 0, min: 0, max: 1, step: 1, text: "detections", placeholder: "detections" },
     ],
-    baseUs: 85,
   },
   {
     id: "helios.orion_imu_source",
@@ -455,7 +434,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "peer_id", label: "Peer Board ID", value: 0, min: 0, max: 1, step: 1, text: "systemcore", placeholder: "systemcore" },
       { key: "topic", label: "IMU Topic", value: 0, min: 0, max: 1, step: 1, text: "lemnos.orientation", placeholder: "lemnos.orientation" },
     ],
-    baseUs: 60,
   },
   {
     id: "eidos:localization.multi_pose_fuse",
@@ -474,7 +452,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "imu_weight", label: "IMU Weight", value: 0.85, min: 0.05, max: 1.0, step: 0.05 },
       { key: "max_age_ms", label: "Max Stale (ms)", value: 250, min: 50, max: 1500, step: 25 },
     ],
-    baseUs: 320,
   },
   {
     id: "styx.undistort",
@@ -490,7 +467,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     params: [
       { key: "alpha", label: "Crop Balance", value: 0.25, min: 0, max: 1, step: 0.05 },
     ],
-    baseUs: 1150,
   },
   {
     id: "styx.crop_roi",
@@ -506,7 +482,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "w_pct", label: "Width (%)", value: 80, min: 10, max: 100, step: 1 },
       { key: "h_pct", label: "Height (%)", value: 80, min: 10, max: 100, step: 1 },
     ],
-    baseUs: 240,
   },
   {
     id: "styx.resize_scale",
@@ -522,7 +497,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     params: [
       { key: "scale", label: "Scale Factor", value: 0.5, min: 0.25, max: 1.0, step: 0.05 },
     ],
-    baseUs: 510,
   },
   {
     id: "styx.flip_rotate",
@@ -544,7 +518,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
         choice: "0°",
       },
     ],
-    baseUs: 210,
   },
   {
     id: "styx.exposure_roi",
@@ -560,7 +533,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     params: [
       { key: "target_luma", label: "Target Luma", value: 128, min: 40, max: 220, step: 4 },
     ],
-    baseUs: 190,
   },
 
   // ── Filters & Preprocess (#06b6d4) ──────────────────────────────────────────
@@ -576,7 +548,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "kernel", label: "Kernel Size", value: 5, min: 3, max: 15, step: 2 },
       { key: "sigma", label: "Blur Sigma", value: 1.2, min: 0.4, max: 5.0, step: 0.2 },
     ],
-    baseUs: 980,
   },
   {
     id: "filter.box_blur",
@@ -589,7 +560,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     params: [
       { key: "radius", label: "Radius (px)", value: 2, min: 1, max: 7, step: 1 },
     ],
-    baseUs: 420,
   },
   {
     id: "filter.median_blur",
@@ -602,7 +572,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     params: [
       { key: "kernel", label: "Kernel Size", value: 3, min: 3, max: 9, step: 2 },
     ],
-    baseUs: 860,
   },
   {
     id: "filter.bilateral",
@@ -616,7 +585,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "diameter", label: "Diameter (px)", value: 5, min: 3, max: 11, step: 2 },
       { key: "sigma_color", label: "Color Sigma", value: 45, min: 10, max: 150, step: 5 },
     ],
-    baseUs: 1640,
   },
   {
     id: "filter.sobel_grad",
@@ -629,7 +597,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     params: [
       { key: "ksize", label: "Kernel Size", value: 3, min: 3, max: 7, step: 2 },
     ],
-    baseUs: 690,
   },
   {
     id: "filter.canny_edges",
@@ -643,7 +610,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "low_thresh", label: "Low Threshold", value: 60, min: 10, max: 200, step: 5 },
       { key: "high_thresh", label: "High Threshold", value: 150, min: 50, max: 300, step: 5 },
     ],
-    baseUs: 1240,
   },
   {
     id: "filter.clahe",
@@ -657,7 +623,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "clip_limit", label: "Clip Limit", value: 2.5, min: 1.0, max: 8.0, step: 0.5 },
       { key: "tile_grid", label: "Tile Grid", value: 8, min: 4, max: 16, step: 2 },
     ],
-    baseUs: 1410,
   },
   {
     id: "filter.sharpen",
@@ -671,7 +636,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "amount", label: "Strength", value: 1.0, min: 0.0, max: 3.0, step: 0.1 },
       { key: "radius", label: "Radius (px)", value: 2, min: 1, max: 5, step: 1 },
     ],
-    baseUs: 720,
   },
   {
     id: "filter.fast_corners",
@@ -688,7 +652,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "threshold", label: "Corner Threshold", value: 24, min: 5, max: 90, step: 1 },
       { key: "max_points", label: "Max Keypoints", value: 200, min: 20, max: 1000, step: 20 },
     ],
-    baseUs: 580,
   },
 
   // ── Color & Threshold (#f59e0b) ─────────────────────────────────────────────
@@ -706,7 +669,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "s_min", label: "Saturation Min", value: 110, min: 0, max: 255, step: 5 },
       { key: "v_min", label: "Value Min", value: 90, min: 0, max: 255, step: 5 },
     ],
-    baseUs: 1460,
   },
   {
     id: "color.lab_range",
@@ -721,7 +683,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "a_min", label: "Green-Red Min", value: 135, min: 0, max: 255, step: 5 },
       { key: "b_min", label: "Blue-Yellow Min", value: 140, min: 0, max: 255, step: 5 },
     ],
-    baseUs: 1620,
   },
   {
     id: "color.rgb_range",
@@ -736,7 +697,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "g_max", label: "Green Max", value: 110, min: 0, max: 255, step: 5 },
       { key: "b_max", label: "Blue Max", value: 90, min: 0, max: 255, step: 5 },
     ],
-    baseUs: 740,
   },
   {
     id: "color.gray_convert",
@@ -747,7 +707,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     inputs: [{ name: "frame", type: "Frame" }],
     outputs: [{ name: "gray", type: "Gray" }],
     params: [],
-    baseUs: 380,
   },
   {
     id: "color.binary_thresh",
@@ -760,7 +719,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     params: [
       { key: "threshold", label: "Cutoff", value: 128, min: 0, max: 255, step: 1 },
     ],
-    baseUs: 290,
   },
   {
     id: "color.otsu_thresh",
@@ -776,7 +734,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     params: [
       { key: "bias", label: "Offset Bias", value: 0, min: -40, max: 40, step: 1 },
     ],
-    baseUs: 460,
   },
   {
     id: "color.adaptive_thresh",
@@ -790,7 +747,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "block_size", label: "Window Size (px)", value: 15, min: 3, max: 51, step: 2 },
       { key: "bias_c", label: "Threshold Bias", value: 4, min: -20, max: 20, step: 1 },
     ],
-    baseUs: 1090,
   },
   {
     id: "color.auto_wb",
@@ -804,7 +760,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "red_gain", label: "Red Gain", value: 1.05, min: 0.5, max: 2.0, step: 0.05 },
       { key: "blue_gain", label: "Blue Gain", value: 0.95, min: 0.5, max: 2.0, step: 0.05 },
     ],
-    baseUs: 640,
   },
 
   // ── Contours & Morphology (#14b8a6) ─────────────────────────────────────────
@@ -821,7 +776,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "dilate", label: "Dilate Passes", value: 2, min: 0, max: 5, step: 1 },
       { key: "kernel", label: "Kernel Size", value: 3, min: 3, max: 9, step: 2 },
     ],
-    baseUs: 760,
   },
   {
     id: "morph.erode",
@@ -835,7 +789,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "iters", label: "Iterations", value: 1, min: 1, max: 6, step: 1 },
       { key: "kernel", label: "Kernel Size", value: 3, min: 3, max: 9, step: 2 },
     ],
-    baseUs: 380,
   },
   {
     id: "morph.dilate",
@@ -849,7 +802,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "iters", label: "Iterations", value: 1, min: 1, max: 6, step: 1 },
       { key: "kernel", label: "Kernel Size", value: 3, min: 3, max: 9, step: 2 },
     ],
-    baseUs: 380,
   },
   {
     id: "contour.ccl",
@@ -865,7 +817,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     params: [
       { key: "min_pixels", label: "Min Pixels", value: 120, min: 10, max: 5000, step: 10 },
     ],
-    baseUs: 840,
   },
   {
     id: "contour.find_contours",
@@ -882,7 +833,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "min_area", label: "Min Area (px²)", value: 300, min: 25, max: 10000, step: 25 },
       { key: "min_fill", label: "Min Fullness", value: 0.35, min: 0.05, max: 1.0, step: 0.05 },
     ],
-    baseUs: 1580,
   },
   {
     id: "contour.convex_hull",
@@ -896,7 +846,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "min_solidity", label: "Min Solidity", value: 0.7, min: 0.2, max: 1.0, step: 0.05 },
       { key: "max_aspect", label: "Max Aspect", value: 2.5, min: 1.0, max: 6.0, step: 0.1 },
     ],
-    baseUs: 290,
   },
   {
     id: "contour.sort_target",
@@ -922,7 +871,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       },
       { key: "max_targets", label: "Max Targets", value: 3, min: 1, max: 12, step: 1 },
     ],
-    baseUs: 210,
   },
 
   // ── AprilTag & Fiducials (#10b981) ──────────────────────────────────────────
@@ -943,7 +891,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "min_margin", label: "Min Decision Margin", value: 35, min: 5, max: 120, step: 5 },
       { key: "quad_sigma", label: "Quad Blur Sigma", value: 0.0, min: 0.0, max: 2.0, step: 0.1 },
     ],
-    baseUs: 3850,
   },
   {
     id: "detectors.apriltag_tracked",
@@ -962,7 +909,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "min_margin", label: "Min Decision Margin", value: 35, min: 5, max: 120, step: 5 },
       { key: "track_pad_px", label: "Track Window (px)", value: 48, min: 16, max: 160, step: 8 },
     ],
-    baseUs: 2940,
   },
   {
     id: "detectors.aruco",
@@ -988,7 +934,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       },
       { key: "min_perim", label: "Min Perimeter (px)", value: 40, min: 12, max: 300, step: 4 },
     ],
-    baseUs: 2680,
   },
   {
     id: "aruco.refine",
@@ -1005,7 +950,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "win_radius", label: "Search Radius (px)", value: 4, min: 2, max: 9, step: 1 },
       { key: "max_iters", label: "Max Iterations", value: 15, min: 5, max: 40, step: 5 },
     ],
-    baseUs: 620,
   },
   {
     id: "detectors.tag_filter",
@@ -1022,7 +966,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "min_area", label: "Min Area (px²)", value: 400, min: 50, max: 10000, step: 50 },
       { key: "max_ambiguity", label: "Max Ambiguity", value: 0.2, min: 0.05, max: 0.5, step: 0.05 },
     ],
-    baseUs: 180,
   },
   {
     id: "aruco.pose",
@@ -1038,7 +981,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     params: [
       { key: "tag_size_m", label: "Tag Size (m)", value: 0.165, min: 0.05, max: 0.35, step: 0.005 },
     ],
-    baseUs: 960,
   },
   {
     id: "aruco.multi_tag_pose",
@@ -1055,7 +997,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "tag_size_m", label: "Tag Size (m)", value: 0.165, min: 0.05, max: 0.35, step: 0.005 },
       { key: "max_reproj", label: "Max Reproj Error (px)", value: 2.5, min: 0.5, max: 8.0, step: 0.25 },
     ],
-    baseUs: 1320,
   },
 
   // ── Pose & Geometry (#a855f7) ───────────────────────────────────────────────
@@ -1077,7 +1018,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "max_delta_m", label: "Outlier Reject (m)", value: 0.65, min: 0.1, max: 2.5, step: 0.05 },
       { key: "smooth", label: "Blend Alpha", value: 0.45, min: 0.05, max: 1.0, step: 0.05 },
     ],
-    baseUs: 540,
   },
   {
     id: "geom.robot_transform",
@@ -1093,7 +1033,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "tz_m", label: "Height Z (m)", value: 0.42, min: 0.0, max: 1.5, step: 0.01 },
       { key: "pitch_deg", label: "Mount Pitch (°)", value: 18, min: -60, max: 60, step: 1 },
     ],
-    baseUs: 160,
   },
   {
     id: "geom.kalman_smooth",
@@ -1107,7 +1046,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "proc_noise", label: "Process Noise", value: 0.04, min: 0.01, max: 0.5, step: 0.01 },
       { key: "meas_noise", label: "Sensor Noise", value: 0.12, min: 0.01, max: 1.0, step: 0.01 },
     ],
-    baseUs: 290,
   },
   {
     id: "geom.pnp_solve",
@@ -1132,7 +1070,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
         choice: "SQPnP",
       },
     ],
-    baseUs: 780,
   },
   {
     id: "geom.triangulate",
@@ -1151,7 +1088,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     params: [
       { key: "baseline_m", label: "Baseline (m)", value: 0.12, min: 0.03, max: 0.6, step: 0.01 },
     ],
-    baseUs: 640,
   },
   {
     id: "geom.distance_pitch",
@@ -1168,7 +1104,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "target_h_m", label: "Target Height (m)", value: 1.45, min: 0.0, max: 3.5, step: 0.05 },
       { key: "cam_h_m", label: "Camera Height (m)", value: 0.42, min: 0.0, max: 2.0, step: 0.02 },
     ],
-    baseUs: 140,
   },
 
   // ── Outputs & Publish (#e5484d) ─────────────────────────────────────────────
@@ -1196,7 +1131,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       },
       { key: "stroke_px", label: "Line Width (px)", value: 2, min: 1, max: 5, step: 1 },
     ],
-    baseUs: 840,
   },
   {
     id: "styx.preview_sink",
@@ -1210,7 +1144,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "quality", label: "JPEG Quality (%)", value: 78, min: 35, max: 95, step: 5 },
       { key: "max_fps", label: "Max Stream FPS", value: 60, min: 10, max: 120, step: 5 },
     ],
-    baseUs: 680,
   },
   {
     id: "daedalus.orion_publish",
@@ -1226,7 +1159,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     params: [
       { key: "rate_hz", label: "Publish Rate (Hz)", value: 90, min: 10, max: 120, step: 5 },
     ],
-    baseUs: 240,
   },
   {
     id: "daedalus.nt4_sink",
@@ -1242,7 +1174,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     params: [
       { key: "flush_hz", label: "Flush Rate (Hz)", value: 50, min: 10, max: 100, step: 5 },
     ],
-    baseUs: 270,
   },
   {
     id: "daedalus.ring_indicator",
@@ -1255,7 +1186,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     params: [
       { key: "brightness", label: "Brightness (%)", value: 65, min: 5, max: 100, step: 5 },
     ],
-    baseUs: 95,
   },
   {
     id: "eidos:export.map_json",
@@ -1266,7 +1196,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     inputs: [{ name: "pose", type: "Pose" }],
     outputs: [],
     params: [],
-    baseUs: 140,
   },
   {
     id: "eidos:export.depth_json",
@@ -1277,7 +1206,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     inputs: [{ name: "depth", type: "Frame" }],
     outputs: [],
     params: [],
-    baseUs: 180,
   },
   {
     id: "styx.record_sink",
@@ -1293,7 +1221,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     params: [
       { key: "bitrate_mbps", label: "Bitrate (Mbps)", value: 8, min: 2, max: 25, step: 1 },
     ],
-    baseUs: 540,
   },
 
   // ── Math & Logic (#ec4899) ──────────────────────────────────────────────────
@@ -1308,7 +1235,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     params: [
       { key: "threshold", label: "Trigger Above", value: 1, min: 0, max: 100, step: 1 },
     ],
-    baseUs: 65,
   },
   {
     id: "logic.debounce",
@@ -1322,7 +1248,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "rise_frames", label: "Lock Frames", value: 3, min: 1, max: 15, step: 1 },
       { key: "fall_frames", label: "Drop Frames", value: 5, min: 1, max: 15, step: 1 },
     ],
-    baseUs: 55,
   },
   {
     id: "logic.bool_combine",
@@ -1347,7 +1272,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
         choice: "AND",
       },
     ],
-    baseUs: 45,
   },
   {
     id: "math.ema_smooth",
@@ -1360,7 +1284,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     params: [
       { key: "alpha", label: "Smoothing Alpha", value: 0.35, min: 0.05, max: 1.0, step: 0.05 },
     ],
-    baseUs: 70,
   },
   {
     id: "math.range_clamp",
@@ -1374,7 +1297,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "in_min", label: "Input Min", value: 0, min: -100, max: 100, step: 1 },
       { key: "in_max", label: "Input Max", value: 100, min: -100, max: 200, step: 1 },
     ],
-    baseUs: 60,
   },
   // ── AI & ML (#8b5cf6 — Eidos `eidos-ml` TFLite / Edge TPU nodes) ────────────
   {
@@ -1442,7 +1364,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
         choice: "true",
       },
     ],
-    baseUs: 6800,
   },
   {
     id: "eidos:ml.classify",
@@ -1495,7 +1416,6 @@ export const EIDOS_CATALOG: CatalogNode[] = [
         placeholder: "/dev/apex_0",
       },
     ],
-    baseUs: 4200,
   },
   {
     id: "eidos:export.detections_2d_json",
@@ -1509,6 +1429,5 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     ],
     outputs: [{ name: "json", type: "Scalar" }],
     params: [],
-    baseUs: 140,
   },
 ];

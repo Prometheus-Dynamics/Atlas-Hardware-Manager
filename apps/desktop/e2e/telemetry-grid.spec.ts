@@ -1,0 +1,85 @@
+// The Telemetry Grid shows what a board reports, and a dash for what none does: never a figure of its own.
+import { demoSettled, expect, SETTLE, test } from "./bridge";
+
+test("a widget whose reading no board reports shows a dash, and saved made-up widgets are gone", async ({ app }) => {
+  await demoSettled(app);
+  await app.evaluate(() => {
+    const at = (i: number) => ({ col: 1 + (i % 4) * 3, row: 1 + Math.floor(i / 4) * 3, w: 3, h: 3 });
+    const unread = ["gauge", "bar", "chart", "sparkline", "compass", "led", "kpi", "text"].map((kind, i) => ({
+      id: `u-${kind}`,
+      kind,
+      title: `unread ${kind}`,
+      boardId: "raze:none",
+      // Names the made-up figures used to be chosen by.
+      sourceKey: ["no-temp:temp", "no-voltage:voltage", "no-power:watts", "no-power:watts", "no-yaw:yaw", "no-flag:flag", "no-temp:temp", "no-status:status"][i],
+      localNum: 50,
+      localBool: true,
+      ...at(i),
+    }));
+    const madeUp = [
+      { id: "w-banner", kind: "banner", title: "Robot Telemetry", boardId: "", sourceKey: "local:status", bannerText: "AUTO READY · ORION TELEMETRY NOMINAL", col: 1, row: 8, w: 4, h: 1 },
+      { id: "w-led", kind: "led", title: "Target Lock", boardId: "", sourceKey: "local:lock", localBool: true, col: 5, row: 8, w: 2, h: 1 },
+      { id: "v-kpi", kind: "kpi", title: "Pipeline Latency", boardId: "", sourceKey: "local:lat", unit: "ms", localNum: 8.1, col: 7, row: 8, w: 2, h: 1 },
+    ];
+    localStorage.setItem("atlas.elastic.pages.v3", JSON.stringify([{ id: "p", name: "P", cols: 12, rows: 8, widgets: [...unread, ...madeUp] }]));
+    location.hash = "#/dashboard";
+  });
+  const grid = app.locator(".main");
+  await expect(grid.getByText("unread gauge")).toBeVisible(SETTLE);
+  // Each of the eight says a dash.
+  await expect(grid.getByText("—", { exact: true })).toHaveCount(8, SETTLE);
+  await expect(grid).not.toContainText(/47\.2|12\.4|24\.5|4\.8|NOMINAL|AUTO READY|Target Lock|Pipeline Latency|TRUE|ACTIVE/);
+});
+
+test("the first page holds only what a board reports", async ({ app }) => {
+  await demoSettled(app);
+  await app.evaluate(() => {
+    localStorage.removeItem("atlas.elastic.pages.v3");
+    location.hash = "#/dashboard";
+  });
+  const grid = app.locator(".main");
+  await expect(grid.getByText("Supply Rail")).toBeVisible(SETTLE);
+  await expect(grid).not.toContainText(/NOMINAL|AUTO READY|Target Lock/);
+});
+
+test("a widget shows its reading when it arrives, and keeps up with it", async ({ app }) => {
+  await demoSettled(app);
+  await app.evaluate(() => {
+    const at = (i: number) => ({ col: 1 + (i % 4) * 3, row: 1 + Math.floor(i / 4) * 4, w: 3, h: 4 });
+    const read = (
+      [
+        ["kpi", "lemnos.gauge1:pressure"],
+        ["bar", "lemnos.gauge1:pressure"],
+        ["gauge", "lemnos.gauge1:temperature"],
+        ["compass", "lemnos.vane0:angle"],
+        ["sparkline", "lemnos.unit3:accel_x"],
+        ["chart", "lemnos.unit3:accel_x"],
+      ] as const
+    ).map(([kind, sourceKey], i) => ({ id: `r-${kind}`, kind, title: `read ${kind}`, boardId: "simulated:0123456789abcdef", sourceKey, ...at(i) }));
+    localStorage.setItem("atlas.elastic.pages.v3", JSON.stringify([{ id: "p", name: "P", cols: 12, rows: 8, widgets: read }]));
+    location.hash = "#/dashboard";
+  });
+  const grid = app.locator(".main");
+  await expect(grid.getByText("read kpi")).toBeVisible(SETTLE);
+  await expect(grid.locator(".kpi-num")).toHaveText(/^1\d\d\.\d$/, SETTLE);
+  await expect(grid.getByText("—", { exact: true })).toHaveCount(0, SETTLE);
+  // It moves: the simulated motion unit never stands still.
+  const spark = grid.locator(".w-spark-hdr b").first();
+  const first = await spark.innerText();
+  await expect(spark).not.toHaveText(first, SETTLE);
+});
+
+test("the orientation view on a second page is live as well", async ({ app }) => {
+  await demoSettled(app);
+  await app.evaluate(() => {
+    const imu = (id: string) => ({ id, kind: "imu", title: id, boardId: "simulated:0123456789abcdef", sourceKey: "imu:3d", col: 1, row: 1, w: 6, h: 6 });
+    const pages = ["One", "Two"].map((name) => ({ id: name, name, cols: 12, rows: 8, widgets: [imu(`imu ${name}`)] }));
+    localStorage.setItem("atlas.elastic.pages.v3", JSON.stringify(pages));
+    location.hash = "#/dashboard";
+  });
+  const chip = app.locator(".main [data-imu-viewer] .chip");
+  await expect(chip).toContainText("Mahony", SETTLE);
+  await app.getByRole("button", { name: "Two", exact: true }).click();
+  await expect(app.locator(".main").getByText("imu Two")).toBeVisible(SETTLE);
+  await expect(chip).toContainText("Mahony", SETTLE);
+});
