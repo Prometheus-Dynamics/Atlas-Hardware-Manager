@@ -33,7 +33,7 @@
   const QUICK_ADD_PIPELINES: { id: string; label: string; desc: string }[] = [
     { id: "apriltag-live", label: "AprilTag 3D", desc: "6-DOF fiducial localization" },
     { id: "stereo-depth-live", label: "Stereo Depth", desc: "Real-time disparity & depth overlay" },
-    { id: "stereo-mapping-3d-live", label: "Stereo 3D Map", desc: "Stereo depth + SLAM landmarks" },
+    { id: "stereo-mapping-3d-live", label: "Stereo 3D Map", desc: "Feature-only: no tag detector and no field layout, so the map is in the camera's starting frame." },
     { id: "ml-detect-live", label: "AI Object Detect", desc: "Live 2D bounding boxes (YOLO)" },
     { id: "ml-classify-live", label: "AI Classifier", desc: "Live Top-K image classification" },
   ];

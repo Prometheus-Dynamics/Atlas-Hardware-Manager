@@ -98,9 +98,9 @@
 
   const PRESETS: readonly { id: DepthPresetId; label: string; hint: string }[] = [
     { id: "stereo-depth-live", label: "Stereo Depth", hint: "Metric stereo SGBM depth overlay & cloud" },
-    { id: "stereo-mapping-3d-live", label: "Stereo 3D Map", hint: "Stereo metric depth + SLAM landmarks" },
-    { id: "mono-depth-live", label: "Mono Depth", hint: "Monocular keyframe dense depth" },
-    { id: "mapping-3d-live", label: "3D Mapping", hint: "Feature SLAM landmarks & keyframes" },
+    { id: "stereo-mapping-3d-live", label: "Stereo 3D Map", hint: "Feature-only: no tag detector and no field layout, so the map is in the camera's starting frame." },
+    { id: "mono-depth-live", label: "Mono Depth", hint: "Feature-only: no tag detector and no field layout, so the map is in the camera's starting frame." },
+    { id: "mapping-3d-live", label: "3D Mapping", hint: "The field-frame map: tags and the field layout place it on the field." },
   ];
 
   const MAX_CLOUD_PTS = 150_000;
