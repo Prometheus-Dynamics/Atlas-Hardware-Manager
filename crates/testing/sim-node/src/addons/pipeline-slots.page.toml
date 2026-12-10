@@ -1,0 +1,81 @@
+# The page of the showcase's `pipeline-slots` add-on (`SimAddons::showcase`): a page as an add-on's author writes one,
+# with words for every value. Its calls answer from the same `Parts` as `every-part`'s.
+format = "addon-page"
+version = 1
+title = "Pipeline slots"
+
+[[call]]
+name = "slots.get"
+args = [{ name = "camera", type = "string" }]
+ok = "json"
+policy = "read"
+summary = "The camera's slots"
+
+[[call]]
+name = "exposure.get"
+args = [{ name = "camera", type = "string" }]
+ok = "json"
+policy = "read"
+
+[[call]]
+name = "exposure.set"
+args = [{ name = "camera", type = "string" }, { name = "value", type = "f64" }]
+ok = "json"
+policy = "write"
+
+[[call]]
+name = "mode.set"
+args = [{ name = "camera", type = "string" }, { name = "mode", type = "string" }]
+ok = "json"
+policy = "write"
+
+[[call]]
+name = "slot.set"
+args = [{ name = "camera", type = "string" }, { name = "slot", type = "u32" }, { name = "graph", type = "?string" }]
+ok = "json"
+policy = "write"
+
+[[call]]
+name = "slot.mark"
+args = [{ name = "camera", type = "string" }, { name = "slot", type = "u32" }, { name = "mark", type = "string" }]
+ok = "json"
+policy = "write"
+
+[[call]]
+name = "slot.gain"
+args = [{ name = "camera", type = "string" }, { name = "slot", type = "u32" }, { name = "gain", type = "f64" }]
+ok = "json"
+policy = "write"
+
+[[call]]
+name = "slot.name"
+args = [{ name = "camera", type = "string" }, { name = "slot", type = "u32" }, { name = "name", type = "string" }]
+ok = "json"
+policy = "write"
+
+[[section]]
+title = "Camera"
+parts = [
+  { kind = "select", label = "Camera", value = "camera", options = [{ value = "cam0", label = "Front camera" }, { value = "cam1", label = "Rear camera" }] },
+]
+
+[[section]]
+title = "Exposure"
+read = "exposure.get"
+parts = [
+  { kind = "choice", label = "Mode", field = "mode", options = [{ value = "auto", label = "Auto" }, { value = "manual", label = "Manual" }], call = "mode.set", arg = "mode" },
+  { kind = "number", label = "Exposure", field = "exposure_ms", min = 1, max = 50, step = 0.5, unit = "ms", decimals = 1, call = "exposure.set", arg = "value" },
+]
+
+[[section]]
+title = "Slots"
+span = 2
+parts = [
+  { kind = "table", rows = "slots.get", key = "slot", columns = [
+      { kind = "text", label = "Slot", field = "slot" },
+      { kind = "text", label = "Name", field = "name", call = "slot.name", arg = "name" },
+      { kind = "select", label = "Pipeline", field = "graph", options = [{ value = "apriltag-live", label = "AprilTags" }, { value = "color-live", label = "Game pieces" }, { value = "mono-depth-live", label = "Depth" }], empty = "Empty", call = "slot.set", arg = "graph" },
+      { kind = "choice", label = "Switching", field = "mark", options = [{ value = "auto", label = "Auto" }, { value = "manual", label = "Manual" }], call = "slot.mark", arg = "mark" },
+      { kind = "number", label = "Gain", field = "gain", min = 0, max = 16, step = 0.5, decimals = 1, call = "slot.gain", arg = "gain" },
+      { kind = "status", label = "State", field = "state" } ] },
+]

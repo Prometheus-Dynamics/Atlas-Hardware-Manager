@@ -684,6 +684,18 @@ impl SimNode {
         Ok(())
     }
 
+    /// Puts the showcase's add-ons in place of the test ones (see [`crate::addons::SimAddons::showcase`]).
+    ///
+    /// # Errors
+    ///
+    /// When no simulated helios-api runs.
+    pub fn showcase_addons(&self) -> Result<(), String> {
+        let helios = lock(&self.helios);
+        let helios = helios.as_ref().ok_or("no simulated helios-api runs")?;
+        helios.showcase_addons();
+        Ok(())
+    }
+
     /// Sets what the board's diagnostics capture is made to do (see [`crate::diagnostics::Faults`]); each given is
     /// set, the others kept (an empty `caller` goes back to Orion's).
     ///

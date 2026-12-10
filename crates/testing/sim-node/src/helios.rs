@@ -1095,10 +1095,19 @@ pub struct SimHelios {
     tags: Arc<std::sync::atomic::AtomicU32>,
     /// How a pipeline start or stop is taken ([`PipelineFault`], encoded), shared with the serving thread.
     pipeline_fault: Arc<std::sync::atomic::AtomicU8>,
-    /// Add-ons to make fail by themselves, taken by the serving thread.
-    addon_fail: Arc<Mutex<Vec<String>>>,
+    /// What to do with the add-ons, taken by the serving thread.
+    addon_orders: Arc<Mutex<Vec<AddonOrder>>>,
     /// What the diagnostics capture is made to do ([`crate::diagnostics::Faults`]).
     diagnostics: Arc<crate::diagnostics::Faults>,
+}
+
+/// Something the simulated board's add-ons are made to do.
+#[derive(Debug)]
+enum AddonOrder {
+    /// This one fails by itself.
+    Fail(String),
+    /// The showcase's take the place of the test ones.
+    Showcase,
 }
 
 impl SimHelios {
@@ -1132,8 +1141,8 @@ impl SimHelios {
             PipelineFault::None.encode(),
         ));
         let served_fault = Arc::clone(&pipeline_fault);
-        let addon_fail: Arc<Mutex<Vec<String>>> = Arc::default();
-        let served_addon_fail = Arc::clone(&addon_fail);
+        let addon_orders: Arc<Mutex<Vec<AddonOrder>>> = Arc::default();
+        let served_orders = Arc::clone(&addon_orders);
         let diagnostics: Arc<crate::diagnostics::Faults> = Arc::default();
         let served_diagnostics = Arc::clone(&diagnostics);
         let board = board_id.to_owned();
@@ -1155,13 +1164,7 @@ impl SimHelios {
                 ) {
                     Ok(mut served) => {
                         let _ = ready_tx.send(Ok(()));
-                        served.run(
-                            &flag,
-                            &in_view,
-                            &served_tags,
-                            &served_fault,
-                            &served_addon_fail,
-                        );
+                        served.run(&flag, &in_view, &served_tags, &served_fault, &served_orders);
                     }
                     Err(error) => {
                         let _ = ready_tx.send(Err(error));
@@ -1179,7 +1182,7 @@ impl SimHelios {
             imu,
             tags,
             pipeline_fault,
-            addon_fail,
+            addon_orders,
             diagnostics,
         })
     }
@@ -1213,10 +1216,19 @@ impl SimHelios {
 
     /// Makes add-on `name` fail by itself on the board (see [`crate::addons::SimAddons::fail`]).
     pub fn fail_addon(&self, name: &str) {
-        self.addon_fail
+        self.order(AddonOrder::Fail(name.to_owned()));
+    }
+
+    /// Puts the showcase's add-ons in place of the test ones (see [`crate::addons::SimAddons::showcase`]).
+    pub fn showcase_addons(&self) {
+        self.order(AddonOrder::Showcase);
+    }
+
+    fn order(&self, order: AddonOrder) {
+        self.addon_orders
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(name.to_owned());
+            .push(order);
     }
 
     /// Sets how a pipeline start or stop is taken (see [`PipelineFault`]).
@@ -1358,17 +1370,25 @@ impl Served {
         target: &AtomicBool,
         tags: &std::sync::atomic::AtomicU32,
         pipeline_fault: &std::sync::atomic::AtomicU8,
-        addon_fail: &Mutex<Vec<String>>,
+        addon_orders: &Mutex<Vec<AddonOrder>>,
     ) {
         self.say_addons();
         while !stop.load(Ordering::SeqCst) {
-            let failing = std::mem::take(
-                &mut *addon_fail
+            let orders = std::mem::take(
+                &mut *addon_orders
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
             );
-            for name in &failing {
-                self.addons.fail(name);
+            for order in &orders {
+                match order {
+                    AddonOrder::Fail(name) => self.addons.fail(name),
+                    AddonOrder::Showcase => {
+                        if let Err(error) = self.addons.showcase() {
+                            eprintln!("sim add-ons: {error}");
+                        }
+                        self.addons.follow();
+                    }
+                }
             }
             self.journal.tags = Tags::decode(tags.load(Ordering::SeqCst));
             self.journal
@@ -1434,7 +1454,7 @@ impl Served {
                 }
             }
             self.addons.serve();
-            if !failing.is_empty() || self.addons_looked.elapsed() >= ADDONS_WATCH {
+            if !orders.is_empty() || self.addons_looked.elapsed() >= ADDONS_WATCH {
                 self.say_addons();
             }
             self.each_frame();

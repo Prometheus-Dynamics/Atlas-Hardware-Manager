@@ -14,9 +14,12 @@
 //! - `port-a` and `port-b`: the same exact port, so `port-b`'s claim is unmet and names its holder;
 //! - `old-api`: needs a board API this board does not offer (`needs_update`), with a page of a newer format version.
 //!
+//! [`SimAddons::showcase`] puts another set in their place, for the app's videos: three add-ons with icons, running,
+//! nothing refused.
+//!
 //! A running add-on that declares calls offers them as actions of its own Orion resource `addon-<name>`, on its own
 //! Orion session as its process would: stopped, disabled or removed, its session ends and its actions go with it.
-//! The calls of `every-part` answer from [`Parts`]; another add-on's calls answer that the simulated add-on serves
+//! The calls of `every-part` and `pipeline-slots` answer from [`Parts`]; another add-on's calls answer that the simulated add-on serves
 //! none.
 
 use std::cell::RefCell;
@@ -177,15 +180,19 @@ struct Spec {
 }
 
 const EVERY_PART_PAGE: &str = include_str!("addons/every-part.page.toml");
+const PIPELINE_SLOTS_PAGE: &str = include_str!("addons/pipeline-slots.page.toml");
 const OLD_API_PAGE: &str = "format = \"addon-page\"\nversion = 2\ntitle = \"Old API\"\n\n\
 [[call]]\nname = \"state.get\"\nargs = []\nok = \"json\"\npolicy = \"read\"\n\n\
 [[section]]\ntitle = \"State\"\nparts = [\n  { kind = \"status\", read = \"state.get\", every_ms = 1000 },\n  \
 { kind = \"help\", text = \"Drawn from a page of a newer format version.\" },\n]\n";
 
+/// The summary every test add-on's manifest has.
+const SUMMARY: &str = "A test add-on of the simulated board";
+
 fn manifest(name: &str, title: &str, version: &str, body: &str) -> String {
     format!(
         "[addon]\nformat = \"helios-addon\"\nname = \"{name}\"\ntitle = \"{title}\"\nversion = \"{version}\"\n\
-         arch = \"{ARCH}\"\nsummary = \"A test add-on of the simulated board\"\n\n\
+         arch = \"{ARCH}\"\nsummary = \"{SUMMARY}\"\n\n\
          [[run]]\ninstance = \"main\"\nexec = \"bin/run\"\n\n{body}"
     )
 }
@@ -286,6 +293,23 @@ fn spec(name: &str, version: &str) -> Option<Spec> {
                      label = \"Days kept\"\n"
                 ),
             ),
+            page: None,
+        },
+        "pipeline-slots" => Spec {
+            name: "pipeline-slots",
+            manifest: manifest(
+                "pipeline-slots",
+                "Pipeline slots",
+                version,
+                "[page]\nkind = \"described\"\n",
+            )
+            .replace(SUMMARY, "Ten pipelines per camera, ready to switch to"),
+            page: Some(PIPELINE_SLOTS_PAGE),
+        },
+        "match-recorder" => Spec {
+            name: "match-recorder",
+            manifest: manifest("match-recorder", "Match recorder", version, "")
+                .replace(SUMMARY, "Records every match"),
             page: None,
         },
         _ => return None,
@@ -462,6 +486,30 @@ impl SimAddons {
         Ok(addons)
     }
 
+    /// Puts the showcase's add-ons in place of the test ones; [`SimAddons::follow`] then serves their calls.
+    ///
+    /// # Errors
+    ///
+    /// If an add-on does not go, build or install.
+    pub fn showcase(&mut self) -> Result<(), String> {
+        let list = self.store.call("addon.list", &json!({}))?;
+        for item in list.as_array().into_iter().flatten() {
+            self.store
+                .call("addon.remove", &json!({ "name": item["name"] }))?;
+        }
+        let packages = self.store.root.with_file_name("packages");
+        for (name, version) in [
+            ("match-recorder", "2.0.1"),
+            ("pipeline-slots", "1.2.0"),
+            ("tag-logger", "1.0.3"),
+        ] {
+            self.install_bytes(&build(&packages, name, version, &SEED)?)
+                .map_err(|e| format!("{name} {version}: {e}"))?;
+        }
+        self.parts = Parts::showcase();
+        Ok(())
+    }
+
     fn install_bytes(&self, bytes: &[u8]) -> Result<Value, String> {
         let sha = package::hex(&package::sha256(bytes));
         let incoming = self.store.root.join(".incoming");
@@ -557,7 +605,7 @@ impl SimAddons {
                         args,
                         ..
                     })) => {
-                        let answered = if name == "every-part" {
+                        let answered = if name == "every-part" || name == "pipeline-slots" {
                             self.parts.answer(&action, &args)
                         } else {
                             Err(format!("the simulated add-on {name} serves no {action}"))
@@ -691,6 +739,27 @@ impl Parts {
             led: false,
             reads: 0,
         }
+    }
+
+    /// The showcase's slots: three named and holding a pipeline, the first of them running.
+    fn showcase() -> Self {
+        let mut parts = Self::new();
+        for camera in parts.cameras.values_mut() {
+            for (slot, (name, graph, state)) in [
+                ("Field tags", "apriltag-live", "running"),
+                ("Fuel", "color-live", "ready"),
+                ("Obstacles", "mono-depth-live", "ready"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let tone = if state == "running" { "ok" } else { "info" };
+                camera.slots[slot]["name"] = json!(name);
+                camera.slots[slot]["graph"] = json!(graph);
+                camera.slots[slot]["state"] = json!({ "tone": tone, "text": state });
+            }
+        }
+        parts
     }
 
     fn answer(&mut self, call: &str, args: &[u8]) -> Result<Value, String> {
@@ -920,6 +989,29 @@ mod tests {
             "{described}"
         );
         assert_eq!(described["page"]["format"], "addon-page");
+    }
+
+    /// The showcase's add-ons are all that is installed, each running with its icon.
+    #[test]
+    fn the_showcase_addons_run_with_icons() {
+        let (_dir, mut addons) = store();
+        addons.showcase().unwrap();
+        let list = addons.call("addon.list", &json!({})).unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 3, "{list}");
+        for name in ["match-recorder", "pipeline-slots", "tag-logger"] {
+            let one = item(&list, name);
+            assert_eq!(one["state"], "running", "{one}");
+            assert_eq!(one["icon"]["type"], "svg", "{one}");
+        }
+        let checked = helios_addons::page::check(PIPELINE_SLOTS_PAGE).unwrap();
+        for call in &checked.calls {
+            if call.name.ends_with(".get") {
+                addons
+                    .parts
+                    .answer(&call.name, br#"{"camera":"cam0"}"#)
+                    .unwrap();
+            }
+        }
     }
 
     /// The package files the person can choose are what they say: the board installs the new one and the update, and

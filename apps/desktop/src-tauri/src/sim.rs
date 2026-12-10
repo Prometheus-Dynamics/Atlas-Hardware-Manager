@@ -1635,6 +1635,8 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 /// An add-on of the simulated helios-api to make fail by itself (atlas-sim-node `addons`): only the
                 /// board's `addons` topic says so.
                 addon_fail: Option<String>,
+                /// Puts the showcase's add-ons (the app's videos) in place of the test ones.
+                addons_showcase: Option<bool>,
                 /// The board's diagnostics capture: its security switch on, Styx's control socket silent (the `styx`
                 /// part times out), each fetched piece with one byte changed.
                 diagnostics_security: Option<bool>,
@@ -1777,6 +1779,13 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                         hook.addon_fail
                             .as_deref()
                             .map_or(Ok(()), |name| node.fail_addon(name))
+                    });
+                    let helios = helios.and_then(|()| {
+                        if hook.addons_showcase == Some(true) {
+                            node.showcase_addons()
+                        } else {
+                            Ok(())
+                        }
                     });
                     let helios = helios.and_then(|()| {
                         if motion.is_some() || hook.imu_mag.is_some() {

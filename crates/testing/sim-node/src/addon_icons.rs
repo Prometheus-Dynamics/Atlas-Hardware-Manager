@@ -2,6 +2,7 @@
 //!
 //! - `every-part`: an SVG and a dark SVG, a bar per minor version, so an update or a rollback has another hash;
 //! - `own-ui`: a PNG and no dark one (a dark theme shows the light one);
+//! - the showcase's (`pipeline-slots`, `match-recorder`, `tag-logger`): an SVG each;
 //! - the others: none (the app's own default);
 //! - [`after_iend`]: a PNG with bytes after its end, which HeliOS refuses.
 
@@ -25,8 +26,29 @@ pub fn of(name: &str, version: &str) -> Vec<(&'static str, &'static str, Vec<u8>
             ]
         }
         "own-ui" => vec![("icon", "icon.png", png(32, 32))],
+        "pipeline-slots" => showcase(
+            "#58a6ff",
+            r##"<rect x="3" y="4" width="18" height="4" rx="1"/><rect x="3" y="10" width="18" height="4" rx="1"/><rect x="3" y="16" width="11" height="4" rx="1"/>"##,
+        ),
+        "match-recorder" => showcase(
+            "#f85149",
+            r##"<circle cx="12" cy="12" r="5"/><path d="M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20zm0 2a8 8 0 1 1 0 16a8 8 0 1 1 0-16z"/>"##,
+        ),
+        // With no version of the showcase it has no icon: the test packages install it without one.
+        "tag-logger" if version == "1.0.3" => showcase(
+            "#3fb950",
+            r##"<path d="M3 3h18v18h-18zM5 5v14h14v-14z" fill-rule="evenodd"/><rect x="7" y="7" width="4" height="4"/><rect x="13" y="13" width="4" height="4"/><rect x="13" y="7" width="4" height="2"/>"##,
+        ),
         _ => Vec::new(),
     }
+}
+
+/// One SVG icon of `shapes` in `color`.
+fn showcase(color: &str, shapes: &str) -> Vec<(&'static str, &'static str, Vec<u8>)> {
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="{color}">{shapes}</g></svg>"##
+    );
+    vec![("icon", "icon.svg", svg.into_bytes())]
 }
 
 /// A rounded square with `count` bars (at least one), in `color`.
