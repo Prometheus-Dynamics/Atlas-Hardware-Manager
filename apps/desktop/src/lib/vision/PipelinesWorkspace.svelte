@@ -4834,16 +4834,6 @@
         <!-- Pipelines are picked in the left list only (one switcher); this names the one shown. -->
         <span class="pipe-picker ell" data-pipe-current title={activePipe.name}>{activePipe.name}</span>
 
-        {#if isActiveRunning}
-          <span class="status-pill live" data-pipeline-status="active">
-            <span class="live-dot"></span>Live
-          </span>
-        {:else}
-          <span class="status-pill idle" data-pipeline-status="stored">
-            <span class="idle-dot"></span>Idle
-          </span>
-        {/if}
-
       </div>
 
       <div class="ph-right">
@@ -4871,16 +4861,6 @@
             Graph
           </button>
         </div>
-
-        <button
-          type="button"
-          class="btn sm {isActiveRunning ? 'quiet' : 'pri'}"
-          disabled={!!pipePending[activePipe.id]}
-          onclick={() => togglePipelineRuntime(activePipe.id)}
-        >
-          <Icon name={isActiveRunning ? "stop" : "play"} />
-          {isActiveRunning ? "Stop" : "Start"}
-        </button>
 
         <button
           type="button"
@@ -6967,42 +6947,6 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     overflow: hidden;
-  }
-  .status-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    height: 22px;
-    padding: 0 8px;
-    border-radius: 999px;
-    font-size: 11px;
-    font-weight: 600;
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-  .status-pill.live {
-    background: var(--ok-bg);
-    color: var(--ok-fg);
-    border: 1px solid rgba(16, 185, 129, 0.32);
-  }
-  .status-pill.idle {
-    background: var(--inset);
-    color: var(--fg-muted);
-    border: 1px solid var(--hairline);
-  }
-  .live-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--ok-fg);
-    flex-shrink: 0;
-  }
-  .idle-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--fg-faint);
-    flex-shrink: 0;
   }
   .live-dot-sm {
     width: 6px;

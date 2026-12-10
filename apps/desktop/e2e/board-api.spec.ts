@@ -255,6 +255,9 @@ test("a pipeline is marked running or stopped only on the board's word", async (
   await card.getByRole("button", { name: "Activate" }).click();
   await expect(card.locator(".state-pill.running")).toBeVisible(SETTLE);
   await expect(fault).toHaveCount(0);
+  // One place to start and stop it, and to see it runs: its card (no header Stop, no Live/Idle pill).
+  await expect(app.getByRole("button", { name: "Stop", exact: true })).toHaveCount(1);
+  await expect(app.locator("[data-pipeline-status]")).toHaveCount(0);
 
   // A refused stop leaves it running.
   await bridge.call("sim.node", { pipeline_fault: "refuse" });
