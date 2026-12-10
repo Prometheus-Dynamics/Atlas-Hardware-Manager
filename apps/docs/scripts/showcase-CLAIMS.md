@@ -48,6 +48,9 @@ frames", and the desktop race) could not be rerun and are gone from the video an
 | "Then place the camera on the robot, and save it to the board" | Shown in the capture (Calibration, robot mount, Save on board). |
 | "LED Studio: author the ring, apply it live" | Shown in the capture; docs `apps/docs/src/pages/start.ts:432`. |
 | "Updates land in the spare slot; a bad one rolls back" | Docs: `hardware.ts:53` ("immutable A/B OS slots ... automatic watchdog A/B rollback") and `hardware.ts:828` (`outcome: rolled-back`). |
+| "Add-ons on the board: each with its state and its own page" | Shown in the capture: the simulated board's add-on store (HeliOS's own store, `atlas-sim-node` `addons`, six test add-ons), Board > Add-ons; each listed with its state; HeliOS `docs/addons.md`. |
+| "Its page, drawn from what it declares: here, its slots" | Shown in the capture: the `every-part` test add-on's described page and its Slots table (`apps/desktop/e2e/addons.spec.ts`, "draws a described page with every part"). |
+| "Capture Diagnostics: the board's state, checked and saved" | Shown in the capture: HeliOS's own capture code (`helios-diagnostics`, HeliOS `086efca4`) on the simulated board; the app checks the archive's size, SHA-256 and every file against its manifest before it saves (`apps/desktop/src-tauri/src/diagnostics.rs`, test `a_capture_is_kept_only_when_it_is_the_one_described_and_every_file_is_its_manifests`; `apps/desktop/e2e/diagnostics.spec.ts`). Atlas `f20df954`. |
 | "Live logs, and one diagnostics bundle for the pit" | Shown in the capture (System > Logs, Export Diagnostics); docs `start.ts:432`. |
 | "Vision that just works." | Tagline from the brief, not a factual claim. |
 | prometheus-dynamics.ca | The brief. |

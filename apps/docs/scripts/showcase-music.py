@@ -6,8 +6,8 @@
 Finds the beats (librosa's tracker), groups them into 4/4 bars on the phase whose beats carry the most onset
 strength (the downbeats), measures each bar's loudness, and picks the run of `bars` whole bars whose bar
 `drop-bar` (counted from 0) is the song's drop: the first of four bars at its full level after a build at least
-4 dB quieter (the deepest such build), so the build lands on that bar. The cut takes each section's start and end from those downbeat times, so its cuts stay on the song's bars even
-where the tempo drifts.
+4 dB quieter (the deepest such build), so the build lands on that bar. The bar lines are then counted, at the song's own steady tempo, from the moment the
+drop strikes; the cut takes each shot's start and end from them.
 
 Writes {tempo, bar_s, start_s, end_s, downbeats (seconds from the excerpt's start, bars + 1 of them), drop_s, ...}.
 """
@@ -17,6 +17,40 @@ import sys
 
 import librosa
 import numpy as np
+
+
+def steady_tempo(y, sr, anchor: float, near: float) -> float:
+    """The song's one tempo, in BPM: of those within 3 % of `near`, the one whose beats, counted from about `anchor`,
+    fall on the strongest onsets of the whole song. Refused when no tempo stands clear of the others."""
+    hop = 64
+    mel = librosa.power_to_db(librosa.feature.melspectrogram(y=y, sr=sr, n_fft=1024, hop_length=hop, n_mels=64))
+    onset = librosa.onset.onset_strength(S=mel, sr=sr, hop_length=hop)
+    t = librosa.frames_to_time(np.arange(len(onset)), sr=sr, hop_length=hop)
+
+    def score(bpm: float) -> float:
+        beat = 60 / bpm
+        best = 0.0
+        for shift in np.arange(-0.08, 0.081, 0.005):
+            first = np.ceil((0 - anchor - shift) / beat)
+            best = max(best, float(np.interp(anchor + shift + beat * np.arange(first, (t[-1] - anchor) / beat), t, onset).mean()))
+        return best
+
+    tempos = np.arange(near * 0.97, near * 1.03, 0.02)
+    tempos = np.unique(np.round(np.concatenate([tempos, np.arange(np.ceil(tempos[0]), tempos[-1])]), 2))
+    scores = np.array([score(b) for b in tempos])
+    best = int(np.argmax(scores))
+    if scores[best] < 2 * np.median(scores):
+        raise SystemExit(f"no steady tempo near {near:.1f} BPM: the bars cannot be counted from the drop")
+    return float(tempos[best])
+
+
+def attack_near(y, sr, about: float, reach: float = 0.08) -> float:
+    """The moment within `reach` seconds of `about` at which the song's level jumps the most."""
+    step = int(sr * 0.002)
+    times = np.arange(about - reach, about + reach, step / sr)
+    level = lambda a, b: float(np.mean(y[max(0, int(a * sr)) : int(b * sr)] ** 2) + 1e-9)
+    jump = [np.log(level(x, x + 0.02) / level(x - 0.04, x)) for x in times]
+    return float(times[int(np.argmax(jump))])
 
 
 def analyse(path: str, bars: int, drop_bar: int) -> dict:
@@ -99,14 +133,22 @@ def analyse(path: str, bars: int, drop_bar: int) -> dict:
     start, _ = best
     drop = start + drop_bar
     rise = loud[drop : drop + 4].mean() - loud[drop - 4 : drop].mean()
-    marks = downbeats[start : start + bars + 1]
+    # The bar lines: the tracker's beats wander, and slip half a beat through a quiet passage, where these songs keep
+    # one tempo. So the tempo is fitted to the whole song and the bars are counted from the drop's own attack.
+    found = float(downbeats[drop])
+    bpm = steady_tempo(y, sr, found, 240 / float(np.median(np.diff(downbeats))))
+    attack = attack_near(y, sr, found)
+    bar = 240 / bpm
+    marks = np.array([attack + (i - drop_bar) * bar for i in range(bars + 1)])
+    if marks[0] < 0 or marks[-1] > duration:
+        raise SystemExit(f"{path}: the {bars} bars around its drop run past the song")
     return {
         "song": path,
         "duration_s": round(duration, 3),
-        # The tempo from the bars (the tracker's own estimate can be off where its grid is not).
-        "tempo": round(240 / float(np.median(np.diff(downbeats))), 2),
+        # The tempo fitted to the song.
+        "tempo": round(bpm, 2),
         "tracker_tempo": round(tempo, 2),
-        "bar_s": round(float(np.median(np.diff(downbeats))), 4),
+        "bar_s": round(bar, 4),
         "bars": bars,
         "drop_bar": drop_bar,
         "drop_rise_db": round(float(rise), 2),

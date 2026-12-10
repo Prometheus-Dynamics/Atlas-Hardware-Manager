@@ -10,13 +10,17 @@
 //   - Each section is encoded on its own, then cross-faded into one file (ffmpeg xfade).
 // Headless Chromium on the hardware GPU (checked, never SwiftShader); never the user's desktop or running app.
 //
-//   node apps/docs/scripts/capture-showcase.mjs [--only open,plug,...] [--keep]
-// Output: $CARGO_TARGET_DIR/showcase/ (showcase.mjs sections in sections/, the cut as showcase.mp4).
+//   node apps/docs/scripts/capture-showcase.mjs [--only plug,see,...] [--keep] [--cut speed,full,...]
+// --only records those Atlas sections (sections/<name>.mp4); --cut builds those cuts (showcase-cuts.mjs) from the
+// recorded sections, each laid on its song: promo/<cut>/<cut>.mp4 (1080p60), <cut>-720p.mp4, <cut>-silent.mp4 and
+// CLAIMS.md. With neither, every section is recorded. A cut never records an Atlas section; its turntable shots are
+// drawn for it at its song's bars.
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { CUTS, grantOf } from "./showcase-cuts.mjs";
 import { fileURLToPath } from "node:url";
 import {
   DEMO_BOARD_ID,
@@ -44,10 +48,9 @@ const args = process.argv.slice(2);
 const onlyArg = args.includes("--only") ? args[args.indexOf("--only") + 1] : null;
 const only = onlyArg ? new Set(onlyArg.split(",")) : null;
 const keepFrames = args.includes("--keep");
-// --music <file>: lay the cut on that song's bars (showcase-music.py finds them); --recut: cut the recorded sections
-// again without recording.
-const musicArg = args.includes("--music") ? args[args.indexOf("--music") + 1] : null;
-const recut = args.includes("--recut");
+const cutArg = args.includes("--cut") ? args[args.indexOf("--cut") + 1] : null;
+const cutNames = cutArg ? cutArg.split(",") : [];
+for (const n of cutNames) if (!CUTS[n]) throw new Error(`no cut ${n} (showcase-cuts.mjs has ${Object.keys(CUTS).join(", ")})`);
 
 const requireFromDesktop = createRequire(join(desktopDir, "package.json"));
 const { chromium } = requireFromDesktop("@playwright/test");
@@ -63,27 +66,10 @@ const DSF = 1.5;
 const LAYOUT = { cardX: 160, cardY: 22, cardW: 1600, hdrH: 32, vpW: 1600, vpH: 900 };
 // The showcase moves a little quicker than the walkthroughs (which teach one action each), and holds every result.
 const PACE = { move: 0.62, hold: 0.5 };
-// Version 2 is cut to a beat grid so a track can be laid in: 120 BPM, 4/4, a bar every 2 s. Every section is a whole
-// number of bars and every cut lands on a bar line.
-// The shots and titles are written against a 2 s bar (120 BPM); with a song, each is played at the song's bar.
-const AUTHOR_BAR = 2;
-const BARS = { open: 4, hardware: 3, speed: 6, boost: 3, plug: 3, see: 4, where: 3, depth: 2, ai: 2, setup: 2, mount: 2, leds: 1, slots: 1, diag: 1, close: 4 };
-const ORDER = Object.keys(BARS);
-const TOTAL_BARS = ORDER.reduce((n, k) => n + BARS[k], 0);
-// The song's drop lands on the first bar of the Raze race.
-const DROP_BAR = BARS.open + BARS.hardware;
-const MUSIC = musicArg ? analyseMusic(musicArg) : null;
-const BAR = MUSIC ? MUSIC.bar_s : AUTHOR_BAR;
-const BPM = MUSIC ? MUSIC.tempo : 120;
-// Seconds from the cut's start to the start of bar `n`: the song's own downbeats, else the steady grid.
-const barAt = (n) => (MUSIC ? MUSIC.downbeats[n] : n * BAR);
-
-function analyseMusic(song) {
-  const out = join(targetRoot, "showcase", "music.json");
-  mkdirSync(dirname(out), { recursive: true });
-  execFileSync("python3", [join(dirname(fileURLToPath(import.meta.url)), "showcase-music.py"), song, String(TOTAL_BARS), String(DROP_BAR), out], { stdio: "inherit" });
-  return { ...JSON.parse(readFileSync(out, "utf8")), song };
-}
+// A cut (showcase-cuts.mjs) is laid on its song's bars: every shot is a whole or half number of bars, every cut
+// lands on one of the song's downbeats or half-bar lines, and the drop shot's first frame is the song's drop.
+// The cut being built: its song's attribution goes on the closing card.
+let CUT = null;
 const ACCENT = "#e5484d";
 const SITE = "http://showcase.local";
 
@@ -192,9 +178,9 @@ const TURNTABLE_HTML = `<!doctype html><html><head><meta charset="utf-8"><style>
 const fade = (t, a, d = 0.6) => Math.max(0, Math.min(1, (t - a) / d));
 const out = (t, a, d = 0.5) => 1 - fade(t, a, d);
 
-// The song's attribution, as its artist's terms ask (showcase-CLAIMS.md, Music): small, on the closing card.
+// The song's attribution, as its artist's terms ask (the cut's CLAIMS, Music): small, on the closing card.
 const CREDIT = (t) =>
-  `<div style="position:absolute;left:0;right:0;bottom:44px;text-align:center;font:400 20px 'IBM Plex Mono';color:#94a3b8;letter-spacing:0.03em;opacity:${fade(t, 2.6, 0.8)}">Song “Into the Night” by Creo, https://youtu.be/pTaMImXesvA</div>`;
+  `<div style="position:absolute;left:0;right:0;bottom:44px;text-align:center;font:400 20px 'IBM Plex Mono';color:#94a3b8;letter-spacing:0.03em;opacity:${fade(t, 2.6, 0.8)}">Song “${CUT.song.title}” by Creo, ${CUT.song.link}</div>`;
 
 /** The titles over a turntable shot at `t` seconds (the page styles them). */
 function titlesFor(shot, t, seconds) {
@@ -214,7 +200,7 @@ function titlesFor(shot, t, seconds) {
     return `<div class="shot" style="opacity:${fade(t, 0.4, 0.8)};transform:translateY(${(1 - fade(t, 0.4, 1.0)) * 24}px)"><img src="${SITE}/atlas-shot.jpg"></div>
       <div class="t closing" style="opacity:${fade(t, 1.4, 0.8)}">
         <h1><img src="${SITE}/flame.png">Raze <em>+</em> Atlas</h1>
-        <p style="opacity:${fade(t, 2.2, 0.8)}">prometheus-dynamics.ca</p></div>${MUSIC ? CREDIT(t) : ""}`;
+        <p style="opacity:${fade(t, 2.2, 0.8)}">prometheus-dynamics.ca</p></div>${CUT?.song ? CREDIT(t) : ""}`;
   }
   return "";
 }
@@ -298,7 +284,7 @@ function npuHtml(t) {
     barRow({ label: "With the accelerator", value: 1.87, max: 20.97, fig: (g) => `${num(1.87 * g, 2)} ms`, sub: "a frame", ours: true, at: 1.0, t }),
     barRow({ label: "On the board's CPU", value: 20.97, max: 20.97, fig: (g) => `${num(20.97 * g, 2)} ms`, sub: "a frame", ours: false, at: 1.3, t }),
   ].join("");
-  return `<div style="${PANEL};opacity:${fade(t, 0.05, 0.25) * out(t, BARS.boost * AUTHOR_BAR - 0.2, 0.2)}">
+  return `<div style="${PANEL};opacity:${fade(t, 0.05, 0.25) * out(t, 6 - 0.2, 0.2)}">
     <div style="font:600 64px/1.05 'IBM Plex Sans';color:#fff">AI on the plug-in accelerator</div>
     <div style="margin-top:6px;font:600 190px/1 'IBM Plex Mono';color:${ACCENT};letter-spacing:-0.02em">${fps}<span style="font-size:72px;color:#cbd5e1"> fps</span></div>
     ${bars}
@@ -308,13 +294,22 @@ function npuHtml(t) {
 // ---------------------------------------------------------------------------------------------------------------
 // The Atlas sections. Each runs on a fresh simulated world; `dir.beat` sets the caption.
 // ---------------------------------------------------------------------------------------------------------------
+/**
+ * The board's AprilTag pipeline really running (the app marks it so only on the board's word), its camera view under
+ * the simulated REBUILT camera. The simulated board's own feed is a test card: what the app draws of that card (its
+ * tag boxes, its rates) is hidden with it, as it says nothing of the picture shown. `controls`: keep the side panel.
+ */
+async function liveFeed(page, baseUrl, sim, { controls = false } = {}) {
+  await startLiveTags(page, baseUrl);
+  await page.addStyleTag({ content: ".annot-svg, .ml-svg, [data-stage-rates] { display: none !important; }" });
+  if (!controls) await page.locator('button[title="Collapse controls panel"]').first().click();
+  await mountSimCamera(page, sim, "apriltag");
+  await page.waitForTimeout(300);
+}
+
 const clickOpts = (extra = {}) => ({ zoom: 1.42, moveFrames: 22, preHoldFrames: 26, afterFrames: 10, revealFrames: 34, ...extra });
 
 const SECTIONS = [
-  { name: "open", kind: "turntable", shots: ["open"] },
-  { name: "hardware", kind: "turntable", shots: ["lens", "ports", "inside"] },
-  { name: "speed", kind: "turntable", shots: ["race"] },
-  { name: "boost", kind: "turntable", shots: ["npu"] },
   {
     name: "plug",
     kind: "atlas",
@@ -343,21 +338,45 @@ const SECTIONS = [
     kind: "atlas",
     title: "04 · SEE WHAT IT SEES",
     simMode: "apriltag",
+    drive: true,
     run: async (page, dir, baseUrl, sim) => {
-      await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=pipelines`);
-      await page.waitForSelector('[data-workspace="pipelines"] button:has-text("Models")', { timeout: 15000 });
-      await mountSimCamera(page, sim, "apriltag");
+      await liveFeed(page, baseUrl, sim);
       await dir.begin(700, 420);
       dir.beat(1, 3, "The live camera, every AprilTag found on the REBUILT field");
       await dir.holdFrames(80, { motion: true });
       dir.beat(2, 3, "Switch pipelines live: now game pieces and robots");
-      const activate = page.locator('[data-workspace="pipelines"] button', { hasText: /Activate/i }).first();
+      const activate = page.locator('[data-workspace="pipelines"] .pipe-list button', { hasText: /Activate/i }).first();
       await dir.focusAndClick(activate, "Activate", clickOpts({ revealFrames: 70, beforeClick: () => page.evaluate(() => window.__pdFrcSim?.switchMode("ai-models")) }));
       dir.beat(3, 3, "Open the graph, turn on the heatmap: every step's time per frame");
       await dir.focusAndClick(page.locator('[data-pipe-mode="graph"]'), "Graph", clickOpts({ revealFrames: 24 }));
       const heat = page.locator('[data-workspace="pipelines"] button', { hasText: /^Heat$/ }).first();
       await heat.waitFor({ state: "visible", timeout: 8000 }).catch(() => {});
       await dir.focusAndClick(heat, "Heatmap", clickOpts({ revealFrames: 90 }));
+    },
+  },
+  {
+    // The drop shot of PLUG IN TO POSE: the board's AprilTag pipeline running, its camera view as wide as the app
+    // makes it, the simulated robot driving in on the Hub while the view closes in.
+    name: "tags",
+    kind: "atlas",
+    title: "04 · SEE WHAT IT SEES",
+    simMode: "apriltag",
+    drive: true,
+    run: async (page, dir, baseUrl, sim) => {
+      await liveFeed(page, baseUrl, sim);
+      await page.locator("[data-side-collapse-btn]").first().click();
+      await page.waitForTimeout(500);
+      await dir.begin(1400, 780);
+      dir.beat(1, 1, "The live camera, every AprilTag found on the REBUILT field");
+      const view = await dir.boxOf(page.locator("canvas[data-pd-sim]").first());
+      const zoomTo = 1.5;
+      for (let i = 0; i < 342; i++) {
+        const u = Math.min(1, i / 150);
+        dir.curZoom = 1.04 + (zoomTo - 1.04) * u * u * (3 - 2 * u);
+        dir.curFx = view.x + view.width * 0.46;
+        dir.curFy = view.y + view.height * 0.44;
+        await dir.stepFrame({ motion: true });
+      }
     },
   },
   {
@@ -411,10 +430,9 @@ const SECTIONS = [
     kind: "atlas",
     title: "06 · DEPTH AND AI",
     simMode: "ai-models",
+    drive: true,
     run: async (page, dir, baseUrl, sim) => {
-      await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=pipelines`);
-      await page.waitForSelector('[data-workspace="pipelines"] button:has-text("Models")', { timeout: 15000 });
-      await mountSimCamera(page, sim, "apriltag");
+      await liveFeed(page, baseUrl, sim, { controls: true });
       await dir.begin(700, 420);
       dir.beat(2, 2, "Deploy an AI model to the camera, back to live detections");
       const models = page.locator('[data-workspace="pipelines"] button', { hasText: /^Models$/ }).first();
@@ -479,6 +497,76 @@ const SECTIONS = [
     },
   },
   {
+    // The board's add-ons (HeliOS docs/addons.md) on the simulated board's HeliOS store (atlas-sim-node `addons`).
+    name: "addons",
+    kind: "atlas",
+    title: "08 · STAY IN CONTROL",
+    realTime: true,
+    run: async (page, dir, baseUrl) => {
+      await simCall(baseUrl, "sim.node", { helios: true });
+      await simCall(baseUrl, "sim.node", { addons_showcase: true });
+      await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}`);
+      await page.waitForSelector('[data-ws="addons"]', { timeout: 15000 });
+      await page.locator('[data-ws="addons"]').click();
+      await page.locator('[data-panel="addons"] [data-addon="tag-logger"] [data-addon-icon="light"]').waitFor({ state: "visible", timeout: 15000 });
+      await page.waitForTimeout(600);
+      await dir.begin(720, 420);
+      dir.beat(1, 2, "Add-ons on the board: each with its state and its own page");
+      await dir.highlightHover(page.locator('[data-panel="addons"] [data-addon]').first(), "Add-ons", { zoom: 1.7, moveFrames: 16, holdFrames: 34, zoomOutAfter: false });
+      await dir.focusAndClick(page.locator('[data-addon="pipeline-slots"]'), "Open", clickOpts({ preHoldFrames: 8, revealFrames: 6 }));
+      dir.beat(2, 2, "Its page, drawn from what it declares: here, its slots");
+      const slots = page.locator('[data-addon-section="Slots"]').first();
+      await slots.waitFor({ state: "visible", timeout: 8000 });
+      await dir.highlightHover(slots, "Slots", { zoom: 1.36, moveFrames: 18, holdFrames: 24, zoomOutAfter: false });
+      const manual = slots.locator('[data-addon-row="1"] button', { hasText: /^Manual$/ }).first();
+      await dir.focusAndClick(manual, "Manual", clickOpts({ zoom: 1.5, moveFrames: 14, preHoldFrames: 8, afterFrames: 6, zoomOutAfter: false, revealFrames: 4 }));
+      await dir.holdFrames(16);
+    },
+  },
+  {
+    // Capture Diagnostics (HeliOS docs/diagnostics.md): helios-diagnostics on the simulated board, saved where the
+    // simulated person picks (sim.save_to).
+    name: "capture",
+    kind: "atlas",
+    title: "08 · STAY IN CONTROL",
+    realTime: true,
+    run: async (page, dir, baseUrl) => {
+      await simCall(baseUrl, "sim.node", { helios: true });
+      await simCall(baseUrl, "sim.save_to", { name: "bench-a-diagnostics.tar" });
+      await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}`);
+      // The outcome names the file it saved: this machine's folders are not for the video, so the line ends where
+      // the path starts (the app's own ellipsis), and the one part named for a thread is left out.
+      await page.addStyleTag({ content: '[data-capture-part="threads-root"] { display: none !important; }' });
+      await page.evaluate(() => {
+        new MutationObserver(() => {
+          const words = document.querySelector("[data-capture-words]");
+          const node = words && [...words.childNodes].find((n) => n.nodeType === 3 && n.data.includes(": /"));
+          if (!node || words.dataset.cut) return;
+          const range = document.createRange();
+          range.setStart(node, 0);
+          range.setEnd(node, node.data.indexOf(": /") + 1);
+          const scale = words.getBoundingClientRect().width / words.offsetWidth || 1;
+          const px = `${Math.ceil(range.getBoundingClientRect().width / scale) + 14}px`;
+          words.dataset.cut = "1";
+          words.style.setProperty("flex", `0 1 ${px}`, "important");
+          words.style.setProperty("max-width", px, "important");
+        }).observe(document.body, { childList: true, subtree: true, characterData: true });
+      });
+      for (const line of ["system: comm core ready", "camera: front camera streaming", "vision: AprilTag pipeline ready"])
+        await simCall(baseUrl, "sim.node", { log: line });
+      const button = page.locator("[data-board-actions] [data-capture-diagnostics]").first();
+      await button.waitFor({ state: "visible", timeout: 15000 });
+      await page.waitForTimeout(400);
+      await dir.begin(720, 420);
+      dir.beat(1, 1, "Capture Diagnostics: the board's state, checked and saved");
+      await dir.focusAndClick(button, "Capture Diagnostics", clickOpts({ preHoldFrames: 16, revealFrames: 8 }));
+      const done = page.locator('[data-capture-outcome][data-capture-phase="saved"]');
+      for (let i = 0; i < 200 && !(await done.count()); i++) await dir.holdFrames(3);
+      if (!(await done.count())) throw new Error("capture: the capture was not saved");
+      await dir.highlightHover(page.locator("[data-capture-outcome]").first(), "Every part checked", { zoom: 1.3, moveFrames: 16, holdFrames: 44, revealFrames: 16 });
+    },
+  },
+  {
     name: "slots",
     kind: "atlas",
     title: "08 · STAY IN CONTROL",
@@ -514,7 +602,6 @@ const SECTIONS = [
       else await dir.holdFrames(70);
     },
   },
-  { name: "close", kind: "turntable", shots: ["close"] },
 ];
 
 // Calls the simulated world of the bridge at `baseUrl` (as the e2e tests do).
@@ -568,8 +655,10 @@ async function snap(page, path, { omitBackground = false } = {}) {
   await page.screenshot({ path, type: "png", omitBackground });
 }
 
-async function recordTurntable(browser, turntableJs, section) {
-  const ctx = await browser.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 1, colorScheme: "dark" });
+/** Opens the turntable page (Atlas's studio scene and case model) for drawing shots. */
+async function openTurntable(browser, turntableJs) {
+  // Twice the size, so a close-up stays sharp.
+  const ctx = await browser.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 2, colorScheme: "dark" });
   await routeSite(ctx, turntableJs);
   const page = await ctx.newPage();
   const cdp = await ctx.newCDPSession(page);
@@ -578,28 +667,31 @@ async function recordTurntable(browser, turntableJs, section) {
   const err = await page.evaluate(() => window.__turntableError);
   if (err) throw new Error(`turntable: ${err}`);
   await page.evaluate(() => document.fonts.ready);
-  const framesDir = join(outRoot, "frames", section.name);
+  return { ctx, page, cdp };
+}
+
+/**
+ * Draws the span `from`..`to` (the shot's own authored seconds) of turntable shot `shot` in exactly `frames` frames:
+ * the shot is played as fast as its bars ask, its titles at the same time as its picture.
+ */
+async function renderShot(tt, { shot, from, to }, frames, outMp4, look) {
+  const { page, cdp } = tt;
+  const seconds = await page.evaluate((s) => window.__turntable.shots[s]?.seconds, shot);
+  if (!seconds) throw new Error(`no turntable shot ${shot}`);
+  if (!(from >= 0 && to <= seconds && to > from)) throw new Error(`${shot}: span ${from}-${to} is not within its ${seconds} s`);
+  const framesDir = join(outRoot, "frames", `shot-${shot}`);
   rmSync(framesDir, { recursive: true, force: true });
   mkdirSync(framesDir, { recursive: true });
-  let n = 0;
-  for (const shot of section.shots) {
-    // Shots are written against a 2 s bar; on a song they play at its bar (t stays in the shot's own seconds).
-    const seconds = await page.evaluate((s) => window.__turntable.shots[s].seconds, shot);
-    const scale = BAR / AUTHOR_BAR;
-    const frames = Math.round(seconds * scale * FPS);
-    for (let i = 0; i < frames; i++) {
-      const t = i / FPS / scale;
-      await page.evaluate(([s, tt, html]) => window.__turntable.renderAt(s, tt, html), [shot, t, titlesFor(shot, t, seconds)]);
-      const { data } = await cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 94 });
-      writeFileSync(join(framesDir, `frame_${String(n++).padStart(5, "0")}.jpg`), Buffer.from(data, "base64"));
-    }
+  for (let i = 0; i < frames; i++) {
+    const t = from + ((to - from) * i) / frames;
+    await page.evaluate(([s, tt2, html]) => window.__turntable.renderAt(s, tt2, html), [shot, t, titlesFor(shot, t, seconds)]);
+    const { data } = await cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 94 });
+    writeFileSync(join(framesDir, `frame_${String(i).padStart(5, "0")}.jpg`), Buffer.from(data, "base64"));
   }
-  await ctx.close();
-  const outMp4 = join(sectionsDir, `${section.name}.mp4`);
   execFileSync("ffmpeg", ["-y", "-v", "error", "-framerate", String(FPS), "-i", join(framesDir, "frame_%05d.jpg"),
-    "-c:v", "libx264", "-preset", "medium", "-crf", "12", "-pix_fmt", "yuv420p", "-r", String(FPS), outMp4]);
+    "-vf", look, "-c:v", "libx264", "-preset", "medium", "-crf", "12", "-pix_fmt", "yuv420p", "-r", String(FPS), outMp4]);
   if (!keepFrames) rmSync(framesDir, { recursive: true, force: true });
-  return { name: section.name, frames: n, seconds: n / FPS, mp4: outMp4 };
+  return { speed: (to - from) / (frames / FPS) };
 }
 
 async function recordAtlas(browser, studioPage, simBundleJs, section) {
@@ -613,6 +705,10 @@ async function recordAtlas(browser, studioPage, simBundleJs, section) {
   // Every Atlas section runs on the clean showcase world: healthy devices only, nothing in other states.
   const bridge = await startBridge(dataDir, section.scene ?? "showcase");
   const ctx = await browser.newContext({ viewport: { width: CSS_W, height: CSS_H }, deviceScaleFactor: DSF, colorScheme: "dark" });
+  // sim-frc-camera.mjs: the simulated camera says it is one, with no figures of its own, and (drive) moves.
+  await ctx.addInitScript((promo) => {
+    window.__pdPromo = promo;
+  }, { drive: Boolean(section.drive) });
   const page = await ctx.newPage();
   const cdp = await ctx.newCDPSession(page);
   const dir = new DeterministicDirector(page, cdp, framesDir, {
@@ -663,94 +759,234 @@ function probeSeconds(mp4) {
   return Number(s.trim());
 }
 
-/** Fits a section to `frames` frames: played 0.8 to 1.8 times as fast, then held on its last frame or cut there. */
-function onBeat(name, frames) {
-  const src = join(sectionsDir, `${name}.mp4`);
-  const want = frames / FPS;
-  const have = probeSeconds(src);
-  const speed = Math.min(1.8, Math.max(0.8, have / want));
-  const outMp4 = join(sectionsDir, `${name}.beat.mp4`);
-  execFileSync("ffmpeg", ["-y", "-v", "error", "-i", src, "-vf", `setpts=PTS/${speed.toFixed(4)},fps=${FPS},tpad=stop_mode=clone:stop_duration=${want}`,
+// How much faster or slower than recorded an Atlas section may be played to fill its bars; outside this the cut's
+// description is refused, never quietly held or cut.
+const REC_SPEED = [0.75, 2.0];
+
+/** Fits the span `from`..`to` (seconds, default the whole) of recorded section `rec` to exactly `frames` frames. */
+function fitRec({ rec, from = 0, to }, frames, outMp4, look) {
+  const src = join(sectionsDir, `${rec}.mp4`);
+  if (!existsSync(src)) throw new Error(`section ${rec} is not recorded (--only ${rec})`);
+  const end = to ?? probeSeconds(src);
+  const have = end - from;
+  const speed = have / (frames / FPS);
+  if (speed < REC_SPEED[0] || speed > REC_SPEED[1]) {
+    throw new Error(`${rec}: ${have.toFixed(2)} s into ${(frames / FPS).toFixed(2)} s is ${speed.toFixed(2)}x, outside ${REC_SPEED.join("-")}x: give it other bars`);
+  }
+  execFileSync("ffmpeg", ["-y", "-v", "error", "-ss", from.toFixed(4), "-t", have.toFixed(4), "-i", src,
+    "-vf", `setpts=PTS/${speed.toFixed(5)},fps=${FPS},tpad=stop_mode=clone:stop_duration=1,${look}`,
     "-frames:v", String(frames), "-c:v", "libx264", "-preset", "medium", "-crf", "12", "-pix_fmt", "yuv420p", outMp4]);
-  return { outMp4, speed, have, want };
+  return { speed };
 }
 
 /**
- * The cut: each section on its bars, joined by hard cuts on the bar lines. With a song, the bar lines are its own
- * downbeats (frame-rounded from the excerpt's start, so rounding never adds up), and the song is laid under it from
- * its excerpt's first downbeat: a 0.3 s fade in, the last bar faded out, loudness to -14 LUFS (the level YouTube
- * plays at). A copy without audio is kept beside it.
+ * How a shot moves with the song: the picture punches in a little on the cut and eases back, a figure shot (the
+ * turntable's) pulses on each bar line inside it (`pulses`, frames from its start), and the drop opens out of white.
+ * Drawn at twice the size, so the moving picture stays smooth.
  */
-function cut(order) {
-  let bar = 0;
-  const parts = order.map((n) => {
-    const from = Math.round(barAt(bar) * FPS);
-    bar += BARS[n];
-    const frames = Math.round(barAt(bar) * FPS) - from;
-    return { n, ...onBeat(n, frames) };
+function lookOf({ pulses, drop, frames, view, drift }) {
+  const hit = (at, amp) => `${amp}*gte(on\\,${at})*exp(-(on-${at})/7)`;
+  const punch = ["1", hit(0, drop ? 0.07 : 0.03), ...pulses.map((f) => hit(f, 0.012))].join("+");
+  // The camera: from where a close-up's `view` starts to where it ends ([x, y, zoom], the point in the middle of the
+  // picture), or the whole picture, slowly nearer.
+  const [x0, y0, z0, x1, y1, z1] = view ?? [W / 2, H / 2, 1, W / 2, H / 2, drift ? 1.03 : 1];
+  const going = (u, v) => `(${u}+${((v - u) / frames).toFixed(6)}*on)`;
+  const zoom = `${going(z0, z1)}*(${punch})`;
+  return `scale=3840:2160:flags=bicubic,zoompan=z=${zoom}:x=${going(x0 * 2, x1 * 2)}-iw/zoom/2:y=${going(y0 * 2, y1 * 2)}-ih/zoom/2:d=1:s=${W}x${H}:fps=${FPS}${drop ? ",fade=t=in:st=0:d=0.22:color=white" : ""}`;
+}
+
+/** Where each shot of `cut` starts, in bars, and the drop shot's bar; refused unless whole where it must be. */
+function planOf(name, cut) {
+  let at = 0;
+  let drop = null;
+  const shots = cut.shots.map((s) => {
+    if (!(s.bars > 0) || !Number.isInteger(s.bars * 2)) throw new Error(`${name}: ${s.shot ?? s.rec} has ${s.bars} bars (whole or half only)`);
+    if (s.drop) {
+      if (drop !== null || !Number.isInteger(at)) throw new Error(`${name}: one drop, on a whole bar`);
+      drop = at;
+    }
+    const p = { ...s, at };
+    at += s.bars;
+    return p;
   });
-  for (const p of parts) console.log(`  ${p.n}: ${p.have.toFixed(1)} s at ${p.speed.toFixed(2)}x -> ${BARS[p.n]} bars (${p.want.toFixed(3)} s)`);
-  const list = join(sectionsDir, "beat-list.txt");
+  if (drop === null) throw new Error(`${name}: no shot takes the drop`);
+  if (!Number.isInteger(at)) throw new Error(`${name}: ${at} bars in all (whole bars only)`);
+  return { shots, bars: at, drop };
+}
+
+/**
+ * Builds cut `name` (showcase-cuts.mjs) on its song. The bar lines are the song's own downbeats (half bars halfway
+ * between two), frame-rounded from the excerpt's start so rounding never adds up; the song is laid under it from its
+ * excerpt's first downbeat: a 0.3 s fade in, the last bar faded out, one gain to -14 LUFS (the level YouTube plays
+ * at, less where the true peak would pass -1 dBTP). Beside it: a copy with no audio, and a 720p copy.
+ */
+async function buildCut(name, browser, turntableJs) {
+  const cut = CUTS[name];
+  CUT = cut;
+  const plan = planOf(name, cut);
+  const dir = join(outRoot, "promo", name);
+  const partsDir = join(dir, "parts");
+  rmSync(partsDir, { recursive: true, force: true });
+  mkdirSync(partsDir, { recursive: true });
+  const musicJson = join(dir, "music.json");
+  execFileSync("python3", [join(__dirname, "showcase-music.py"), cut.song.file, String(plan.bars), String(plan.drop), musicJson], { stdio: "inherit" });
+  const M = JSON.parse(readFileSync(musicJson, "utf8"));
+  const barAt = (x) => {
+    const i = Math.min(Math.floor(x), M.downbeats.length - 2);
+    return M.downbeats[i] + (x - i) * (M.downbeats[i + 1] - M.downbeats[i]);
+  };
+  console.log(`${name}: "${cut.song.title}", ${M.tempo} BPM (tracker ${M.tracker_tempo}), a bar every ${M.bar_s} s, ${plan.bars} bars; excerpt ${M.start_s}-${M.end_s} s of the song, its drop (+${M.drop_rise_db} dB) ${M.drop_s} s in`);
+
+  const tt = await openTurntable(browser, turntableJs);
+  const parts = [];
+  try {
+    for (const [i, s] of plan.shots.entries()) {
+      const from = Math.round(barAt(s.at) * FPS);
+      const frames = Math.round(barAt(s.at + s.bars) * FPS) - from;
+      const label = s.shot ? `${s.shot} ${s.from}-${s.to}${s.view ? " close" : ""}` : `${s.rec}${s.from !== undefined || s.to !== undefined ? ` ${s.from ?? 0}-${s.to ?? "end"}` : ""}`;
+      const outMp4 = join(partsDir, `${String(i).padStart(2, "0")}-${s.shot ?? s.rec}.mp4`);
+      const pulses = [];
+      if (s.shot) for (let b = Math.floor(s.at) + 1; b < s.at + s.bars; b++) pulses.push(Math.round(barAt(b) * FPS) - from);
+      const look = lookOf({ pulses, drop: s.drop, frames, view: s.view, drift: Boolean(s.shot) });
+      const { speed } = s.shot ? await renderShot(tt, s, frames, outMp4, look) : fitRec(s, frames, outMp4, look);
+      parts.push({ outMp4, label, from, frames, speed, bars: s.bars, drop: s.drop });
+      console.log(`  ${(from / FPS).toFixed(2).padStart(6)} s  ${label.padEnd(18)} ${String(s.bars).padStart(4)} bars  ${(frames / FPS).toFixed(2)} s at ${speed.toFixed(2)}x${s.drop ? "  <- the drop" : ""}`);
+    }
+  } finally {
+    await tt.ctx.close();
+  }
+  const dropPart = parts.find((p) => p.drop);
+  const list = join(partsDir, "list.txt");
   writeFileSync(list, parts.map((p) => `file '${p.outMp4}'`).join("\n"));
-  const silent = join(outRoot, "showcase-silent.mp4");
+  const silent = join(dir, `${name}-silent.mp4`);
   execFileSync("ffmpeg", ["-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", list,
     "-c:v", "libx264", "-preset", "slow", "-crf", "16", "-profile:v", "high", "-pix_fmt", "yuv420p", "-r", String(FPS),
     "-movflags", "+faststart", "-an", silent]);
   const seconds = probeSeconds(silent);
-  if (!MUSIC) {
-    const outMp4 = join(outRoot, "showcase.mp4");
-    copyFileSync(silent, outMp4);
-    return { outMp4, seconds };
-  }
-  const outMp4 = join(outRoot, "showcase.mp4");
-  const fadeOut = Math.max(0, seconds - BAR);
-  const fades = `afade=t=in:st=0:d=0.3,afade=t=out:st=${fadeOut.toFixed(3)}:d=${BAR.toFixed(3)}`;
-  const excerpt = ["-ss", MUSIC.start_s.toFixed(4), "-t", seconds.toFixed(4), "-i", MUSIC.song];
-  // Loudness: one gain for the whole excerpt, so the build stays quieter than the drop (loudnorm adapts its gain, and
-  // falls back to that even in its linear mode when the peaks do not allow the target). The gain takes it to -14 LUFS,
-  // the level YouTube plays at, or less where the true peak would pass -1 dBTP.
+  const bar = M.bar_s;
+  const fades = `afade=t=in:st=0:d=0.3,afade=t=out:st=${Math.max(0, seconds - bar).toFixed(3)}:d=${bar.toFixed(3)}`;
+  const excerpt = ["-ss", M.start_s.toFixed(4), "-t", seconds.toFixed(4), "-i", cut.song.file];
   const measured = spawnSync("ffmpeg", ["-hide_banner", "-nostats", ...excerpt, "-af", `${fades},loudnorm=print_format=json`, "-f", "null", "-"], { encoding: "utf8" }).stderr;
   const m = JSON.parse(measured.match(/\{[^{}]*"input_i"[^{}]*\}/)[0]);
   const gain = Math.min(-14 - Number(m.input_i), -1 - Number(m.input_tp));
   console.log(`  audio: ${m.input_i} LUFS, true peak ${m.input_tp} dBTP; gain ${gain.toFixed(2)} dB`);
-  const norm = `volume=${gain.toFixed(2)}dB`;
+  const outMp4 = join(dir, `${name}.mp4`);
   execFileSync("ffmpeg", ["-y", "-v", "error", "-i", silent, ...excerpt,
-    "-filter_complex", `[1:a]${fades},${norm},aresample=48000[a]`,
+    "-filter_complex", `[1:a]${fades},volume=${gain.toFixed(2)}dB,aresample=48000[a]`,
     "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "320k", "-shortest", "-movflags", "+faststart", outMp4]);
-  return { outMp4, seconds: probeSeconds(outMp4) };
+  const small = join(dir, `${name}-720p.mp4`);
+  execFileSync("ffmpeg", ["-y", "-v", "error", "-i", outMp4, "-vf", "scale=1280:720:flags=lanczos",
+    "-c:v", "libx264", "-preset", "slow", "-crf", "18", "-profile:v", "high", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", small]);
+  if (!keepFrames) rmSync(partsDir, { recursive: true, force: true });
+  const info = { name, song: cut.song, music: M, gain, seconds: probeSeconds(outMp4), dropAt: dropPart.from / FPS, parts: parts.map(({ outMp4: _o, ...p }) => p) };
+  writeFileSync(join(dir, "cut.json"), JSON.stringify(info, null, 1));
+  writeFileSync(join(dir, "CLAIMS.md"), claimsFor(name, cut, info));
+  console.log(`${name}: ${outMp4} (${info.seconds.toFixed(2)} s), the drop at ${info.dropAt.toFixed(3)} s (song ${M.drop_s} s from the excerpt's start)`);
+  return info;
+}
+
+/** The cut's CLAIMS.md: its music and timing, then each sourced claim of showcase-CLAIMS.md that its shots show. */
+function claimsFor(name, cut, info) {
+  const shared = readFileSync(join(__dirname, "showcase-CLAIMS.md"), "utf8");
+  const sectionOf = (head) => {
+    const m = shared.match(new RegExp(`## ${head}\\n([\\s\\S]*?)(?=\\n## |$)`));
+    return m ? m[1].trim() : "";
+  };
+  const has = (f) => cut.shots.some(f);
+  const shotSpan = (from, to) => has((s) => s.shot === "race" && s.from < to && s.to > from);
+  const recs = new Set(cut.shots.filter((s) => s.rec).map((s) => s.rec));
+  // A recorded section's captions, from its own run (dir.beat calls).
+  const captions = new Set();
+  for (const sec of SECTIONS.filter((x) => recs.has(x.name))) {
+    for (const m of sec.run.toString().matchAll(/beat\(\d+, \d+, "([^"]+)"\)/g)) captions.add(m[1]);
+  }
+  const numbers = sectionOf("Numbers").split("\n");
+  const keepNumber = (row) => {
+    const where = row.split("|")[2] ?? "";
+    if (/Hardware/.test(where)) return has((s) => ["lens", "ports", "inside"].includes(s.shot));
+    if (/first race/.test(where)) return shotSpan(0, 8);
+    if (/second race/.test(where)) return shotSpan(8, 12);
+    if (/Boost/.test(where)) return has((s) => s.shot === "npu");
+    return false;
+  };
+  const intro = numbers.filter((l) => !l.startsWith("|")).join("\n").trim();
+  const numberRows = numbers.filter((l) => l.startsWith("| ") && !l.startsWith("| On screen") && keepNumber(l));
+  // The titles: the opening's tagline, the closing card's address.
+  if (has((s) => s.shot === "open")) captions.add("Vision that just works.");
+  const statementRows = sectionOf("Statements").split("\n").filter((l) => {
+    const q = l.match(/^\| "([^"]+)"/);
+    return (q && captions.has(q[1])) || (l.startsWith("| prometheus-dynamics.ca") && has((s) => s.shot === "close"));
+  });
+  const missing = [...captions].filter((c) => !statementRows.some((l) => l.includes(`"${c}"`)));
+  if (missing.length) throw new Error(`${name}: captions with no source in showcase-CLAIMS.md: ${missing.join(" | ")}`);
+  const M = info.music;
+  const song = cut.song;
+  const shotLines = info.parts.map((p) => `| ${(p.from / FPS).toFixed(2)} s | ${p.label} | ${p.bars} | ${(p.frames / FPS).toFixed(2)} s | ${p.speed.toFixed(2)}x |${p.drop ? " the drop |" : " |"}`);
+  return `# ${name}: what it claims, and where each claim comes from
+
+The cut \`${name}\` of \`apps/docs/scripts/showcase-cuts.mjs\`, built by \`capture-showcase.mjs --cut ${name}\`. Every number
+and statement it shows is listed below with its source; a claim with no source does not go in the video. Paths are
+in the Atlas repository at the commit the cut was built from.
+
+## Music
+
+Song "${song.title}" by Creo, ${song.link}. The grant relied on is the clause in that song's own YouTube video, read
+there on ${song.read}:
+
+> ${grantOf(song)}
+
+Creo's own FAQ (http://faq.creo-music.com, read on 2026-12-10) says the same of monetized YouTube videos and lists
+this song. Creo's Bandcamp page for it shows "all rights reserved", so the clause is the grant, and **it covers
+YouTube only**: anywhere else takes the silent copy, or Creo's leave.
+
+- The closing card carries the attribution, small. **Whoever uploads the video puts the same line in its
+  description:** Song "${song.title}" by Creo, ${song.link}
+- The audio is the user's purchased FLAC (\`${song.file}\`), read in place.
+- \`${name}-silent.mp4\` is the same cut with no audio, for uses the terms do not cover.
+
+## Timing
+
+${M.tempo} BPM from the song's bars (the beat tracker: ${M.tracker_tempo}), a bar every ${M.bar_s} s. The excerpt is
+${M.start_s} s to ${M.end_s} s of the song (${M.bars} bars); its drop, the first of four full-level bars after the
+deepest build (+${M.drop_rise_db} dB), is ${M.drop_s} s into the excerpt, ${(M.start_s + M.drop_s).toFixed(2)} s into the song.
+The drop shot's first frame is at ${info.dropAt.toFixed(3)} s. Every cut lands on one of the song's downbeats or half-bar
+lines (frame-rounded); the audio fades in over 0.3 s and out over the last bar, with one gain of ${info.gain.toFixed(2)} dB
+(to -14 LUFS, less where the true peak would pass -1 dBTP). Length ${info.seconds.toFixed(2)} s.
+
+| Starts | Shot | Bars | Length | Played at | |
+|---|---|---|---|---|---|
+${shotLines.join("\n")}
+
+${numberRows.length ? `## Numbers\n\n${intro}\n\nThese figures are from that recorded run and Eidos revision; they are not restated as current.\n\n| On screen | Where | Source |\n|---|---|---|\n${numberRows.join("\n")}\n\n` : ""}${statementRows.length ? `## Statements\n\n| On screen | Source |\n|---|---|\n${statementRows.join("\n")}\n\n` : ""}${recs.size ? `## What the app screens show\n\n${sectionOf("What the app screens show")}\n\n` : ""}## Not shown
+
+${sectionOf("Not shown")}
+`;
 }
 
 async function main() {
   mkdirSync(sectionsDir, { recursive: true });
-  const simBundleJs = buildSimFrcBundle();
   const turntableJs = buildTurntable();
-  const browser = await chromium.launch({ headless: true, args: ["--use-gl=angle", "--use-angle=gl", "--enable-webgl", "--ignore-gpu-blocklist"] });
-  const studioCtx = await browser.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 1, colorScheme: "dark" });
-  await routeSite(studioCtx, turntableJs);
-  const studioPage = await studioCtx.newPage();
-  await studioPage.goto(`${SITE}/blank.html`);
-  console.log(`hardware GPU: ${(await verifyHardwareGpu(studioPage)).renderer}`);
-
-  const results = [];
+  const browser = await chromium.launch({ headless: true, args: ["--use-gl=angle", "--use-angle=gl-egl", "--enable-webgl", "--ignore-gpu-blocklist"] });
   try {
-    for (const section of recut ? [] : SECTIONS) {
-      if (only && !only.has(section.name)) continue;
-      const t0 = Date.now();
-      console.log(`> ${section.name}`);
-      const r = section.kind === "turntable" ? await recordTurntable(browser, turntableJs, section) : await recordAtlas(browser, studioPage, simBundleJs, section);
-      results.push(r);
-      console.log(`  ${r.name}: ${r.frames} frames, ${r.seconds.toFixed(1)} s (${((Date.now() - t0) / 1000).toFixed(0)} s to record)`);
+    const studioCtx = await browser.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 1, colorScheme: "dark" });
+    await routeSite(studioCtx, turntableJs);
+    const studioPage = await studioCtx.newPage();
+    await studioPage.goto(`${SITE}/blank.html`);
+    console.log(`hardware GPU: ${(await verifyHardwareGpu(studioPage)).renderer}`);
+    if (only || cutNames.length === 0) {
+      const simBundleJs = buildSimFrcBundle();
+      for (const section of SECTIONS) {
+        if (only && !only.has(section.name)) continue;
+        const t0 = Date.now();
+        console.log(`> ${section.name}`);
+        const r = await recordAtlas(browser, studioPage, simBundleJs, section);
+        console.log(`  ${r.name}: ${r.frames} frames, ${r.seconds.toFixed(1)} s (${((Date.now() - t0) / 1000).toFixed(0)} s to record)`);
+      }
     }
+    for (const n of cutNames) await buildCut(n, browser, turntableJs);
   } finally {
     await browser.close();
   }
-  const order = SECTIONS.map((s) => s.name).filter((n) => existsSync(join(sectionsDir, `${n}.mp4`)));
-  console.log(MUSIC
-    ? `music: ${MUSIC.song}, ${BPM} BPM, a bar every ${BAR} s; excerpt ${MUSIC.start_s}-${MUSIC.end_s} s, the drop ${MUSIC.drop_s} s in (+${MUSIC.drop_rise_db} dB)`
-    : `beat grid: ${BPM} BPM, a bar every ${BAR} s (no music)`);
-  const { outMp4, seconds } = cut(order);
-  copyFileSync(join(__dirname, "showcase-CLAIMS.md"), join(outRoot, "CLAIMS.md"));
-  console.log(`showcase: ${outMp4} (${seconds.toFixed(1)} s, sections ${order.join(", ")})`);
 }
 
 main().catch((e) => {

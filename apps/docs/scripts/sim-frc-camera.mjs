@@ -440,6 +440,13 @@ function createUnifiedCameraScene(cadField, initialOverlayMode = "apriltag") {
       const cy = 0.96;
       const cz = 5.20;
       camera.position.set(cx, cy, cz);
+      if (window.__pdFrcSim?.drive) {
+        // The promos (capture-showcase.mjs): this robot drives an arc in on the Hub.
+        const near = Math.min(1, t / 5);
+        const dist = 3.5 - 1.15 * near * near * (3 - 2 * near);
+        const az = 0.34 + 0.4 * Math.sin(t * 0.85);
+        camera.position.set(5.2 + Math.cos(az) * dist, 1.02 - 0.1 * near, 4.18 + Math.sin(az) * dist);
+      }
       camera.lookAt(5.20, 0.68, 4.18);
       camera.updateMatrixWorld();
 
@@ -532,7 +539,7 @@ function createUnifiedCameraScene(cadField, initialOverlayMode = "apriltag") {
         }
 
         ctx.font = '600 10.5px "JetBrains Mono", ui-monospace, monospace';
-        const hudTxt = showOverlay
+        const hudTxt = window.__pdFrcSim?.plain ? PLAIN_HUD : showOverlay
           ? "raze-front · 1280×800 @ 120 FPS · 3 AprilTags · 1.8 ms"
           : "raze-front · 1280×800 @ 120 FPS · RAW SENSOR FEED";
         const hw = ctx.measureText(hudTxt).width + 28;
@@ -593,7 +600,8 @@ function createUnifiedCameraScene(cadField, initialOverlayMode = "apriltag") {
             ctx.stroke();
 
             ctx.font = '700 11px "JetBrains Mono", ui-monospace, monospace';
-            const tw = ctx.measureText(item.label).width + 12;
+            const label = window.__pdFrcSim?.plain ? item.label.split(" ")[0] : item.label;
+            const tw = ctx.measureText(label).width + 12;
             ctx.fillStyle = "rgba(8, 12, 18, 0.90)";
             ctx.strokeStyle = item.color;
             ctx.lineWidth = 1.2;
@@ -602,12 +610,12 @@ function createUnifiedCameraScene(cadField, initialOverlayMode = "apriltag") {
             ctx.fill();
             ctx.stroke();
             ctx.fillStyle = "#f8fafc";
-            ctx.fillText(item.label, minX + 6, Math.max(36, minY - 22) + 13);
+            ctx.fillText(label, minX + 6, Math.max(36, minY - 22) + 13);
           }
         }
 
         ctx.font = '600 10.5px "JetBrains Mono", ui-monospace, monospace';
-        const hudTxt = "YOLOv8n INT8 · NEON · H2D 0.2ms · Invoke 4.1ms · 120 FPS";
+        const hudTxt = window.__pdFrcSim?.plain ? PLAIN_HUD : "YOLOv8n INT8 · NEON · H2D 0.2ms · Invoke 4.1ms · 120 FPS";
         const hw = ctx.measureText(hudTxt).width + 28;
         ctx.fillStyle = "rgba(9, 12, 18, 0.84)";
         ctx.beginPath();
@@ -1098,7 +1106,7 @@ function createCharucoScene() {
 
       // HUD pill
       ctx.font = '600 10.5px "JetBrains Mono", ui-monospace, monospace';
-      const txt = `ChArUco 9×6 · 40/40 corners · ${st.coveredZones.size}/9 zones · 0.21 px RMS`;
+      const txt = window.__pdFrcSim?.plain ? PLAIN_HUD : `ChArUco 9×6 · 40/40 corners · ${st.coveredZones.size}/9 zones · 0.21 px RMS`;
       const tw = ctx.measureText(txt).width + 28;
       ctx.fillStyle = "rgba(9, 12, 18, 0.86)";
       ctx.beginPath();
@@ -1114,8 +1122,13 @@ function createCharucoScene() {
   };
 }
 
+// What the promos' feed says of itself (`plain`): no figure the simulation made up, and no text of the app rewritten.
+const PLAIN_HUD = "simulated camera";
+
 class FrcSimController {
   constructor() {
+    this.plain = Boolean(window.__pdPromo);
+    this.drive = Boolean(window.__pdPromo?.drive);
     this.mode = null;
     this.sceneObj = null;
     this.renderer = null;
@@ -1267,7 +1280,7 @@ class FrcSimController {
       );
       const showOverlay = !ovBtn || !/^Raw$/i.test((ovBtn.textContent || "").trim());
 
-      const ioPane = document.querySelector("[data-pipeline-simple-io]");
+      const ioPane = this.plain ? null : document.querySelector("[data-pipeline-simple-io]");
       if (ioPane) {
         ioPane.querySelectorAll("div, p, span, button").forEach((el) => {
           if (el.children.length > 0) return;
@@ -1319,7 +1332,7 @@ class FrcSimController {
         ws.querySelectorAll("[data-depth-standby]").forEach((el) => {
           el.style.display = "none";
         });
-        ws.querySelectorAll("[data-depth-hud] .faint").forEach((el) => {
+        if (!this.plain) ws.querySelectorAll("[data-depth-hud] .faint").forEach((el) => {
           if ((el.textContent || "").includes("Depth: 0 pts")) {
             el.textContent = "Depth: 30,000 pts (60f) · Landmarks: 184 · Rings: 0.5 / 1 / 2 / 3 m";
           }
