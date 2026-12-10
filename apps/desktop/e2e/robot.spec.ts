@@ -109,8 +109,14 @@ for (const colorScheme of ["light", "dark"] as const) {
       // the hardware read's 1 to 2 nor a burst of frames that reached the page together.
       const rate = async () =>
         Number((await imu.locator(".imu-head .chip").textContent())?.match(/(\d+) Hz/)?.[1] ?? 0);
-      await expect.poll(rate, SETTLE).toBeGreaterThanOrEqual(48);
-      expect(await rate()).toBeLessThanOrEqual(55);
+      // Waited for, not read once: the chip counts over the samples' last 2 s, and until it has them a few samples the
+      // loaded node gave late read a few hertz over (56, 2026-12-10).
+      await expect
+        .poll(async () => {
+          const hz = await rate();
+          return hz >= 48 && hz <= 55;
+        }, SETTLE)
+        .toBe(true);
       // Its tilt shows as an angle well away from level on roll or pitch.
       await expect
         .poll(async () => {
