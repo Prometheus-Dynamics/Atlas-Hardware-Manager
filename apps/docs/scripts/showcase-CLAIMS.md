@@ -8,11 +8,14 @@ app and the web docs both show.
 
 ## Numbers
 
-**Provisional: the speed races.** The race rows are the docs benchmark page's as it stands. Eidos reported on
-2026-12-09 that the page's Raze rows ("Eidos e175f00a vs NAPA v0.6.2 on identical 4-tag synthetic PGM frames") cannot
-be rerun: their frames and generator were not recorded. Eidos is measuring replacement rows on named, recorded frames
-(Raze and SystemCore; NAPA v0.6.2, OpenCV 5.0.0, AprilTag 3.4.5). Under the coordinator's ruling the races stay as
-"from the docs page" until those rows arrive, and the video is not final until they replace these.
+**The speed races** come from one recorded run: Eidos's comparison table, Eidos dev `983e9698`,
+`/mnt/nvme-wd/agy/lab/eidos-kit/RESULTS.md` (2026-12-10 UTC), the same rows as the docs Vision Benchmarks page's
+"Raze #2 · SystemCore" profile. Frames 1280 × 800: NAPA v0.6.2's corpus, seed 2468, all 20 scenarios, 200 frames, 371
+tags, `frames.raw` sha256 `b338295c3d9a62d0d614d33753e1d252d144711f725ddac4c9d3985586f277ad`. CPU 3, one thread; AVG is
+round 1; fps is RESULTS.md's "fps @AVG". Command: `run-kit.sh $PWD/bin FRAMES OUT 3 2` (with `LOCK=/run/lock/raze-gpu.lock`
+on the Raze), scored by `kit_table.py`. Every bar is detection + pose; NAPA has no pose, so it is not raced, and its
+detection-only figure is shown beside Eidos's as a near tie. The earlier rows ("Eidos e175f00a … 4-tag synthetic PGM
+frames", and the desktop race) could not be rerun and are gone from the video and the page.
 
 | On screen | Where | Source |
 |---|---|---|
@@ -21,12 +24,12 @@ be rerun: their frames and generator were not recorded. Eidos is measuring repla
 | 100 Mbps Ethernet with passive PoE | Hardware, RJ45 callout | `apps/docs/src/pages/hardware.ts:57` |
 | 2× locking USB-C · 1× USB-A | Hardware, USB callout | `apps/docs/src/pages/hardware.ts:58` |
 | 9-axis IMU | Hardware, inside callout | `apps/docs/src/pages/hardware.ts:52` ("Integrated 9-axis IMU (accelerometer, gyroscope, magnetometer)") |
-| AprilTags at 120 fps, every frame | Speed, first race headline | Raze #2 board round, HeliOS dev.1221: "apriltag 120.0/120.0" (`/mnt/nvme-wd/agy/lab/coord/log.md:782`, 2026-12-09). |
-| Raze, one core, 1280 × 800: Eidos 1,440 fps (0.69 ms), NAPA v0.6.2 px 22 1,210 fps (0.83 ms), px 16 497 fps (2.01 ms); "2.9× NAPA px 16 · 1.19× px 22" | Speed, first race | Docs, Vision Benchmarks, Raze target, 1280 × 800 row: `apps/docs/src/benchmarks.ts:72-75` (Eidos Full 1,439.6 FPS 0.69 ms; NAPA px=22 1,210.4 FPS 0.83 ms; px=16 497.4 FPS 2.01 ms) and its speed-up line `:70` ("1.19× vs NAPA-22 · 2.89× vs NAPA-16"). |
-| "The same detector on a desktop PC"; x86-64 workstation, one core, 1280 × 800: Eidos 2,860 fps (0.35 ms), NAPA px 22 2,276 fps (0.44 ms), OpenCV 4.13 152 fps (6.58 ms); "18.8× OpenCV" | Speed, second race | Docs, Vision Benchmarks, x86_64 reference target, 1280 × 800 row (`apps/docs/src/benchmarks.ts`, `:295-298`: Eidos Full 2,860.1 FPS 0.35 ms; NAPA px=22 2,276.2 FPS 0.44 ms; OpenCV 4.13 152.0 FPS 6.58 ms). 2,860.1 / 152.0 = 18.8. "Desktop PC" is the docs' x86_64 workstation reference. |
+| "Tags and their pose in 1.24 ms" | Speed, first race headline | RESULTS.md, raze2, corpus-1280x800, "Eidos + pose": AVG 1.241 ms. |
+| Raze, one core, 1280 × 800, same frames: Eidos + pose 805 fps (1.24 ms), AprilTag 3.4.5 + pose 21 fps (48.05 ms), OpenCV 5.0.0 + pose 13 fps (78.43 ms); "39× AprilTag 3.4.5 · 63× OpenCV 5.0.0" | Speed, first race | RESULTS.md, raze2, corpus-1280x800: "Eidos + pose" 1.241 ms, 805 fps; "AprilTag 3.4.5 + estimate_tag_pose" 48.051 ms, 21 fps; "OpenCV 5.0.0 ArUco + solvePnP IPPE_SQUARE" 78.430 ms, 13 fps. 48.051 / 1.241 = 38.7; 78.430 / 1.241 = 63.2. |
+| "Detection alone, no pose: NAPA v0.6.2 1.14 ms · Eidos 1.19 ms" | Speed, first race, under the badge | RESULTS.md headline, 1280x800, Raze #2: NAPA v0.6.2 (no pose) 1.14; Eidos 1.19. |
+| "The same detectors on SystemCore"; SystemCore, one core, 1280 × 800, same frames: Eidos + pose 829 fps (1.21 ms), AprilTag 3.4.5 + pose · its stock library 21 fps (46.53 ms), OpenCV 5.0.0 + pose 13 fps (77.50 ms); "39× AprilTag 3.4.5 · 64× OpenCV 5.0.0" | Speed, second race | RESULTS.md, systemcore, corpus-1280x800: "Eidos + pose" 1.207 ms, 829 fps; "AprilTag 3.4.5 + estimate_tag_pose" 46.528 ms, 21 fps; "OpenCV 5.0.0 ArUco + solvePnP IPPE_SQUARE" 77.503 ms, 13 fps. 46.528 / 1.207 = 38.5; 77.503 / 1.207 = 64.2. "Its stock library": RESULTS.md Checks, "SystemCore's stock AprilTag library is 3.4.5". The Raze case model is veiled during this race, so it is never shown as SystemCore. |
 | AI on the plug-in accelerator: 120 fps; 1.87 ms a frame with it, 20.97 ms on the board's CPU | Boost | Raze #2, the same classifier (mobilenet_v1_0.5_160) in HeliOS's ml-classify-live pipeline: with the accelerator on USB-A, "120.0 fps (camera rate), 1.87 ms/frame" (`coord/log.md:840`); on the CPU, "classifier node avg 20.97" ms (`coord/log.md:832`). |
 | Board CPU 37.9 % → 18.8 % | Boost | Board CPU with the classifier on the CPU, 37.9 % (`coord/log.md:832`); with it on the accelerator on USB-A, 18.8 % (`coord/log.md:840`). |
-| Tag + 6-DOF pose in 0.83 ms per 1280 × 800 frame (version 1 only) | Hardware, headline (version 1) | Docs, Vision Benchmarks, Raze target: `apps/docs/src/benchmarks.ts:73` ("Eidos + 6-DOF Pose", "1,201.5 FPS (0.83 ms)" at 1280 × 800) and `:184-187` ("0.83 / 0.91 ms (1,201.5 FPS)", "10× headroom over 120 FPS sensor"). The docs give the corpus as NAPA commit d6370937, seed 2468 (`benchmarks.ts:446`). 0.83 ms is under the 8.33 ms a frame lasts at 120 fps, so every frame is processed. The bench log itself is not in this repository. |
 
 ## Statements
 

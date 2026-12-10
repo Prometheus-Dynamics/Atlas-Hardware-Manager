@@ -734,8 +734,8 @@ constexpr frc::Transform3d kRobotToFrontRaze{
   {
     id: "benchmarks",
     section: "start",
-    title: "Vision Benchmarks Catalog (Eidos vs NAPA vs OpenCV)",
-    lead: "Reproducible multi-target 320p–4K throughput, tail latency (AVG/P99), and Peak RSS benchmarks comparing Eidos, NAPA (zwatx/NAPA), and OpenCV 4.13.0 on identical dumped PNG frames.",
+    title: "Vision Benchmarks Catalog (Eidos vs NAPA vs OpenCV vs AprilTag)",
+    lead: "Tag detection and pose timing on the same recorded frames, 320 × 240 to 4K: Eidos against NAPA v0.6.2, OpenCV 5.0.0 and AprilTag 3.4.5 on Raze #2 and SystemCore, with AVG and P99 per frame, recall and peak RSS.",
     keywords: [
       "benchmarks",
       "fps",
@@ -759,17 +759,18 @@ constexpr frc::Transform3d kRobotToFrontRaze{
         id: "bench-methodology",
         heading: "Methodology & Apples-to-Apples Multi-Engine Protocol",
         html: `
-<p>Every benchmark profile below executes on the <strong>exact same exported PNG corpus</strong> (4 AprilTag <code>36h11</code> targets per frame, verifying <strong>100% 4.0/4.0 tag recall</strong> across engines):</p>
+<p>The <strong>Raze #2 and SystemCore</strong> profile is one recorded run (Eidos <code>983e9698</code>, <code>RESULTS.md</code> of its comparison kit):</p>
 <ul>
-  <li><strong>Engines Compared:</strong> <strong>Eidos</strong> (release build, zero-alloc steady-state pipeline), <strong>NAPA</strong> (<code>zwatx/NAPA</code> FRC AprilTag detector), and <strong>OpenCV 4.13.0</strong> (<code>cv2.aruco.ArucoDetector</code> <code>DICT_APRILTAG_36h11</code>, IPPE-Square pose, and <code>cv2.StereoSGBM</code>).</li>
-  <li><strong>Honest Tail Metrics:</strong> Reports Mean FPS, AVG &amp; P99 latency in milliseconds (never cherry-picked minimums), Peak RSS (<code>VmHWM</code> MiB), CPU utilization, and tag recall.</li>
-  <li><strong>Hardware Target Switcher:</strong> Switch below between the verified <code>x86_64</code> reference host and the on-board <strong>Prometheus Raze</strong> target (architected to add future Prometheus hardware models cleanly).</li>
+  <li><strong>Frames:</strong> NAPA v0.6.2's own corpus, seed 2468, all 20 scenarios, at five sizes, each set named by its SHA-256 (shown with the results). The same frames on both boards.</li>
+  <li><strong>Detectors:</strong> Eidos (<code>tag_compare_bench</code> from <code>e6c942aa</code>), NAPA v0.6.2 (defaults; it has no pose), OpenCV 5.0.0 (ArUco <code>DICT_APRILTAG_36h11</code>, pose by <code>solvePnP</code> <code>SOLVEPNP_IPPE_SQUARE</code>) and AprilTag 3.4.5 (decimate 2, WPILib's default; pose by <code>estimate_tag_pose</code>). AprilTag 3.4.5 is SystemCore's stock AprilTag library.</li>
+  <li><strong>How it was timed:</strong> CPU 3, one thread, one untimed warm-up, frame reads untimed, two rounds with the order reversed. AVG and P99 are per frame (round 1). Pose rows time detection plus pose with one pinhole camera for all. Recall is against the corpus's ground truth; peak RSS is the whole process. The two boards' detections are byte-identical.</li>
+  <li><strong>The x86_64 reference</strong> profile is an earlier run on a 4-tag frame set with OpenCV 4.13.0, kept as its own profile.</li>
 </ul>`,
       },
       {
         id: "bench-interactive-switcher",
         heading: "Interactive Hardware Target Results",
-        html: `<p>Select a hardware target below to inspect its AprilTag 36h11 speedup bars, 320p → 4K resolution ladder, and 6-DOF Pose / Stereo / SLAM / AI workloads:</p>`,
+        html: `<p>Select a profile below. The bars are Raze #2 at each size (longer is faster); the table gives both boards:</p>`,
         widget: "benchmarks-switcher",
       },
       {
@@ -797,21 +798,18 @@ constexpr frc::Transform3d kRobotToFrontRaze{
         heading: "Reproduce Locally, On-Board Raze, or Against Your Own MCAP Field Capture",
         html: `<p>Run the exact deterministic benchmark harness on your workstation or directly on a Raze board, or record 15 seconds of real venue lighting with <code>styx-record</code> to profile your team's custom Daedalus pipeline offline in the pit:</p>`,
         code: {
-          title: "Reproduce Eidos vs NAPA vs OpenCV Benchmarks & Capture Pit MCAP Logs",
+          title: "Reproduce the Tag Detector Comparison & Capture Pit MCAP Logs",
           tabs: [
             {
               lang: "bash",
-              label: "Run Catalog + OpenCV Compare",
-              code: `# 1. Build and run Eidos benchmark catalog, dumping exact test frames
-cargo run --release -p eidos-benches --bin vision_benchmark_catalog -- \\
-  --dump-frames ./bench-frames \\
-  --json ./bench-frames/eidos.json
-
-# 2. Run OpenCV 4.13.0 on the exact same frames from the Eidos repo checkout
-(cd scripts && python3 bench-vision-opencv-compare.py \\
-  --frames-dir ../bench-frames \\
-  --eidos-json ../bench-frames/eidos.json \\
-  --markdown ../bench-frames/compare.md)`,
+              label: "Run the Comparison Kit",
+              code: `# From an Eidos checkout (dev 983e9698): the kit is benches/napa-compare (binaries in bin/, hashed in each env.txt)
+# On a Raze, one frame set per call (3 = CPU, 2 = rounds):
+LOCK=/run/lock/raze-gpu.lock sh run-kit.sh $PWD/bin FRAMES_DIR OUT_DIR 3 2
+# Anywhere else:
+sh run-kit.sh $PWD/bin FRAMES_DIR OUT_DIR 3 2
+# Score a board's results into the table:
+python3 -I benches/napa-compare/kit_table.py OUT FRAMES --board NAME`,
             },
             {
               lang: "bash",

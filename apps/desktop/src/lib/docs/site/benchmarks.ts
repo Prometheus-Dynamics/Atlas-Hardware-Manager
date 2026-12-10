@@ -32,6 +32,16 @@ export type BenchWorkloadRow = {
   notes: string;
 };
 
+/** One row of a two-board comparison on recorded frames: AVG / P99 ms per frame on each board. */
+export type BenchCompareRow = {
+  frames: string;
+  detector: string;
+  raze: string;
+  systemcore: string;
+  recall: string;
+  peakRss: string;
+};
+
 export type BenchTargetProfile = {
   id: BenchTargetId;
   label: string;
@@ -41,167 +51,102 @@ export type BenchTargetProfile = {
   statusNote: string;
   highlights: BenchHighlight[];
   apriltagRows: BenchAprilTagRow[];
+  /** A two-board comparison drawn instead of `apriltagRows` (Raze #2 and SystemCore). */
+  comparison?: BenchCompareRow[];
   workloadRows: BenchWorkloadRow[];
 };
 
 export const BENCHMARK_TARGETS: BenchTargetProfile[] = [
   {
     id: "raze",
-    label: "Prometheus Raze (Bare-Metal ARM64 NEON)",
-    shortLabel: "Raze",
-    badge: "Verified · Bare-Metal Hardware",
+    label: "Raze #2 and SystemCore (recorded frames, one core)",
+    shortLabel: "Raze #2 · SystemCore",
+    badge: "Recorded frames · Eidos 983e9698 table",
     hostInfo:
-      "Prometheus Raze (quad-core 64-bit ARM64 NEON, HeliOS) · Eidos e175f00a vs NAPA v0.6.2 (a9311ea) on identical 4-tag synthetic PGM frames · 100.0% (4.0/4) recall across all resolutions",
+      "Same frames, same binaries, CPU 3, one thread, two rounds (AVG and P99 are round 1). Raze #2: HeliOS dev.1232 (f8e024f4). SystemCore: its stock OS, its own services running. Eidos tag_compare_bench from e6c942aa (aarch64, cortex-a76, neon) · NAPA v0.6.2 a9311ea7 (defaults, min_tag_px 22, no pose) · OpenCV 5.0.0 40738fb1 (KleidiCV + carotene, ArUco DICT_APRILTAG_36h11, solvePnP IPPE_SQUARE) · AprilTag 3.4.5 (tag36h11, decimate 2, estimate_tag_pose). Frames: NAPA v0.6.2's corpus, seed 2468, all 20 scenarios: 1280 × 800 sha256 b338295c3d9a…, 640 × 480 9063f4bc17cc…, 320 × 240 2ee7597e0805…, 1920 × 1080 b9bac45a509a…, 3840 × 2160 7b5bddcc63a9…. Command: run-kit.sh bin FRAMES OUT 3 2, scored by kit_table.py. Full record: Eidos 983e9698, eidos-kit RESULTS.md.",
     statusNote:
-      "100% verified bare-metal Prometheus Raze measurements reporting AVG & P99 frame latencies (never cherry-picked minimums), CPU %, and Peak RSS (VmHWM). Every resolution achieves 100.0% (4.00/4) tag recall on both Eidos and NAPA.",
+      "Detection + pose, Eidos against AprilTag 3.4.5 and OpenCV 5.0.0 on the same board: 24× to 128× faster across the five sizes (39× and 63× at 1280 × 800), with the same or higher recall. Against NAPA v0.6.2 (which has no pose) it is close: NAPA's average is lower at 1280 × 800 by 0.05 to 0.15 ms, and at 320 × 240 NAPA finds more tags (342 of 350 against Eidos's 332; Eidos misses the smallest); Eidos is faster at 1920 × 1080 and 3840 × 2160 and has the lower P99 at 640 × 480. Pose costs Eidos 0.02 to 0.1 ms. The two boards' detections are byte-identical. On SystemCore, the AprilTag rows are its stock AprilTag library, 3.4.5. Peak RSS is the whole process; NAPA's is the smallest.",
     highlights: [
       {
-        resolution: "320 × 240 (QVGA · 1T)",
-        speedup: "1.68× vs NAPA-22 · 2.28× vs NAPA-16",
+        resolution: "320 × 240 · Raze #2, one core",
+        speedup: "Eidos + pose: 26× faster than AprilTag 3.4.5 + pose, 128× than OpenCV 5.0.0 + pose · detection only: Eidos 0.18 ms, NAPA 0.26 ms",
         engines: [
-          { label: "Eidos Tracked", fpsText: "5,464.9 FPS (0.18 ms)", pct: 100, variant: "primary" },
-          { label: "Eidos Full", fpsText: "3,922.2 FPS (0.25 ms)", pct: 71.8, variant: "primary" },
-          { label: "NAPA v0.6.2 px=22", fpsText: "3,254.8 FPS (0.31 ms)", pct: 59.6, variant: "napa" },
-          { label: "NAPA v0.6.2 px=16", fpsText: "2,392.3 FPS (0.42 ms)", pct: 43.8, variant: "opencv" },
+          { label: "Eidos + pose", fpsText: "0.21 ms · P99 0.51", pct: 100.0, variant: "primary" },
+          { label: "NAPA v0.6.2 (no pose)", fpsText: "0.26 ms · P99 0.79", pct: 80.8, variant: "napa" },
+          { label: "AprilTag 3.4.5 + pose", fpsText: "5.47 ms · P99 12.57", pct: 3.8, variant: "opencv" },
+          { label: "OpenCV 5.0.0 + pose", fpsText: "26.81 ms · P99 164.04", pct: 0.8, variant: "opencv" },
         ],
       },
       {
-        resolution: "1280 × 800 (Raze Native · 1T)",
-        speedup: "1.19× vs NAPA-22 · 2.89× vs NAPA-16",
+        resolution: "640 × 480 · Raze #2, one core",
+        speedup: "Eidos + pose: 34× faster than AprilTag 3.4.5 + pose, 112× than OpenCV 5.0.0 + pose · detection only: Eidos 0.43 ms, NAPA 0.43 ms",
         engines: [
-          { label: "Eidos Full", fpsText: "1,439.6 FPS (0.69 ms)", pct: 100, variant: "primary" },
-          { label: "Eidos + 6-DOF Pose", fpsText: "1,201.5 FPS (0.83 ms)", pct: 83.5, variant: "primary" },
-          { label: "NAPA v0.6.2 px=22", fpsText: "1,210.4 FPS (0.83 ms)", pct: 84.1, variant: "napa" },
-          { label: "NAPA v0.6.2 px=16", fpsText: "497.4 FPS (2.01 ms)", pct: 34.6, variant: "opencv" },
+          { label: "Eidos + pose", fpsText: "0.46 ms · P99 1.06", pct: 93.5, variant: "primary" },
+          { label: "NAPA v0.6.2 (no pose)", fpsText: "0.43 ms · P99 1.24", pct: 100.0, variant: "napa" },
+          { label: "AprilTag 3.4.5 + pose", fpsText: "15.84 ms · P99 25.05", pct: 2.7, variant: "opencv" },
+          { label: "OpenCV 5.0.0 + pose", fpsText: "51.38 ms · P99 316.68", pct: 0.8, variant: "opencv" },
         ],
       },
       {
-        resolution: "1920 × 1080 (1080p · 1T)",
-        speedup: "1.19× vs NAPA-22 · 3.14× vs NAPA-16",
+        resolution: "1280 × 800 · Raze #2, one core",
+        speedup: "Eidos + pose: 39× faster than AprilTag 3.4.5 + pose, 63× than OpenCV 5.0.0 + pose · detection only: Eidos 1.19 ms, NAPA 1.14 ms",
         engines: [
-          { label: "Eidos Full", fpsText: "962.3 FPS (1.04 ms)", pct: 100, variant: "primary" },
-          { label: "Eidos + 6-DOF Pose", fpsText: "863.6 FPS (1.16 ms)", pct: 89.7, variant: "primary" },
-          { label: "NAPA v0.6.2 px=22", fpsText: "811.2 FPS (1.23 ms)", pct: 84.3, variant: "napa" },
-          { label: "NAPA v0.6.2 px=16", fpsText: "306.1 FPS (3.27 ms)", pct: 31.8, variant: "opencv" },
+          { label: "Eidos + pose", fpsText: "1.24 ms · P99 3.41", pct: 91.9, variant: "primary" },
+          { label: "NAPA v0.6.2 (no pose)", fpsText: "1.14 ms · P99 4.20", pct: 100.0, variant: "napa" },
+          { label: "AprilTag 3.4.5 + pose", fpsText: "48.05 ms · P99 75.49", pct: 2.4, variant: "opencv" },
+          { label: "OpenCV 5.0.0 + pose", fpsText: "78.43 ms · P99 443.89", pct: 1.5, variant: "opencv" },
         ],
       },
       {
-        resolution: "3840 × 2160 (4K UHD · 1T)",
-        speedup: "1.21× vs NAPA-22 · 3.20× vs NAPA-16",
+        resolution: "1920 × 1080 · Raze #2, one core",
+        speedup: "Eidos + pose: 44× faster than AprilTag 3.4.5 + pose, 46× than OpenCV 5.0.0 + pose · detection only: Eidos 2.18 ms, NAPA 2.40 ms",
         engines: [
-          { label: "Eidos Full (1T)", fpsText: "362.6 FPS (2.76 ms)", pct: 100, variant: "primary" },
-          { label: "Eidos + Pose (1T)", fpsText: "317.4 FPS (3.15 ms)", pct: 87.5, variant: "primary" },
-          { label: "NAPA v0.6.2 px=22", fpsText: "300.4 FPS (3.33 ms)", pct: 82.8, variant: "napa" },
-          { label: "NAPA v0.6.2 px=16", fpsText: "113.3 FPS (8.82 ms)", pct: 31.2, variant: "opencv" },
+          { label: "Eidos + pose", fpsText: "2.20 ms · P99 5.83", pct: 100.0, variant: "primary" },
+          { label: "NAPA v0.6.2 (no pose)", fpsText: "2.40 ms · P99 7.83", pct: 91.7, variant: "napa" },
+          { label: "AprilTag 3.4.5 + pose", fpsText: "96.91 ms · P99 157.46", pct: 2.3, variant: "opencv" },
+          { label: "OpenCV 5.0.0 + pose", fpsText: "101.10 ms · P99 495.53", pct: 2.2, variant: "opencv" },
         ],
       },
       {
-        resolution: "3840 × 2160 (4K UHD · 4T)",
-        speedup: "1.63× vs NAPA-22 · 3.07× vs NAPA-16",
+        resolution: "3840 × 2160 · Raze #2, one core",
+        speedup: "Eidos + pose: 53× faster than AprilTag 3.4.5 + pose, 30× than OpenCV 5.0.0 + pose · detection only: Eidos 7.27 ms, NAPA 7.95 ms",
         engines: [
-          { label: "Eidos Full (4T)", fpsText: "525.1 FPS (1.90 ms)", pct: 100, variant: "primary" },
-          { label: "NAPA v0.6.2 px=22", fpsText: "323.1 FPS (3.09 ms)", pct: 61.5, variant: "napa" },
-          { label: "NAPA v0.6.2 px=16", fpsText: "171.1 FPS (5.84 ms)", pct: 32.6, variant: "opencv" },
+          { label: "Eidos + pose", fpsText: "7.36 ms · P99 23.43", pct: 100.0, variant: "primary" },
+          { label: "NAPA v0.6.2 (no pose)", fpsText: "7.95 ms · P99 30.18", pct: 92.6, variant: "napa" },
+          { label: "AprilTag 3.4.5 + pose", fpsText: "386.89 ms · P99 649.85", pct: 1.9, variant: "opencv" },
+          { label: "OpenCV 5.0.0 + pose", fpsText: "219.55 ms · P99 846.69", pct: 3.4, variant: "opencv" },
         ],
       },
     ],
-    apriltagRows: [
-      {
-        resolution: "320 × 240 (1T)",
-        eidosFull: "0.25 / 0.28 ms (3,922.2)",
-        eidosTracked: "0.18 / 0.20 ms (5,464.9)",
-        napa: "px=22: 0.31 / 0.44 ms (3,254.8) · px=16: 0.42 / 0.53 ms (2,392.3)",
-        opencv: "—",
-        speedup: "1.68× / 2.28×",
-        peakRss: "7.4 vs 3.1 MiB",
-      },
-      {
-        resolution: "640 × 480 (1T)",
-        eidosFull: "0.37 / 0.39 ms (2,734.9)",
-        eidosTracked: "0.38 / 0.41 ms (2,649.6)",
-        napa: "px=22: 0.50 / 0.61 ms (2,017.2) · px=16: 0.77 / 0.89 ms (1,299.9)",
-        opencv: "—",
-        speedup: "1.36× / 2.10×",
-        peakRss: "21.9 vs 10.4 MiB",
-      },
-      {
-        resolution: "1280 × 800 (1T)",
-        eidosFull: "0.69 / 0.73 ms (1,439.6)",
-        eidosTracked: "0.74 / 0.81 ms (1,360.3)",
-        napa: "px=22: 0.83 / 1.00 ms (1,210.4) · px=16: 2.01 / 2.16 ms (497.4)",
-        opencv: "—",
-        speedup: "1.19× / 2.89×",
-        peakRss: "65.6 vs 32.4 MiB",
-      },
-      {
-        resolution: "1920 × 1080 (1T)",
-        eidosFull: "1.04 / 1.08 ms (962.3)",
-        eidosTracked: "1.06 / 1.21 ms (946.6)",
-        napa: "px=22: 1.23 / 1.36 ms (811.2) · px=16: 3.27 / 3.39 ms (306.1)",
-        opencv: "—",
-        speedup: "1.19× / 3.14×",
-        peakRss: "129.7 vs 64.8 MiB",
-      },
-      {
-        resolution: "3840 × 2160 (1T)",
-        eidosFull: "2.76 / 2.84 ms (362.6)",
-        eidosTracked: "3.01 / 3.21 ms (332.7)",
-        napa: "px=22: 3.33 / 3.50 ms (300.4) · px=16: 8.82 / 9.16 ms (113.3)",
-        opencv: "—",
-        speedup: "1.21× / 3.20×",
-        peakRss: "256.6 vs 98.2 MiB",
-      },
-      {
-        resolution: "3840 × 2160 (4T)",
-        eidosFull: "1.90 / 2.46 ms (525.1 · 310% CPU)",
-        eidosTracked: "3.03 / 3.49 ms (330.1)",
-        napa: "px=22: 3.09 / 3.44 ms (323.1 · 239% CPU) · px=16: 5.84 / 6.16 ms (171.1)",
-        opencv: "—",
-        speedup: "1.63× / 3.07×",
-        peakRss: "259.2 vs 98.9 MiB",
-      },
+    comparison: [
+      { frames: "320 × 240", detector: "Eidos", raze: "0.18 / 0.42", systemcore: "0.18 / 0.47", recall: "332/350", peakRss: "2.0 / 2.0" },
+      { frames: "320 × 240", detector: "Eidos + pose", raze: "0.21 / 0.51", systemcore: "0.21 / 0.52", recall: "332/350", peakRss: "2.0 / 2.0" },
+      { frames: "320 × 240", detector: "NAPA v0.6.2 (no pose)", raze: "0.26 / 0.79", systemcore: "0.26 / 0.74", recall: "342/350", peakRss: "0.8 / 1.0" },
+      { frames: "320 × 240", detector: "OpenCV 5.0.0 + IPPE_SQUARE", raze: "26.81 / 164.04", systemcore: "26.41 / 156.42", recall: "345/350", peakRss: "4.4 / 4.1" },
+      { frames: "320 × 240", detector: "AprilTag 3.4.5 + pose", raze: "5.47 / 12.57", systemcore: "5.11 / 12.75", recall: "331/350", peakRss: "35.9 / 35.5" },
+      { frames: "640 × 480", detector: "Eidos", raze: "0.43 / 0.96", systemcore: "0.41 / 0.89", recall: "349/350", peakRss: "3.0 / 3.0" },
+      { frames: "640 × 480", detector: "Eidos + pose", raze: "0.46 / 1.06", systemcore: "0.44 / 1.03", recall: "349/350", peakRss: "3.0 / 3.0" },
+      { frames: "640 × 480", detector: "NAPA v0.6.2 (no pose)", raze: "0.43 / 1.24", systemcore: "0.43 / 1.22", recall: "350/350", peakRss: "1.2 / 1.5" },
+      { frames: "640 × 480", detector: "OpenCV 5.0.0 + IPPE_SQUARE", raze: "51.38 / 316.68", systemcore: "49.37 / 321.57", recall: "345/350", peakRss: "7.0 / 7.2" },
+      { frames: "640 × 480", detector: "AprilTag 3.4.5 + pose", raze: "15.84 / 25.05", systemcore: "14.28 / 23.56", recall: "349/350", peakRss: "37.9 / 38.0" },
+      { frames: "1280 × 800", detector: "Eidos", raze: "1.19 / 2.97", systemcore: "1.22 / 3.90", recall: "371/371", peakRss: "6.5 / 7.0" },
+      { frames: "1280 × 800", detector: "Eidos + pose", raze: "1.24 / 3.41", systemcore: "1.21 / 3.15", recall: "371/371", peakRss: "6.5 / 6.5" },
+      { frames: "1280 × 800", detector: "NAPA v0.6.2 (no pose)", raze: "1.14 / 4.20", systemcore: "1.07 / 3.70", recall: "371/371", peakRss: "2.3 / 2.5" },
+      { frames: "1280 × 800", detector: "OpenCV 5.0.0 + IPPE_SQUARE", raze: "78.43 / 443.89", systemcore: "77.50 / 477.54", recall: "370/371", peakRss: "14.8 / 15.0" },
+      { frames: "1280 × 800", detector: "AprilTag 3.4.5 + pose", raze: "48.05 / 75.49", systemcore: "46.53 / 73.15", recall: "371/371", peakRss: "43.5 / 43.7" },
+      { frames: "1920 × 1080", detector: "Eidos", raze: "2.18 / 6.05", systemcore: "2.09 / 5.35", recall: "177/177", peakRss: "10.9 / 11.5" },
+      { frames: "1920 × 1080", detector: "Eidos + pose", raze: "2.20 / 5.83", systemcore: "2.08 / 5.54", recall: "177/177", peakRss: "10.9 / 11.5" },
+      { frames: "1920 × 1080", detector: "NAPA v0.6.2 (no pose)", raze: "2.40 / 7.83", systemcore: "2.46 / 8.25", recall: "177/177", peakRss: "3.9 / 4.0" },
+      { frames: "1920 × 1080", detector: "OpenCV 5.0.0 + IPPE_SQUARE", raze: "101.10 / 495.53", systemcore: "99.36 / 511.92", recall: "177/177", peakRss: "26.4 / 26.3" },
+      { frames: "1920 × 1080", detector: "AprilTag 3.4.5 + pose", raze: "96.91 / 157.46", systemcore: "94.29 / 155.15", recall: "177/177", peakRss: "51.3 / 52.1" },
+      { frames: "3840 × 2160", detector: "Eidos", raze: "7.27 / 21.81", systemcore: "6.45 / 21.39", recall: "74/74", peakRss: "38.9 / 39.5" },
+      { frames: "3840 × 2160", detector: "Eidos + pose", raze: "7.36 / 23.43", systemcore: "6.63 / 22.47", recall: "74/74", peakRss: "38.9 / 39.5" },
+      { frames: "3840 × 2160", detector: "NAPA v0.6.2 (no pose)", raze: "7.95 / 30.18", systemcore: "8.50 / 30.25", recall: "74/74", peakRss: "12.7 / 13.0" },
+      { frames: "3840 × 2160", detector: "OpenCV 5.0.0 + IPPE_SQUARE", raze: "219.55 / 846.69", systemcore: "208.34 / 801.01", recall: "73/74", peakRss: "94.0 / 94.2" },
+      { frames: "3840 × 2160", detector: "AprilTag 3.4.5 + pose", raze: "386.89 / 649.85", systemcore: "350.66 / 591.79", recall: "74/74", peakRss: "96.5 / 99.2" },
     ],
+    apriltagRows: [],
     workloadRows: [
-      {
-        workload: "Tracked + 6-DOF IPPE Pose (1T)",
-        resolution: "320 × 240",
-        eidos: "0.29 / 0.31 ms (3,485.8 FPS)",
-        napa: "— (2D quad only)",
-        opencv: "—",
-        notes: "100% pose lock · 7.5 MiB RSS",
-      },
-      {
-        workload: "Tracked + 6-DOF IPPE Pose (1T)",
-        resolution: "640 × 480",
-        eidos: "0.48 / 0.52 ms (2,094.7 FPS)",
-        napa: "— (2D quad only)",
-        opencv: "—",
-        notes: "100% pose lock · 22.1 MiB RSS",
-      },
-      {
-        workload: "Tracked + 6-DOF IPPE Pose (1T)",
-        resolution: "1280 × 800",
-        eidos: "0.83 / 0.91 ms (1,201.5 FPS)",
-        napa: "— (2D quad only)",
-        opencv: "—",
-        notes: "100% pose lock · 10× headroom over 120 FPS sensor",
-      },
-      {
-        workload: "Tracked + 6-DOF IPPE Pose (1T)",
-        resolution: "1920 × 1080",
-        eidos: "1.16 / 1.30 ms (863.6 FPS)",
-        napa: "— (2D quad only)",
-        opencv: "—",
-        notes: "100% pose lock · 130.4 MiB RSS",
-      },
-      {
-        workload: "Tracked + 6-DOF IPPE Pose (1T)",
-        resolution: "3840 × 2160 (4K)",
-        eidos: "3.15 / 3.43 ms (317.4 FPS)",
-        napa: "— (2D quad only)",
-        opencv: "—",
-        notes: "100% pose lock on 4K ARM64 NEON",
-      },
       {
         workload: "Stereo BM (64 disp, b=9 · 1T)",
         resolution: "320 × 240",

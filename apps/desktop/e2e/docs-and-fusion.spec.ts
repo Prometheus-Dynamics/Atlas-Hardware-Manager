@@ -284,12 +284,14 @@ test("Tools -> Docs mounts directly with 1 hierarchical collapsible tree (6 sect
   await docs.locator("[data-lb-close]").click();
   await expect(docs.locator("[data-pd-lightbox]")).toBeHidden();
 
-  // Start -> Vision Benchmarks Catalog defaults to verified bare-metal Prometheus Raze and switches cleanly to x86_64 Reference
+  // Start -> Vision Benchmarks Catalog defaults to Raze #2 and SystemCore and switches cleanly to x86_64 Reference
   await docs.locator('.pd-sidebar [data-nav-page="benchmarks"]').click();
   await expect(docs.locator('[data-bench-active="raze"]')).toBeVisible();
   await expect(docs.locator(".pd-article .pd-bench-bars")).toBeVisible();
-  await expect(docs.locator(".pd-article")).toContainText("1,439.6 FPS");
-  await expect(docs.locator(".pd-article")).toContainText("525.1 FPS");
+  // The Raze rows are Eidos's recorded-frame table (Eidos 983e9698 RESULTS.md): the frame set's hash, both boards.
+  await expect(docs.locator(".pd-article")).toContainText("1.24 ms · P99 3.41");
+  await expect(docs.locator(".pd-article")).toContainText("b338295c3d9a");
+  await expect(docs.locator(".pd-article [data-bench-compare]")).toContainText("AprilTag 3.4.5 + pose");
   await expect(docs.locator(".pd-article")).toContainText("NAPA");
   await docs.locator('[data-bench-target="x86-ref"]').click();
   await expect(docs.locator('[data-bench-active="x86-ref"]')).toBeVisible();

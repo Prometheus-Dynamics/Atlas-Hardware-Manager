@@ -955,6 +955,19 @@ function mountBenchmarksSwitcher(host: HTMLElement): void {
       )
       .join("");
 
+    const compareRowsHtml = (profile.comparison ?? [])
+      .map(
+        (r) => `<tr>
+          <td><code>${escapeBenchHtml(r.frames)}</code></td>
+          <td>${r.detector.startsWith("Eidos") ? `<strong>${escapeBenchHtml(r.detector)}</strong>` : escapeBenchHtml(r.detector)}</td>
+          <td><code>${escapeBenchHtml(r.raze)}</code></td>
+          <td><code>${escapeBenchHtml(r.systemcore)}</code></td>
+          <td><code>${escapeBenchHtml(r.recall)}</code></td>
+          <td><code>${escapeBenchHtml(r.peakRss)}</code></td>
+        </tr>`,
+      )
+      .join("");
+
     const workRowsHtml = profile.workloadRows
       .map(
         (w) => `<tr>
@@ -1014,7 +1027,26 @@ function mountBenchmarksSwitcher(host: HTMLElement): void {
         </div>
         <div class="pd-callout">${escapeBenchHtml(profile.statusNote)}</div>
         <div class="pd-bench-bars">${barsHtml}</div>
-        <div class="pd-table-wrap">
+        ${
+          compareRowsHtml
+            ? `<div class="pd-table-wrap" data-bench-compare>
+          <table class="pd-table">
+            <thead>
+              <tr>
+                <th>Frames</th>
+                <th>Detector</th>
+                <th>Raze #2 AVG / P99 ms</th>
+                <th>SystemCore AVG / P99 ms</th>
+                <th>Recall</th>
+                <th>Peak RSS MiB (Raze / SystemCore)</th>
+              </tr>
+            </thead>
+            <tbody>${compareRowsHtml}</tbody>
+          </table>
+        </div>`
+            : ""
+        }
+        ${atRowsHtml ? `<div class="pd-table-wrap">
           <table class="pd-table">
             <thead>
               <tr>
@@ -1029,7 +1061,7 @@ function mountBenchmarksSwitcher(host: HTMLElement): void {
             </thead>
             <tbody>${atRowsHtml}</tbody>
           </table>
-        </div>
+        </div>` : ""}
         <div class="pd-table-wrap">
           <table class="pd-table">
             <thead>

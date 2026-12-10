@@ -219,33 +219,34 @@ function titlesFor(shot, t, seconds) {
   return "";
 }
 
-// The speed race (showcase-CLAIMS.md): AprilTag detection on one core at 1280 x 800, frames a second, the docs'
-// benchmark rows (apps/docs/src/benchmarks.ts). The Raze race comes first and holds most of the shot (the board is the
-// product); the desktop race follows as a shorter coda. Rows Eidos sends later (OpenCV on the Raze, the
-// controller-class board) are added here as rows.
+// The speed race (showcase-CLAIMS.md): tag detection + pose on one core at 1280 x 800, from Eidos's recorded-frame
+// table (Eidos 983e9698, eidos-kit RESULTS.md; the docs' Raze #2 · SystemCore rows). Every bar is detection + pose, so
+// NAPA (no pose) is not raced; its detection-only figure is said beside Eidos's, a near tie. fps is RESULTS.md's
+// "fps @AVG", ms its AVG. The Raze race comes first and holds most of the shot; SystemCore follows as a shorter coda.
 const RACES = [
   {
     seconds: 8,
-    head: `AprilTags at <span style="color:${ACCENT}">120 fps</span>, every frame`,
-    title: "On the Raze · one core · 1280 × 800",
+    head: `Tags and their pose in <span style="color:${ACCENT}">1.24 ms</span>`,
+    title: "Raze · one core · 1280 × 800 · same frames",
     rows: [
-      { label: "Raze (Eidos)", fps: 1439.6, ms: 0.69, ours: true },
-      { label: "NAPA v0.6.2 · px 22", fps: 1210.4, ms: 0.83 },
-      { label: "NAPA v0.6.2 · px 16", fps: 497.4, ms: 2.01 },
+      { label: "Eidos + pose", fps: 805, ms: 1.241, ours: true },
+      { label: "AprilTag 3.4.5 + pose", fps: 21, ms: 48.051 },
+      { label: "OpenCV 5.0.0 + pose", fps: 13, ms: 78.43 },
     ],
-    badge: `<b style="color:${ACCENT}">2.9×</b> NAPA px 16 · <b style="color:${ACCENT}">1.19×</b> px 22`,
+    badge: `<b style="color:${ACCENT}">39×</b> AprilTag 3.4.5 · <b style="color:${ACCENT}">63×</b> OpenCV 5.0.0`,
+    note: "Detection alone, no pose: NAPA v0.6.2 1.14 ms · Eidos 1.19 ms",
     big: true,
   },
   {
     seconds: 4,
-    head: "The same detector on a desktop PC",
-    title: "x86-64 workstation · one core · 1280 × 800",
+    head: "The same detectors on SystemCore",
+    title: "SystemCore · one core · 1280 × 800 · same frames",
     rows: [
-      { label: "Eidos", fps: 2860.1, ms: 0.35, ours: true },
-      { label: "NAPA v0.6.2 · px 22", fps: 2276.2, ms: 0.44 },
-      { label: "OpenCV 4.13", fps: 152.0, ms: 6.58 },
+      { label: "Eidos + pose", fps: 829, ms: 1.207, ours: true },
+      { label: "AprilTag 3.4.5 + pose · its stock library", fps: 21, ms: 46.528 },
+      { label: "OpenCV 5.0.0 + pose", fps: 13, ms: 77.503 },
     ],
-    badge: `<b style="color:${ACCENT}">18.8×</b> OpenCV`,
+    badge: `<b style="color:${ACCENT}">39×</b> AprilTag 3.4.5 · <b style="color:${ACCENT}">64×</b> OpenCV 5.0.0`,
   },
 ];
 const ease3 = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : 1 - (1 - x) ** 3);
@@ -278,10 +279,14 @@ function raceHtml(t) {
     .join("");
   const pop = ease3((tt - (race.big ? 2.6 : 2.0)) / 0.3);
   const end = (i === 0 ? RACES[0].seconds : RACES[0].seconds + RACES[1].seconds) - 0.2;
-  return `<div style="${PANEL};opacity:${fade(tt, 0.05, 0.25) * out(t, end, 0.2)}">
+  // The case model is a Raze: under a race on another board it is dimmed away, so it is never shown as that board.
+  const veil = race.big ? "" : `<div style="position:absolute;inset:0;background:#07090d;opacity:${fade(tt, 0, 0.3) * out(t, end, 0.2)}"></div>`;
+  return `${veil}<div style="${PANEL};opacity:${fade(tt, 0.05, 0.25) * out(t, end, 0.2)}">
     <div style="font:600 ${race.big ? 82 : 64}px/1.05 'IBM Plex Sans';color:#fff">${race.head}</div>
     <div style="margin-top:14px;font:500 28px 'IBM Plex Mono';color:#94a3b8;letter-spacing:0.04em">${race.title}</div>${rows}
-    <div style="margin-top:38px;display:inline-block;padding:14px 26px;border:1px solid ${ACCENT};border-radius:4px;font:600 ${race.big ? 48 : 42}px 'IBM Plex Sans';color:#fff;background:rgba(229,72,77,0.14);opacity:${pop};transform-origin:left center;transform:scale(${0.8 + 0.2 * pop})">${race.badge}</div></div>`;
+    <div style="margin-top:38px;display:inline-block;padding:14px 26px;border:1px solid ${ACCENT};border-radius:4px;font:600 ${race.big ? 48 : 42}px 'IBM Plex Sans';color:#fff;background:rgba(229,72,77,0.14);opacity:${pop};transform-origin:left center;transform:scale(${0.8 + 0.2 * pop})">${race.badge}</div>${
+      race.note ? `<div style="margin-top:18px;font:400 28px 'IBM Plex Mono';color:#94a3b8;opacity:${pop}">${race.note}</div>` : ""
+    }</div>`;
 }
 
 // The plug-in accelerator on Raze #2 (coord/log.md 2026-12-09, lines 832 and 840): the same classifier at the

@@ -813,7 +813,7 @@ class VisionSubsystem {
     <tbody>
       <tr>
         <td><strong>Maximum AprilTag Throughput &amp; Tail Latency</strong></td>
-        <td><strong>Winner:</strong> Bare-metal Eidos runs <code>1,439.6 FPS</code> (<code>0.69 ms AVG</code>) at <code>1280×800</code> and <code>1,201.5 FPS</code> with 6-DOF IPPE Pose — 10× headroom over the 120 FPS sensor.</td>
+        <td><strong>Winner:</strong> Eidos finds the tags and their 6-DOF pose in <code>1.24 ms AVG</code> (<code>3.41 ms P99</code>) per <code>1280×800</code> frame on one Raze core, 39× faster than AprilTag 3.4.5 with pose on the same board (Vision Benchmarks).</td>
         <td>Great for standard 50–90 FPS FRC pipelines; higher JVM/GC tail jitter than zero-alloc Rust Daedalus.</td>
       </tr>
       <tr>
