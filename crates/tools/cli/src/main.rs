@@ -75,10 +75,9 @@ options:
                  else Raspberry Pi's pinned set, fetched on the first flash into $XDG_CACHE_HOME/atlas/usbboot,
                  ~/.cache/atlas/usbboot when XDG_CACHE_HOME is unset)
   --lemnos-flasher
-                 the folder of the Lemnos flasher (boot.img, config.txt, bootfiles.bin), which writes the whole disk
-                 and first checks that the image is for the board. Default: ATLAS_LEMNOS_FLASHER_DIR, else the folder
-                 lemnos-flasher beside the image or its folder, in ~/.local/share/atlas, or in
-                 /usr/lib/atlas-hardware-manager/usbboot; with none of them the whole disk is refused
+                 the folder of another Lemnos flasher (boot.img, config.txt, bootfiles.bin) than the one atlas comes
+                 with. It writes the whole disk and first checks that the image is for the board
+                 (default: ATLAS_LEMNOS_FLASHER_DIR, else atlas's own)
   --storage-gadget
                  for recovery: write the whole disk through Raspberry Pi's storage gadget instead. NO BOARD CHECK IS
                  MADE: it runs none of our code on the board, so an image for another board is written all the same
@@ -916,9 +915,9 @@ options:
         let ids = Ids::embedded();
         // What writes the whole disk: the Lemnos flasher, or with --storage-gadget (and for the read-only copy) none.
         let flasher = match &options.image {
-            Some(image) if !storage_gadget => atlas_first_flash::find_flasher(
+            Some(_) if !storage_gadget => atlas_first_flash::find_flasher(
                 lemnos_flasher.as_deref(),
-                &atlas_first_flash::flasher_places(Some(image)),
+                &atlas_first_flash::flasher_places(),
             )
             .map(Some)
             .map_err(|why| {

@@ -50,18 +50,23 @@
         "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0", "pkexec | policykit-1"],
         "files": {
           "/usr/lib/atlas-hardware-manager/install-kind": "bundle/linux/install-kind-deb",
-          "/usr/lib/udev/rules.d/61-atlas-flash.rules": "bundle/linux/61-atlas-flash.rules"
+          "/usr/lib/udev/rules.d/61-atlas-flash.rules": "bundle/linux/61-atlas-flash.rules",
+          "/usr/lib/atlas-hardware-manager/flashers": "../../../flashers"
         }
       },
       "rpm": {
         "depends": ["webkit2gtk4.1", "gtk3", "polkit"],
         "files": {
           "/usr/lib/atlas-hardware-manager/install-kind": "bundle/linux/install-kind-rpm",
-          "/usr/lib/udev/rules.d/61-atlas-flash.rules": "bundle/linux/61-atlas-flash.rules"
+          "/usr/lib/udev/rules.d/61-atlas-flash.rules": "bundle/linux/61-atlas-flash.rules",
+          "/usr/lib/atlas-hardware-manager/flashers": "../../../flashers"
         }
       },
       "appimage": {
-        "bundleMediaFramework": false
+        "bundleMediaFramework": false,
+        "files": {
+          "/usr/lib/atlas-hardware-manager/flashers": "../../../flashers"
+        }
       }
     },
     "macOS": {

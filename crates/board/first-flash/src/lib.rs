@@ -15,6 +15,8 @@
 //! - [`SerialReach`] is the way to the flasher: its board's own address on the USB network (serial-hash-v1, the
 //!   board's data file built in), from the target's serial, so the PC needs no configuration.
 //!
+//! - [`find_flasher`] is the flasher itself: the files a board in USB boot is started with, which Atlas carries.
+//!
 //! Nothing here names a family or a board. The calls go by contract; only the file sink's path names the flasher
 //! board file's device id.
 
@@ -30,7 +32,7 @@ pub use bridge::{
     BridgeFlash, Bytes, CallError, FLASH_DEVICE, FlasherBoard, INDICATOR_SET, INDICATOR_STATES,
     REBOOT, VERIFY,
 };
-pub use folder::{FLASHER_DIR_VAR, FLASHER_FOLDER, find_flasher, flasher_places};
+pub use folder::{FLASHER_DIR_VAR, FLASHERS, find_flasher, flasher_places};
 pub use indicator::{FLASH_STATES, NO_PROGRESS, Throttle, missing_states, per_mille, set_words};
 pub use orion::{
     FAMILY_FACT, FLASHER_STATE, OrionBoard, OrionFlasher, Reach, SERIAL_FACT, is_flasher_of,

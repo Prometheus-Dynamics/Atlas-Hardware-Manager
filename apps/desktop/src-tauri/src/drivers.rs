@@ -362,15 +362,15 @@ pub fn real_with_lemnos_flasher(
     (parts, unused)
 }
 
-/// The Lemnos flasher's folder: the one `ATLAS_LEMNOS_FLASHER_DIR` names, else the first of
-/// [`atlas_first_flash::flasher_places`] that holds one.
+/// The Lemnos flasher's folder: the one `ATLAS_LEMNOS_FLASHER_DIR` names, else the one the app came with
+/// ([`atlas_first_flash::find_flasher`]).
 fn lemnos_flasher_dir() -> Result<std::path::PathBuf, String> {
     if let Some(named) =
         std::env::var_os(atlas_first_flash::FLASHER_DIR_VAR).filter(|v| !v.is_empty())
     {
         return Ok(std::path::PathBuf::from(named));
     }
-    atlas_first_flash::find_flasher(None, &atlas_first_flash::flasher_places(None))
+    atlas_first_flash::find_flasher(None, &atlas_first_flash::flasher_places())
 }
 
 /// Opens a Lemnos RAM flasher boot set folder: either unpacked (`2712/bootcode5.bin`, `boot.img`,

@@ -11,17 +11,13 @@ atlas flash --image <file.flash | file.img.xz> --board <serial> [--lemnos-flashe
 ```
 
 The whole disk is written through **the Lemnos flasher**: a small system `atlas` starts in the board's RAM, which says
-which kind of board it is for, refuses an image for another kind, writes the disk and verifies it on the board. Its
-folder (`boot.img`, `config.txt`, `bootfiles.bin`) is made by the image's build. `atlas` takes the first of these, and
-refuses before anything is sent when there is none (`crates/board/first-flash/src/folder.rs`):
+which kind of board it is for, refuses an image for another kind, writes the disk and verifies it on the board.
 
-1. `--lemnos-flasher <folder>`, or `ATLAS_LEMNOS_FLASHER_DIR`;
-2. `lemnos-flasher` beside the image, or beside the folder it is in;
-3. `lemnos-flasher` in `~/.local/share/atlas` (`$XDG_DATA_HOME/atlas`);
-4. `/usr/lib/atlas-hardware-manager/usbboot/lemnos-flasher`.
-
-The app's Flash page looks in the same places, except beside the image, when it starts; with none it shows the board
-and refuses the flash. No Atlas package carries a flasher yet.
+Atlas carries it, so a flash needs no network: `flashers/<family>` in this repository, `flashers` beside the program
+in a build, `/usr/lib/atlas-hardware-manager/flashers` in a package. Its files are pinned by SHA-256
+(`flashers/SHA256SUMS`, which says what they were built from), and `atlas` and the app's Flash page use no file that
+differs. `--lemnos-flasher <folder>` or `ATLAS_LEMNOS_FLASHER_DIR` names another one, taken as it is.
+`crates/board/first-flash/src/folder.rs` finds it.
 
 ### For recovery: the storage gadget
 
@@ -93,9 +89,9 @@ boot (its boot ROM or its storage gadget) on this computer. `crates/tools/cli/sr
 Whether the image is for the board, when the board is in USB boot:
 
 - **The Lemnos flasher** says which kind of board it is (`family`, its board file's `[board] id`). Atlas sends nothing
-  until it has, and refuses when the image is for another kind; the flasher refuses such an image itself too. But that
-  is the board the flasher was built for, not the one it runs on: started on another board with the same chip, it still
-  says its own. **Not covered yet**; Lemnos is to have the flasher prove it by the board's own chips (2026-12-10).
+  until it has, and refuses when the image is for another kind; the flasher refuses such an image itself too. That
+  is the board the flasher was built for, so it also proves it runs on one: it takes no image until a chip only that
+  board has has answered (on a Raze, its power monitor or its IMU). Until then Atlas waits and says what it waits for.
 - **The storage gadget** says nothing about the board, so there **nothing checks it**. That is why only
   `--storage-gadget` chooses it.
 

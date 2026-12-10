@@ -165,6 +165,12 @@ KNOWN = [
      "lemnosd restarted and took back its lent gadget hold"),
     (r"the hold the daemon before lent is dropped", "Lemnos (lemnosd gadget hold)", "fault",
      "lemnosd restarted and could not take back the gadget hold it lent: the holder's link was cut"),
+    # HeliOS, 2026-12-10: an add-on over the memory its package allows is killed by its own limit, as designed. These
+    # lines do not say whose limit it was; the kernel item reads that, and stays RED for any but an add-on's.
+    (r"invoked oom-killer: |Memory cgroup out of memory: Killed process ", "the kernel item", "harmless",
+     "the kernel item says whose memory limit it was"),
+    (r"^helios-addon@\S+: (A process of this unit has been killed by the OOM killer|Failed with result 'oom-kill')",
+     "the add-on", "harmless", "the add-on went over its own memory limit"),
 ]
 
 # Plain lines of programs that print no journal priority (they land at info): Styx, Daedalus and helios-api on a
@@ -860,27 +866,47 @@ def check_journal(rep, board):
 # coral-loader and the Coral USB Accelerator, on every boot with one plugged in). That reset is harmless; every other
 # USB reset stays RED.
 USB_RESET = re.compile(r"usb (\S+): reset high-speed USB device")
+# The kernel's line of an out-of-memory kill that names the limit (oom_memcg), here an add-on's own service.
+ADDON_OOM = re.compile(r"oom-kill:.*oom_memcg=/system\.slice/system-helios\\x2daddon\.slice/helios-addon@([^,/]+)\.service.*[, ]pid=(\d+)")
 USB_FW_CHANGED = re.compile(r"usb (\S+): device firmware changed")
 FIRMWARE_RESET_WINDOW_S = 5.0
 KERNEL_STAMP = re.compile(r"^\[\s*(\d+\.\d+)\]\s+\S+\s+kernel:\s?(.*)$")
 
 
 def kernel_findings(out):
-    """(bad lines, harmless lines) of `journalctl -k -o short-monotonic` output."""
+    """(bad lines, [(harmless line, why)]) of `journalctl -k -o short-monotonic` output."""
     entries = []
     for raw in out.splitlines():
         m = KERNEL_STAMP.match(raw)
         entries.append((float(m[1]), m[2]) if m else (None, raw))
     bad, harmless = [], []
+    # An add-on killed by its own memory limit: the kernel's three lines of it (who asked, whose limit, who was killed).
+    addon_oom = {}
+    asked = None
+    for i, (_t, line) in enumerate(entries):
+        if "invoked oom-killer: " in line:
+            asked = i
+        elif over := ADDON_OOM.search(line):
+            for j in (asked, i):
+                if j is not None:
+                    addon_oom[j] = over[1]
+            killed = f"Memory cgroup out of memory: Killed process {over[2]} "
+            j = next((j for j in range(i + 1, len(entries)) if killed in entries[j][1]), None)
+            if j is not None:
+                addon_oom[j] = over[1]
+            asked = None
     for i, (t, line) in enumerate(entries):
         if not KERNEL_BAD.search(line):
+            continue
+        if i in addon_oom:
+            harmless.append((line, f"the add-on {addon_oom[i]} went over its own memory limit"))
             continue
         reset = USB_RESET.search(line)
         if reset and t is not None and any(
             u is not None and 0 <= u - t <= FIRMWARE_RESET_WINDOW_S and (fw := USB_FW_CHANGED.search(later)) and fw[1] == reset[1]
             for u, later in entries[i + 1 :]
         ):
-            harmless.append(line)
+            harmless.append((line, "the device reset to load its own firmware (device firmware changed)"))
         else:
             bad.append(line)
     return bad, harmless
@@ -890,7 +916,7 @@ def check_kernel(rep, board):
     _rc, out = run(board, "journalctl -b -k --no-pager -o short-monotonic")
     bad, harmless = kernel_findings(out)
     lines = [f"kernel: {l[:200]}" for l in bad] or ["no power, thermal, storage, USB, OOM or verity error"]
-    lines += [f"HARMLESS kernel: {l[:200]}  -- the device reset to load its own firmware (device firmware changed)" for l in harmless]
+    lines += [f"HARMLESS kernel: {l[:200]}  -- {why}" for l, why in harmless]
     # The firmware's under-voltage alarm (raspberrypi-hwmon, hwmon name rpi_volt): without it the search above cannot
     # see an under-voltage at all, so its absence is RED on a board whose firmware has it.
     _rc, hw = run(board, 'for h in /sys/class/hwmon/hwmon*; do [ "$(cat $h/name)" = rpi_volt ] && echo "alarm $(cat $h/in0_lcrit_alarm)"; done; '
@@ -1714,7 +1740,19 @@ def self_test():
         "[    9.410000] raze kernel: usb 1-1: USB disconnect, device number 2",
         "[    9.700000] raze kernel: usb 1-1: new high-speed USB device number 3 using xhci-hcd",
     ])
-    assert kernel_findings(coral) == ([], ["usb 1-1: reset high-speed USB device number 2 using xhci-hcd"]), kernel_findings(coral)
+    assert [l for l, _why in kernel_findings(coral)[1]] == ["usb 1-1: reset high-speed USB device number 2 using xhci-hcd"], kernel_findings(coral)
+    assert kernel_findings(coral)[0] == [], kernel_findings(coral)
+    oom = [
+        "[   50.1] raze kernel: eat invoked oom-killer: gfp_mask=0xcc0(GFP_KERNEL), order=0, oom_score_adj=0",
+        r"[   50.2] raze kernel: oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=/,mems_allowed=0-7,oom_memcg=/system.slice/system-helios\x2daddon.slice/helios-addon@memeat_main.service,task_memcg=/system.slice/system-helios\x2daddon.slice/helios-addon@memeat_main.service,task=eat,pid=302028,uid=960",
+        "[   50.2] raze kernel: Memory cgroup out of memory: Killed process 302028 (eat) total-vm:51536kB, anon-rss:32416kB",
+    ]
+    assert [len(x) for x in kernel_findings("\n".join(oom))] == [0, 3], kernel_findings("\n".join(oom))
+    # Another program's limit, and the whole board out of memory, stay RED.
+    styx = [l.replace(r"system-helios\x2daddon.slice/helios-addon@memeat_main", "styx-service") for l in oom]
+    assert [len(x) for x in kernel_findings("\n".join(styx))] == [3, 0], kernel_findings("\n".join(styx))
+    whole = [oom[0], "[   50.2] raze kernel: Out of memory: Killed process 302028 (eat) total-vm:51536kB"]
+    assert [len(x) for x in kernel_findings("\n".join(whole))] == [2, 0], kernel_findings("\n".join(whole))
     held = "lemnosd: device gadget (driver usb-gadget): the hold the daemon before lent is taken up: the holder's link goes on"
     dropped = "lemnosd: device gadget (driver usb-gadget): the hold the daemon before lent is dropped"
     assert [v for _l, _o, v, _w in triage([held, dropped])] == ["harmless", "fault"]

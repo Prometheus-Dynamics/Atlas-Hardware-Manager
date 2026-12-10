@@ -131,6 +131,9 @@ for kind in "${targets[@]}"; do
       [ -f README.md ] && cp README.md "$stage/$pkgdir/"
       if [[ $triple == *linux* ]] && [ -f apps/desktop/src-tauri/bundle/linux/61-atlas-flash.rules ]; then
         cp apps/desktop/src-tauri/bundle/linux/61-atlas-flash.rules "$stage/$pkgdir/"
+        # shellcheck source=scripts/linux-files.sh
+        source scripts/linux-files.sh
+        flashers_stage "$stage/$pkgdir"
       fi
       if [[ $triple == *windows* ]]; then
         archive="$out/${pkgdir}.zip"

@@ -274,6 +274,24 @@ pub fn is_flasher_of(
     }
 }
 
+/// `system.flash/1`'s `info`: what the flasher can write, as JSON.
+// board: Lemnos 6716ee04 contracts/system-flash/src/lib.rs:41 (info)
+const FLASH_INFO: &str = "system.flash.info";
+/// The flasher's own words, in `info`'s `reason`, while no chip of its board has answered: until one does it refuses
+/// the manifest (Lemnos `docs/slots.md`, `proof`). They change by waiting; its other reasons do not.
+const UNPROVEN: &str = "this hardware is not proven to be board";
+
+/// Whether the flasher knows the hardware it runs on for its board's, from its `info`.
+fn proven(info: &[u8]) -> Result<(), StepError> {
+    let info: serde_json::Value = serde_json::from_slice(info).unwrap_or_default();
+    match info["reason"].as_str() {
+        Some(why) if why.starts_with(UNPROVEN) => Err(StepError::Again(format!(
+            "the flasher waits for the board's own chips: {why}"
+        ))),
+        _ => Ok(()),
+    }
+}
+
 #[async_trait]
 impl<R: Reach> Flasher for OrionFlasher<R> {
     async fn find(&self, target: &Target, say: &Say<'_>) -> Result<Arc<dyn FirstFlash>, StepError> {
@@ -301,11 +319,17 @@ impl<R: Reach> Flasher for OrionFlasher<R> {
             "the flasher of board {} answers as {}",
             target.key, node.name
         ));
-        Ok(Arc::new(BridgeFlash::new(OrionBoard::new(
-            handle,
-            Arc::clone(&self.kind),
-            self.jobs.clone(),
-        ))))
+        let board = OrionBoard::new(handle, Arc::clone(&self.kind), self.jobs.clone());
+        let info = board.call(FLASH_INFO, &[], false, &|_, _| {}).await;
+        match info {
+            Ok(info) => proven(&info)?,
+            // A flasher that cannot be asked says so itself when it is sent the image.
+            Err(CallError::Refused(_) | CallError::Ended(_)) => {}
+            Err(CallError::NotSent(words) | CallError::Lost(words)) => {
+                return Err(StepError::Again(words));
+            }
+        }
+        Ok(Arc::new(BridgeFlash::new(board)))
     }
 }
 
@@ -319,6 +343,20 @@ mod tests {
             board: "reference".into(),
             family: "rpi".into(),
             port: "3-4.2.1.4.4.2".into(),
+        }
+    }
+
+    #[test]
+    fn hardware_the_flasher_has_not_proven_is_waited_for() {
+        let unproven = br#"{"kind":"block","size":0,"writable":false,"reason":"this hardware is not proven to be board x: none of the devices that would prove it has answered (power, imu)","state":"idle"}"#;
+        std::assert_matches!(proven(unproven), Err(StepError::Again(words)) if words.contains("power, imu"));
+        // Its other reasons are the write's to tell, and a flasher with nothing to prove has none.
+        for info in [
+            &br#"{"writable":false,"reason":"allow_first_flash is not set"}"#[..],
+            br#"{"writable":true,"reason":""}"#,
+            b"not JSON",
+        ] {
+            assert_eq!(proven(info), Ok(()));
         }
     }
 

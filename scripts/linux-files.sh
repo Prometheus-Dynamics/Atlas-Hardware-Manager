@@ -10,6 +10,8 @@
 #   /usr/bin/atlas                                         the command line (crates/tools/cli, `atlas flash`)
 #   /usr/lib/udev/rules.d/61-atlas-flash.rules             the logged-in user's access to a board in USB boot
 #   /usr/lib/atlas-hardware-manager/install-kind           "deb" or "rpm", which the app's own update reads
+#   /usr/lib/atlas-hardware-manager/flashers               what a board in USB boot is started with to have its disk
+#                                                          written (flashers/SHA256SUMS)
 #   the menu entry and the icons
 # Not carried: the storage gadget's boot files (Raspberry Pi's, 30 MiB). `atlas flash` fetches them on first use,
 # pinned by commit and SHA-256 (crates/flash/gadget-linux/src/usbboot.rs); so does the app's Flash page.
@@ -31,6 +33,7 @@ linux_build() {
   # custom-protocol: the UI is inside the program. No `sim`: a package has no simulated devices.
   ATLAS_VERSION=$version cargo build --locked --release -p atlas-app --bin atlas-app -p atlas-helper --bin atlas-helper \
     -p atlas-cli --bin atlas --features atlas-app/custom-protocol
+  flashers_stage "${CARGO_TARGET_DIR:-target}/release"
 }
 
 linux_built() {
@@ -45,6 +48,17 @@ linux_built() {
   fi
 }
 
+# The flashers, each file as pinned, into <folder>/flashers.
+flashers_stage() {
+  local into=$1/flashers root file
+  root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+  (cd "$root/flashers" && grep -v '^#' SHA256SUMS | sha256sum --check --quiet --strict -) ||
+    { echo "linux-files: flashers/ is not what flashers/SHA256SUMS pins" >&2; return 1; }
+  grep -v '^#' "$root/flashers/SHA256SUMS" | while read -r _ file; do
+    install -D -m 0644 "$root/flashers/$file" "$into/$file"
+  done
+}
+
 linux_files_stage() {
   local pkg=$1 target=$2 kind=$3 root linux
   root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -54,6 +68,7 @@ linux_files_stage() {
   install -D -m 0755 "$target/release/atlas" "$pkg/usr/bin/atlas"
   install -D -m 0644 "$linux/install-kind-$kind" "$pkg/usr/lib/atlas-hardware-manager/install-kind"
   install -D -m 0644 "$linux/61-atlas-flash.rules" "$pkg/usr/lib/udev/rules.d/61-atlas-flash.rules"
+  flashers_stage "$pkg/usr/lib/atlas-hardware-manager"
   install -D -m 0644 "$linux/atlas-hardware-manager.desktop" "$pkg/usr/share/applications/atlas-hardware-manager.desktop"
   install -D -m 0644 "$root/apps/desktop/src-tauri/icons/32x32.png" "$pkg/usr/share/icons/hicolor/32x32/apps/atlas-app.png"
   install -D -m 0644 "$root/apps/desktop/src-tauri/icons/128x128.png" "$pkg/usr/share/icons/hicolor/128x128/apps/atlas-app.png"
@@ -62,4 +77,5 @@ linux_files_stage() {
 
 # What every package must hold, as package paths (the caller lists its package and checks each).
 linux_files_wanted=(/usr/bin/atlas-app /usr/bin/atlas-helper /usr/bin/atlas /usr/lib/udev/rules.d/61-atlas-flash.rules
-  /usr/lib/atlas-hardware-manager/install-kind /usr/share/applications/atlas-hardware-manager.desktop)
+  /usr/lib/atlas-hardware-manager/install-kind $(sed -n 's|^[0-9a-f]\{64\}  |/usr/lib/atlas-hardware-manager/flashers/|p' "$(dirname "${BASH_SOURCE[0]}")/../flashers/SHA256SUMS")
+  /usr/share/applications/atlas-hardware-manager.desktop)

@@ -1852,8 +1852,10 @@
           box = { x: bx, y: by, w: Math.max(24, Math.max(...xs) - bx), h: Math.max(24, Math.max(...ys) - by) };
         }
       } else if (d.bbox && typeof d.bbox === "object") {
+        // A list is two corners, x1 y1 x2 y2 (HeliOS `ml`).
+        const [x1, y1, x2, y2] = Array.isArray(d.bbox) ? d.bbox.map(num) : [];
         const bb = Array.isArray(d.bbox)
-          ? { x: num(d.bbox[0]), y: num(d.bbox[1]), w: num(d.bbox[2]), h: num(d.bbox[3]) }
+          ? { x: x1, y: y1, w: x2 === null || x1 === null ? null : x2 - x1, h: y2 === null || y1 === null ? null : y2 - y1 }
           : { x: num(d.bbox.x), y: num(d.bbox.y), w: num(d.bbox.w ?? d.bbox.width), h: num(d.bbox.h ?? d.bbox.height) };
         if (bb.x !== null && bb.y !== null && bb.w !== null && bb.h !== null) {
           box = { x: bb.x, y: bb.y, w: Math.max(24, bb.w), h: Math.max(24, bb.h) };
