@@ -13,11 +13,16 @@ atlas-image = { path = "../../flash/image" }
 # The one socket-path check (atlas-types::socket): a node directory is made by it, never a long one.
 atlas-types = { path = "../../core/types" }
 ed25519-dalek = "3"
+# HeliOS's add-on store (docs/addons.md), run as the simulated board's add-on manager: the one reader of the format.
+helios-addons = { path = "../../../helios/crates/helios-addons" }
 # The signing record and message of a slot bundle, read and written by Lemnos's own code at the pin.
 lemnos-slot-store = { workspace = true }
 serde_json = "1"
 sha2 = "0.11"
 tar = "0.4"
+# Reads HeliOS's api/board.toml (the pinned helios submodule): the board API version the simulated add-on manager
+# offers, and in tests the calls and shapes the simulated helios-api is checked against.
+toml = "1"
 orion = { workspace = true, features = ["topics", "records", "actions", "files", "provider"] }
 # The simulated helios-api writes its resource's record as helios-api does (bare action names on the
 # resource, which Orion's provider builder does not write): the record and its encoding, at the pin.
@@ -36,8 +41,6 @@ orion-stubs = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = 
 
 [dev-dependencies]
 tempfile = "3"
-# Reads HeliOS's api/board.toml (the pinned helios submodule) to check the simulated helios-api against it.
-toml = "1"
 
 [lints]
 workspace = true

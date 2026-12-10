@@ -16,9 +16,6 @@ export function deviceIcon(d: Device, labelOf: (dev: Device) => string = default
   }
   if (d.identity.state === "boot-rom") return "plug";
   if (d.identity.state === "removable-disk") return "drive";
-  if (prod.includes("photonvision") || prod.includes("pv20") || labelLo.includes("photon")) {
-    return "aperture";
-  }
   if (
     idLo.includes("esp32") ||
     labelLo.includes("esp32") ||
@@ -50,12 +47,6 @@ function baseShortLabel(d: Device, labelOf: (dev: Device) => string): string {
     const num = /(\d+)$/.exec(raw);
     if (num) return `SC ${num[1]}`;
     return "SysCore";
-  }
-
-  // 2. PhotonVision nodes
-  if (prod.includes("photonvision") || prod.includes("pv20") || lo.includes("photon")) {
-    const num = /(\d+)$/.exec(raw);
-    return num ? `Phot ${num[1]}` : "Photon";
   }
 
   // 3. MCU / ESP32 boards (e.g. ESP32-C3, ESP32-C5, ESP32-P4, ESP32-S3 1.47B, ESP32-S3 3.16)

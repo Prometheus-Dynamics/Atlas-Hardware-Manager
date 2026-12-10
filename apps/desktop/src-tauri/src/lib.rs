@@ -17,6 +17,7 @@
 //!
 //! The UI is in `apps/desktop/src`. It is built from the mockups in `docs/mockups`.
 
+pub mod addons;
 pub mod board;
 pub mod board_files;
 pub mod board_live;

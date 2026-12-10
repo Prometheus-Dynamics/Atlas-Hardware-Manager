@@ -23,7 +23,6 @@ export function productBadge(device: Device): { label: string; tone: "acc" | "in
   if (device.identity.state === "removable-disk") return { label: "Storage Disk", tone: "neu" };
   if (isUsbSerialMcu(device)) return { label: "Microcontroller", tone: "info" };
   const prod = (device.identity.versions["product"] ?? device.identity.versions["slot"] ?? "").toLowerCase();
-  if (prod.includes("photonvision") || prod.includes("pv20")) return { label: "PhotonVision", tone: "info" };
   if (prod.includes("helios")) return { label: "HeliOS next", tone: "acc" };
   if (prod.includes("bench")) return { label: "raze-bench", tone: "ok" };
   if (prod) return { label: device.identity.versions["product"] ?? prod, tone: "neu" };

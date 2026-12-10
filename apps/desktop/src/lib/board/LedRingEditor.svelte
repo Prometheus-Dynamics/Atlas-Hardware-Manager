@@ -1,6 +1,6 @@
 <script lang="ts">
   // Interactive 16-Pixel RGBW LED Ring Studio & Keyframe Timeline Animator:
-  // - Detects PhotonVision ring ownership & provides an explicit Override toggle
+  // - Shows the add-on that holds the LED ring (its claim) & provides an explicit Override toggle
   // - Click or drag directly on the unclipped circular SVG LED ring to paint pixels
   // - Brush, Fill, Gradient, Chase, Rainbow, Pulse, and Clear pattern tools + R/G/B/W StudioControls
   // - Genuine horizontal Keyframe Timeline Track with proportional duration blocks, draggable duration handles,
@@ -32,7 +32,7 @@
     liveLocating = false,
     stateSource = "not_reported",
     online = true,
-    productName = "",
+    ringHolder = "",
     compact = false,
     onNotice,
   }: {
@@ -46,17 +46,15 @@
     liveLocating?: boolean;
     stateSource?: "lemnos" | "synced" | "not_reported";
     online?: boolean;
-    productName?: string;
+    /** The add-on that holds the board's LED ring (its `led-ring` claim), or none: Atlas then drives it freely. */
+    ringHolder?: string;
     compact?: boolean;
     onNotice?: (tone: "ok" | "err" | "info", text: string) => void;
   } = $props();
 
   const count = $derived(Math.max(4, Math.min(64, pixelCount || 16)));
-  const isPhotonOwned = $derived(
-    productName.toLowerCase().includes("photon") || productName.toLowerCase().includes("pv20"),
-  );
   let overrideOwner = $state(false);
-  const canWriteRing = $derived(online && (!isPhotonOwned || overrideOwner));
+  const canWriteRing = $derived(online && (!ringHolder || overrideOwner));
 
   const blankFrame = (n: number): RgbaPixel[] => Array.from({ length: n }, () => [0, 0, 0, 0]);
   const solidFrame = (n: number, c: RgbaPixel): RgbaPixel[] =>
@@ -491,11 +489,11 @@
     {#if liveLocating}
       <span class="chip acc"><span class="dot acc pulse"></span>Locating</span>
     {/if}
-    {#if isPhotonOwned}
-      <span class="chip {overrideOwner ? 'warn' : 'info'}">
-        {overrideOwner ? "Override active" : "Managed by PhotonVision"}
+    {#if ringHolder}
+      <span class="chip {overrideOwner ? 'warn' : 'info'}" data-ring-holder={ringHolder}>
+        {overrideOwner ? "Override active" : `Managed by ${ringHolder}`}
       </span>
-      <label class="ovr-chk" title="Temporarily override PhotonVision status ring control from Atlas">
+      <label class="ovr-chk" title={`Temporarily override ${ringHolder}'s ring control from Atlas`}>
         <input type="checkbox" bind:checked={overrideOwner} />
         <span>Override Ring</span>
       </label>
@@ -523,7 +521,7 @@
         type="button"
         class="btn sm"
         disabled={!canWriteRing || sending}
-        title={!canWriteRing && isPhotonOwned ? "Enable Override Ring first" : "Push current ring pixels to hardware"}
+        title={!canWriteRing && ringHolder ? "Enable Override Ring first" : "Push current ring pixels to hardware"}
         onclick={() => pushFrame(displayedPixels, false)}
       >
         <Icon name="bolt" />{sending ? "Pushing…" : "Push to Ring"}

@@ -161,6 +161,58 @@ pub fn check(name: &str, args: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `args` (a JSON object, or nothing) are what call `name` of add-on `addon` takes, by the calls its installed
+/// page declares (`addon.describe`, HeliOS docs/addons.md section 7.2): the same strictness as [`check`]. A call the
+/// page does not declare is not sent.
+///
+/// # Errors
+///
+/// With what does not fit: a call the add-on does not declare, an argument it does not take or of another type, or a
+/// required argument (one with no default) left out.
+pub fn check_described(
+    addon: &str,
+    calls: &[helios_addons::page::Call],
+    name: &str,
+    args: &Value,
+) -> Result<(), String> {
+    let call = calls
+        .iter()
+        .find(|call| call.name == name)
+        .ok_or_else(|| format!("{name} is not a call of add-on {addon} on this board"))?;
+    let empty = serde_json::Map::new();
+    let given = match args {
+        Value::Null => &empty,
+        Value::Object(object) => object,
+        _ => return Err(format!("{name}: its arguments are not a JSON object")),
+    };
+    let source = format!("add-on {addon}'s page");
+    for (key, value) in given {
+        let arg = call
+            .args
+            .iter()
+            .find(|arg| arg.name == *key)
+            .ok_or_else(|| format!("{name}: `{key}` is not one of its arguments ({source})"))?;
+        if !fits(&arg.ty, value) {
+            return Err(format!(
+                "{name}: `{key}` is {}, not {} ({source})",
+                kind(value),
+                arg.ty
+            ));
+        }
+    }
+    if let Some(missing) = call
+        .args
+        .iter()
+        .find(|arg| arg.default.is_none() && !given.contains_key(&arg.name))
+    {
+        return Err(format!(
+            "{name}: its argument `{}` is required ({source})",
+            missing.name
+        ));
+    }
+    Ok(())
+}
+
 /// Where the API is written, for the words of a refusal.
 const SOURCE: &str = "helios/api/board.toml";
 
@@ -461,6 +513,49 @@ pub fn field_type(ok: &str, path: &str) -> Option<&'static str> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// An add-on's own calls are held to the calls its page declares, as strictly as the board's: an undeclared call,
+    /// an argument it does not take or of another type, and a required one left out are refused, with the add-on named.
+    #[test]
+    fn an_addon_call_is_held_to_what_its_page_declares() {
+        let page = helios_addons::page::check(
+            "format = \"addon-page\"\nversion = 1\n\n[[call]]\nname = \"slot.set\"\n\
+             args = [{ name = \"slot\", type = \"u32\" }, { name = \"graph\", type = \"?string\" }, \
+             { name = \"why\", type = \"string\", default = \"\" }]\nok = \"json\"\npolicy = \"write\"\n",
+        )
+        .unwrap();
+        let calls = &page.calls;
+        let check = |name: &str, args: Value| check_described("keys", calls, name, &args);
+        assert_eq!(
+            check("not.declared", json!({})).unwrap_err(),
+            "not.declared is not a call of add-on keys on this board"
+        );
+        assert!(
+            check("slot.set", json!({"slot": 1, "camera": "cam0"}))
+                .unwrap_err()
+                .contains("`camera` is not one of its arguments (add-on keys's page)")
+        );
+        assert!(
+            check("slot.set", json!({"slot": "1"}))
+                .unwrap_err()
+                .contains("`slot` is a string, not u32")
+        );
+        assert!(
+            check("slot.set", json!({"graph": null}))
+                .unwrap_err()
+                .contains("its argument `slot` is required")
+        );
+        // No default: required, also when it may be null (board.toml's rule); `why` has a default.
+        assert!(
+            check("slot.set", json!({"slot": 1}))
+                .unwrap_err()
+                .contains("its argument `graph` is required")
+        );
+        check("slot.set", json!({"slot": 1, "graph": null})).unwrap();
+        check("slot.set", json!({"slot": 1, "graph": "a", "why": "x"})).unwrap();
+        // A board call is not an add-on's.
+        assert!(check("addon.list", json!({})).is_err());
+    }
 
     /// Every answer field Atlas reads is a field of the call's answer in the API.
     #[test]

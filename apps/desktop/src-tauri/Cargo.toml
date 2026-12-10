@@ -49,6 +49,11 @@ tauri-build = { version = "2", features = [] }
 toml = "1"
 
 [dependencies]
+# HeliOS's add-on reader (docs/addons.md): the package check before upload and the declared calls of a page. The
+# one reader of the format, at the pinned helios submodule.
+helios-addons = { path = "../../../helios/crates/helios-addons" }
+# The manifest of an add-on package, read before it is sent (crate::addons).
+toml = "1"
 atlas-driver = { path = "../../../crates/core/driver" }
 atlas-files = { path = "../../../crates/board/files" }
 atlas-inventory = { path = "../../../crates/core/inventory" }

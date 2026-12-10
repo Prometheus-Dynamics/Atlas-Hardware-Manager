@@ -3,7 +3,9 @@
 # never edits this file. The desktop app's Rust side is "apps/*/src-tauri" (F2).
 members = ["crates/*/*", "apps/*/src-tauri"]
 # vendor/: third-party crates carried with a patch (each one's README says what and why); not Atlas's crates.
-exclude = ["vendor/*"]
+# helios/: the pinned HeliOS checkout. Its crates (helios-addons, used by path) belong to HeliOS's own workspace,
+# helios/crates/Cargo.toml, and inherit its package fields there.
+exclude = ["vendor/*", "helios"]
 resolver = "3"
 
 [workspace.package]

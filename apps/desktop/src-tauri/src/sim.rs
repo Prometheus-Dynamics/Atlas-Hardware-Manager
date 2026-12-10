@@ -1427,6 +1427,22 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             lock(&world.inner.picks.queued).push_back(path.clone());
             Ok(serde_json::json!({ "path": path }))
         }
+        // An add-on package the simulated person chooses next (atlas_sim_node::addons::package_file: `new`, `update`,
+        // `older`, `tampered`, `untrusted`, `not-a-package`).
+        "sim.pick_addon" => {
+            #[derive(Deserialize)]
+            struct Package {
+                kind: String,
+            }
+            let Package { kind } = args(name, arguments)?;
+            let dir = core
+                .dirs()
+                .map(|dirs| dirs.data.join("sim-files"))
+                .ok_or_else(|| CallError::from("the app has no data directory"))?;
+            let path = atlas_sim_node::addons::package_file(&kind, &dir).map_err(CallError)?;
+            lock(&world.inner.picks.queued).push_back(path.clone());
+            Ok(serde_json::json!({ "path": path }))
+        }
         "sim.pick_os_image" => {
             #[derive(Deserialize)]
             struct Bundle {

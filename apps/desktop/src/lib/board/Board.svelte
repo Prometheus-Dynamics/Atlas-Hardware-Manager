@@ -21,6 +21,7 @@
   import Spark from "../ui/Spark.svelte";
   import Skel from "../ui/Skel.svelte";
   import Notice from "../ui/Notice.svelte";
+  import AddonsWorkspace from "./AddonsWorkspace.svelte";
   import Lazy from "../ui/Lazy.svelte";
   import { call } from "../api/client";
   import { IS_WEB_MODE } from "../api/mode";
@@ -466,11 +467,12 @@
     | "terminal"
     | "logs"
     | "slots"
-    | "orion";
+    | "orion"
+    | "addons";
   type LegacyWorkspace = Workspace | "field" | "depth3d";
   type PipelinesMode = "simple" | "graph" | "cameras";
   type ResultsMode = "depth" | "field" | "split" | "detections";
-  type WsIcon = "chip" | "bolt" | "camera" | "locate" | "cube" | "gear" | "activity" | "folder" | "terminal" | "log" | "drive" | "link";
+  type WsIcon = "chip" | "bolt" | "camera" | "locate" | "cube" | "gear" | "activity" | "folder" | "terminal" | "log" | "drive" | "link" | "layers";
 
   let workspace = $state<Workspace>("overview");
   let pipelinesInitialMode = $state<PipelinesMode>("simple");
@@ -584,7 +586,6 @@
   const productStr = $derived(
     (device?.identity.versions["product"] ?? device?.identity.versions["slot"] ?? "").toLowerCase(),
   );
-  const isPhotonVision = $derived(productStr.includes("photonvision") || productStr.includes("pv20"));
   const isRaze = $derived(
     (device?.id ?? "").toLowerCase().startsWith("raze:") ||
       (device?.identity.model ?? "").toLowerCase().includes("raze") ||
@@ -592,14 +593,13 @@
       (device?.id ?? "").toLowerCase().startsWith("simulated:"),
   );
   const hasVisionStudio = $derived(
-    !isPhotonVision &&
-      (productStr.includes("helios") ||
-        productStr.includes("demo-os") ||
-        (device?.id ?? "").startsWith("simulated:") ||
-        (board?.hardware ?? []).some((d) => {
-          const n = d.name.toLowerCase();
-          return n.includes("daedalus") || n.includes("eidos") || n.includes("styx");
-        })),
+    productStr.includes("helios") ||
+      productStr.includes("demo-os") ||
+      (device?.id ?? "").startsWith("simulated:") ||
+      (board?.hardware ?? []).some((d) => {
+        const n = d.name.toLowerCase();
+        return n.includes("daedalus") || n.includes("eidos") || n.includes("styx");
+      }),
   );
 
   // Compact Active Pipelines summary for Overview (refreshed on enter + pipeline change events).
@@ -715,6 +715,8 @@
     } else {
       out.push({ id: "cameras", label: "Cameras", icon: "camera" });
     }
+    // The board's add-ons, when its helios-api offers them (HeliOS docs/addons.md): one tab, its list the switcher.
+    if (addonsOffered) out.push({ id: "addons", label: "Add-ons", icon: "layers" });
     out.push({ id: "hardware", label: "Hardware", icon: "activity" });
     out.push({ id: "orion", label: "Network & NT4", icon: "link" });
     if (device?.role !== "controller") {
@@ -745,6 +747,7 @@
     } else {
       out.push({ id: "cameras", label: "Cameras", icon: "camera" });
     }
+    if (addonsOffered) out.push({ id: "addons", label: "Add-ons", icon: "layers" });
     return out;
   });
 
@@ -855,6 +858,31 @@
   let heliosCallsFor = "";
   const journalOffered = $derived(online && heliosCalls.includes("board.journal"));
   const softwareRestartOffered = $derived(online && heliosCalls.includes("board.software.restart"));
+  const addonsOffered = $derived(heliosCalls.includes("addon.list"));
+  // Who drives the LED ring: the running add-on holding the `led-ring` hardware claim (HeliOS docs/addons.md 4.5), read from
+  // the board's addon.list when the Hardware page opens. Atlas names no add-on: the holder's title is the board's.
+  let ringHolder = $state("");
+  $effect(() => {
+    const activeId = id;
+    if (!online || !addonsOffered || workspace !== "hardware") return;
+    untrack(() => {
+      call<{ title?: string; name: string; state: string; claims?: { kind: string; value?: unknown; met: boolean }[] }[]>(
+        "board.addon.list",
+        { id: activeId },
+      )
+        .then((list) => {
+          if (id !== activeId) return;
+          // A running add-on drives what it holds; a stopped one drives nothing.
+          const holder = (list ?? []).find(
+            (a) =>
+              a.state === "running" &&
+              (a.claims ?? []).some((c) => c.kind === "hardware" && c.value === "led-ring" && c.met),
+          );
+          ringHolder = holder ? holder.title || holder.name : "";
+        })
+        .catch((e) => logUiError("board.addon.list", e));
+    });
+  });
 
   $effect(() => {
     const activeId = id;
@@ -2149,6 +2177,8 @@
         appUrl={webUiUrl}
         onNavigate={(ws: LegacyWorkspace) => selectWorkspace(ws)}
       />
+    {:else if workspace === "addons"}
+      <AddonsWorkspace boardId={id} {online} />
     {:else if workspace === "cameras"}
       <Lazy load={loadCameras} boardId={id} {online} {cameras} actions={board?.actions ?? []} appUrl={webUiUrl} onNavigate={(ws: LegacyWorkspace) => selectWorkspace(ws)} />
     {:else if workspace === "hardware"}
@@ -2162,7 +2192,7 @@
           actions={board?.actions ?? []}
           ring={board?.ring ?? null}
           stale={Boolean(stale)}
-          productName={device.identity.versions["product"] ?? ""}
+          {ringHolder}
           showImu={!hostedDevice || hasImuHardware}
         />
       </section>

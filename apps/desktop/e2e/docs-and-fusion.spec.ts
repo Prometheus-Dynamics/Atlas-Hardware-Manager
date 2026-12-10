@@ -141,7 +141,9 @@ test("sidebarLabels assigns distinct icons and collision-free human-readable mic
   expect(labels.get("esp32:p4-1")).toBe("P4");
   expect(labels.get("esp32:s3-147")).toBe("S3 1.47");
   expect(labels.get("esp32:s3-316")).toBe("S3 3.16");
-  expect(labels.get("pv:001")).toBe("Photon");
+  // No product is named in code (HeliOS add-ons replace the product-name checks): a node whose product says
+  // "photonvision" is a node like any other, by its own name.
+  expect(labels.get("pv:001")).not.toBe("Photon");
   expect(labels.get("raze:e5226d57")).toBe("Raze·57");
   expect(labels.get("raze:a1b2c399")).toBe("Raze·99");
 
@@ -152,7 +154,7 @@ test("sidebarLabels assigns distinct icons and collision-free human-readable mic
   // Distinct crisp icons per category
   expect(deviceIcon(fleet[0]!)).toBe("systemcore");
   expect(deviceIcon(fleet[1]!)).toBe("esp32");
-  expect(deviceIcon(fleet[6]!)).toBe("aperture");
+  expect(deviceIcon(fleet[6]!)).toBe("chip");
   expect(deviceIcon(fleet[7]!)).toBe("camera");
 });
 

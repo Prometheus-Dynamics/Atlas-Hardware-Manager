@@ -88,7 +88,6 @@ export function deviceIconOf(device: Device): IconName {
   if (device.identity.state === "removable-disk") return "drive";
   if (isUsbSerialMcu(device)) return "esp32";
   const prod = (device.identity.versions["product"] ?? device.identity.versions["slot"] ?? "").toLowerCase();
-  if (prod.includes("photonvision") || prod.includes("pv20")) return "photon";
   if (prod.includes("helios")) return "helios";
   if ((device.identity.model ?? "").toLowerCase().includes("raze") || prod.includes("bench")) return "camera";
   return "chip";

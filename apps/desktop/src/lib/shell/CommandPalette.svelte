@@ -66,12 +66,8 @@
     if (activeBoard) {
       const bName = nameOf(activeBoard);
       const prod = (activeBoard.identity.versions["product"] ?? activeBoard.identity.versions["slot"] ?? "").toLowerCase();
-      const isPv = prod.includes("photonvision") || prod.includes("pv20");
       const hasVision =
-        !isPv &&
-        (prod.includes("helios") ||
-          prod.includes("demo-os") ||
-          activeBoard.id.startsWith("simulated:"));
+        prod.includes("helios") || prod.includes("demo-os") || activeBoard.id.startsWith("simulated:");
       const wsList: [string, string, IconName, string][] = [
         ["overview", "Overview & Vitals", "chip", "vitals imu status home overview"],
         ...(hasVision

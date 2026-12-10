@@ -23,7 +23,7 @@
     actions = [],
     ring = null,
     stale = false,
-    productName = "",
+    ringHolder = "",
     showImu = true,
     showRing = true,
     showBoardControls = true,
@@ -36,7 +36,8 @@
     actions?: BoardAction[];
     ring?: BoardRing | null;
     stale?: boolean;
-    productName?: string;
+    /** The add-on that drives the LED ring (its claim), or none. */
+    ringHolder?: string;
     showImu?: boolean;
     showRing?: boolean;
     showBoardControls?: boolean;
@@ -955,7 +956,7 @@
       liveLocating={detectedRing?.locating ?? false}
       stateSource={detectedRing?.state_source ?? "not_reported"}
       {online}
-      {productName}
+      {ringHolder}
       compact={true}
       onNotice={(tone: "ok" | "err" | "info", text: string) => (notice = { tone, text })}
     />

@@ -43,6 +43,7 @@
 //! The mock devices that drivers list are in `atlas-mock`.
 
 pub mod access;
+pub mod addons;
 pub mod bridge;
 pub mod bundle;
 pub mod calibration;

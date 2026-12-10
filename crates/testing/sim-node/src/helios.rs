@@ -54,7 +54,7 @@ use serde_json::{Value, json};
 /// The program name it connects as (a board's is `helios-api`).
 pub const PROGRAM: &str = "helios-api";
 /// The calls it offers.
-pub const CALLS: [&str; 32] = [
+pub const CALLS: [&str; 48] = [
     "board.journal",
     "board.journal.units",
     "board.software.restart",
@@ -87,6 +87,23 @@ pub const CALLS: [&str; 32] = [
     "imu.calibration.get",
     "imu.calibration.set",
     "imu.calibration.clear",
+    // The add-on manager (crate::addons, HeliOS's own store).
+    "addon.list",
+    "addon.keys",
+    "addon.upload",
+    "addon.install",
+    "addon.enable",
+    "addon.disable",
+    "addon.remove",
+    "addon.rollback",
+    "addon.verify",
+    "addon.logs",
+    "addon.describe",
+    "addon.settings.get",
+    "addon.settings.set",
+    "addon.claims.get",
+    "addon.claims.set",
+    "addon.nt4.set",
 ];
 /// The stream a simulated calibration session reads, and its frame size (the simulated camera's).
 pub const CALIBRATION_STREAM: &str = crate::calibration::STREAM;
@@ -1182,6 +1199,8 @@ struct Served {
     topics: Vec<Publisher>,
     /// The capture time of the last camera frame whose updates went out.
     last_frame: u64,
+    /// The add-on manager and the running add-ons' own sessions.
+    addons: crate::addons::SimAddons,
 }
 
 impl Served {
@@ -1228,10 +1247,20 @@ impl Served {
             );
         }
         write_record(&orion, &resource)?;
+        // The board's add-ons live beside its comm core's socket, fresh at every start.
+        let mut addons = crate::addons::SimAddons::start(
+            socket,
+            &socket
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .join("helios-addons"),
+        )?;
+        addons.follow();
         Ok(Self {
             _orion: orion,
             topics,
             last_frame: 0,
+            addons,
             requests: requests.expect("CALLS is not empty"),
             journal: Journal {
                 catalog: catalog_nodes(nodes),
@@ -1266,6 +1295,13 @@ impl Served {
                     }
                     let answered = if changes_a_pipeline && fault == PipelineFault::Refuse {
                         Err(PIPELINE_REFUSAL.to_owned())
+                    } else if name.starts_with("addon.") {
+                        let args: Value = if args.is_empty() {
+                            json!({})
+                        } else {
+                            serde_json::from_slice(&args).unwrap_or(Value::Null)
+                        };
+                        self.addons.call(&name, &args)
                     } else {
                         self.journal.answer(&name, &args)
                     };
@@ -1291,6 +1327,7 @@ impl Served {
                 Ok(_) => {}
                 Err(_) => return,
             }
+            self.addons.serve();
             self.each_frame();
             let batches = self
                 .journal

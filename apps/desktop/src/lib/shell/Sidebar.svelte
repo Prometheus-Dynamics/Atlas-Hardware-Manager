@@ -47,7 +47,6 @@
   const soloHasVision = $derived.by(() => {
     if (!soloBoard) return false;
     const prod = (soloBoard.identity.versions["product"] ?? soloBoard.identity.versions["slot"] ?? "").toLowerCase();
-    if (prod.includes("photonvision") || prod.includes("pv20")) return false;
     return (
       prod.includes("helios") ||
       prod.includes("demo-os") ||
@@ -185,7 +184,6 @@
   function iconKindClass(icon: IconName): string {
     if (icon === "systemcore") return "kind-ctrl";
     if (icon === "camera") return "kind-cam";
-    if (icon === "aperture") return "kind-pv";
     if (icon === "esp32") return "kind-mcu";
     if (icon === "plug") return "kind-boot";
     if (icon === "drive") return "kind-disk";
@@ -1082,9 +1080,6 @@
   }
   .rail-ico.kind-cam {
     color: #e2e8f0;
-  }
-  .rail-ico.kind-pv {
-    color: #38bdf8;
   }
   .rail-ico.kind-mcu {
     color: #a78bfa;
