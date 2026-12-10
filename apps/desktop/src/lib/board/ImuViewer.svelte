@@ -64,6 +64,8 @@
   let rawQuat: Quat = [1, 0, 0, 0];
   let lastSamplePerfMs = 0;
   let lastSampleMs = 0;
+  /** Samples taken in so far, on the readout (`data-samples`): the rate the feed is delivered at, measured where it is drawn. */
+  let samplesIn = 0;
   let fastStreamActive = false;
   let sampleTimes: number[] = [];
   /** Wall-clock delivery timestamps (`performance.now()`, ms) of distinct sample arrivals (ignoring intra-batch loops). */
@@ -178,6 +180,7 @@
     const worldCase = isRaze ? caseOrientation(next) : next;
     targetQuat = multiply(yawZero, worldCase);
     lastSampleMs = tsMs;
+    samplesIn += 1;
     const perfNow = performance.now();
     lastSamplePerfMs = perfNow;
     hasLiveSignal = true;
@@ -317,6 +320,7 @@
         rollEl.textContent = `${ang.roll.toFixed(1)}°`;
         // When the angles shown were drawn (the view's frame time, ms): what the readout's motion is timed by.
         rollEl.dataset.at = frameAt.toFixed(1);
+        rollEl.dataset.samples = String(samplesIn);
       }
       if (pitchEl) pitchEl.textContent = `${ang.pitch.toFixed(1)}°`;
       if (yawEl) yawEl.textContent = `${ang.yaw.toFixed(1)}°`;

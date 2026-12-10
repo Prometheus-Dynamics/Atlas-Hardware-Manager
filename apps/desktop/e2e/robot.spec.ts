@@ -1,7 +1,9 @@
 // F6 Controller (SystemCore) management E2E: gated overlays before Orion install, one-click
 // Install Orion unlocking live resources & products, product .ipk install/remove, flashing
 // boards behind controller, inline-confirmed Orion removal, and zero overflow across all 3 sizes.
+import { readFileSync } from "node:fs";
 import { DEMO, SETTLE, SIZES, demoSettled, expect, expectNoOverflow, test } from "./bridge";
+import { describeRun, renderer, sampleSlice, sliceSpan } from "./conditions";
 
 test("F6 controller screen shows clean Orion setup, installs Orion one-click, manages products & gateway boards, and removes Orion cleanly", async ({ app }) => {
   await demoSettled(app);
@@ -132,7 +134,8 @@ for (const colorScheme of ["light", "dark"] as const) {
 // sample was integrated for 100 ms of its 250 ms with its own rate, and the view ran 180 ms ahead on that rate, so
 // at every turn it overshot and was pulled back.
 for (const hz of [4, 50]) {
-  test(`the controller's IMU view follows a steady ${hz} Hz sweep smoothly, never past a sample`, async ({ app, bridge }) => {
+  // Judged by drawn-frame timing: the gate runs these alone, one at a time, in the host's timed slice (ui-gate.sh --frames).
+  test(`the controller's IMU view follows a steady ${hz} Hz sweep smoothly, never past a sample`, { tag: "@frames" }, async ({ app, bridge }) => {
     await demoSettled(app);
     await bridge.call("sim.set_online", { id: CONTROLLER_NODE, online: true });
     await app.locator("aside.side").getByText(DEMO.controller.name, { exact: true }).click();
@@ -145,13 +148,16 @@ for (const hz of [4, 50]) {
     await app.waitForTimeout(1500);
     // Each reading with the time of the frame it was drawn on (the readout's `data-at`): the page's own timers run
     // late under a gate's load, so the motion is timed by the view's frames, not by when the test looked.
+    const gl = await renderer(app);
+    const before = sampleSlice();
     const rolls = await imu.locator(".imu-readouts b").first().evaluate(
       (el) =>
-        new Promise<[number, number][]>((done) => {
-          const out: [number, number][] = [];
+        new Promise<[number, number, number][]>((done) => {
+          const out: [number, number, number][] = [];
           const timer = setInterval(() => {
             const at = Number((el as HTMLElement).dataset.at ?? NaN);
-            if (!out.length || at !== out[out.length - 1]![0]) out.push([at, parseFloat(el.textContent ?? "NaN")]);
+            const samples = Number((el as HTMLElement).dataset.samples ?? NaN);
+            if (!out.length || at !== out[out.length - 1]![0]) out.push([at, parseFloat(el.textContent ?? "NaN"), samples]);
             if (out.length > 2 && out[out.length - 1]![0] - out[0]![0] > 3200) {
               clearInterval(timer);
               done(out);
@@ -159,10 +165,42 @@ for (const hz of [4, 50]) {
           }, 40);
         }),
     );
+    const span = sliceSpan(before, sampleSlice());
+    const run = describeRun(span, gl);
     const shown = `(ms, roll) ${rolls.map(([at, r]) => `${(at - rolls[0]![0]).toFixed(0)}:${r.toFixed(1)}`).join(" ")}`;
+    // The run's own conditions: how fast the feed reached the view (samples taken in, from the readout) and how often the
+    // page drew (the readout's frame times; its HUD writes every 80 ms). A machine that starves either fails the run with
+    // a line saying so and by how much, apart from "the view held": nobody chases the viewer for a starved machine
+    // (2026-12-09: frames 200-433 ms apart at load 80). Still a failure, never a pass or a skip.
+    const spanMs = rolls[rolls.length - 1]![0] - rolls[0]![0];
+    const fed = ((rolls[rolls.length - 1]![2] - rolls[0]![2]) * 1000) / spanMs;
+    const gaps = rolls.slice(1).map(([at], i) => at - rolls[i]![0]).sort((a, b) => a - b);
+    const medianGap = gaps[Math.floor(gaps.length / 2)] ?? Infinity;
+    const longestGap = gaps[gaps.length - 1] ?? Infinity;
+    const starved = [
+      fed < hz * 0.75 ? `the feed reached the page at ${fed.toFixed(1)} of ${hz} samples/s` : "",
+      medianGap > 160 ? `the page drew every ${medianGap.toFixed(0)} ms (median; 80 ms when fed)` : "",
+      longestGap > 300 ? `a frame came ${longestGap.toFixed(0)} ms after the one before` : "",
+    ].filter(Boolean);
+    const failures: string[] = [];
+    const check = (ok: boolean, what: string) => {
+      if (!ok) failures.push(what);
+    };
+    let load = "unknown";
+    try {
+      load = readFileSync("/proc/loadavg", "utf8").split(" ").slice(0, 3).join(" ");
+    } catch {
+      // Not Linux: the load is not known.
+    }
+    const conditions = `feed ${fed.toFixed(1)} of ${hz} samples/s, frames every ${medianGap.toFixed(0)} ms (median) and ${longestGap.toFixed(0)} ms (longest), load ${load}; ${run.line}`;
+    // Said on every run, passed or not, so the gate's record has what each run ran on.
+    console.log(`IMU ${hz} Hz conditions: ${conditions}`);
+    // A process of this test outside the timed slice is a fault of the launch, not of the view or the machine.
+    expect(run.outside, `the test runs partly outside the timed slice (a launch bug): ${run.outside.join("; ")}`).toEqual([]);
+    expect(run.desktop, `a test process can reach the desktop (a launch bug): ${run.desktop.join("; ")}`).toEqual([]);
     const values = rolls.map(([, r]) => r);
-    expect(Math.max(...values), `never past +30: ${shown}`).toBeLessThan(31.5);
-    expect(Math.min(...values), `never past -30: ${shown}`).toBeGreaterThan(-31.5);
+    check(Math.max(...values) < 31.5, "past +30");
+    check(Math.min(...values) > -31.5, "past -30");
     // Turns: changes of direction between steps of more than 0.15°.
     let turns = 0;
     let way = 0;
@@ -172,13 +210,14 @@ for (const hz of [4, 50]) {
       if (way && Math.sign(d) !== way) turns++;
       way = Math.sign(d);
     }
-    expect(turns, `turns only where the sweep does: ${shown}`).toBeLessThanOrEqual(3);
+    check(turns <= 3, `${turns} turns where the sweep has at most 3`);
     for (let i = 0; i < rolls.length; i++) {
       const j = rolls.findIndex(([at]) => at - rolls[i]![0] >= 240);
       if (j <= i) continue;
       const [t0, r0] = rolls[i]!;
       const [t1, r1] = rolls[j]!;
-      expect((Math.abs(r1 - r0) / (t1 - t0)) * 1000, `never running away: ${shown}`).toBeLessThan(100);
+      const speed = (Math.abs(r1 - r0) / (t1 - t0)) * 1000;
+      check(speed < 100, `ran away at ${speed.toFixed(0)}°/s at ${(t0 - rolls[0]![0]).toFixed(0)} ms`);
       const k = rolls.findIndex(([at]) => at - t0 >= 200);
       // Away from a turn (more than a 4 Hz sample's 10° from ±30°, and not straddling a direction reversal),
       // it is never still for 200 ms.
@@ -186,10 +225,20 @@ for (const hz of [4, 50]) {
       const nextStep = k >= 0 && k + 1 < rolls.length ? rolls[k + 1]![1] - rolls[k]![1] : 0;
       const straddlesTurn = prevStep !== 0 && nextStep !== 0 && Math.sign(prevStep) !== Math.sign(nextStep);
       if (k > i && !straddlesTurn && Math.max(Math.abs(r0), Math.abs(rolls[k]![1])) < 20) {
-        expect(Math.abs(rolls[k]![1] - r0), `never holding: ${shown}`).toBeGreaterThan(0.5);
+        const moved = Math.abs(rolls[k]![1] - r0);
+        check(moved > 0.5, `held: ${moved.toFixed(1)}° in ${(rolls[k]![0] - t0).toFixed(0)} ms at ${(t0 - rolls[0]![0]).toFixed(0)} ms`);
       }
     }
     await bridge.call("sim.imu_sweep", {});
+    if (failures.length > 0) {
+      const said = `${failures.slice(0, 3).join("; ")}${failures.length > 3 ? `; and ${failures.length - 3} more` : ""}`;
+      expect(
+        failures,
+        starved.length > 0
+          ? `the machine starved this run, not the view: ${starved.join("; ")} (${conditions}). The view then: ${said}. ${shown}`
+          : `the view: ${said} (${conditions}). ${shown}`,
+      ).toEqual([]);
+    }
   });
 }
 

@@ -392,7 +392,7 @@ lane_cmd() {  # the body of a lane, by name
       # The app's own checks: its UI build, its Rust side with the simulated devices, and the click tests. The browser
       # stays in the worktree's target (fetched once).
       if [ -x scripts/ui-gate.sh ]; then
-        PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-$GATE_TARGET/ms-playwright} \
+        PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-$GATE_TARGET/ms-playwright} ATLAS_E2E_FRAMES_LATER=1 \
           CARGO_TARGET_DIR=$(lane_target ui) run_cached ui code step "ui gate" scripts/ui-gate.sh
       fi ;;
   esac
@@ -415,6 +415,13 @@ if [ "${CI:-}" = "true" ] || [ "$gate_cpus" -le 6 ]; then
 fi
 lane ui lane_cmd ui
 join_lanes
+# The click tests judged by drawn-frame timing run last, alone: one worker, in the timed slice, with no lane of this gate
+# beside them (coordinator, 2026-12-09: frame smoothness is not judged beside other browsers or builds). They use the
+# bridge and UI the ui lane built, and keep their own pass (ui-gate.sh --frames).
+if [ -x scripts/ui-gate.sh ]; then
+  PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-$GATE_TARGET/ms-playwright} CARGO_TARGET_DIR=$(lane_target ui) \
+    step "the click tests judged by drawn frames, alone" scripts/ui-gate.sh --frames
+fi
 
 gate_mark gate "$gate_key"
 # A green gate's target becomes the seed for its key when there is none yet (only with ATLAS_CARGO_SEED_DIR set).

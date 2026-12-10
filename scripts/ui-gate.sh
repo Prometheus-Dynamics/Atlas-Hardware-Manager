@@ -4,7 +4,11 @@
 #   scripts/ui-gate.sh                 every check below
 #   scripts/ui-gate.sh --screens DIR   the same, and a picture of every screen and of its mockup
 #                                      into DIR, light and dark, for comparing side by side
-#   scripts/ui-gate.sh -- ARGS         ARGS go to playwright (for one test: -- -g "name")
+#   scripts/ui-gate.sh -- ARGS         ARGS go to playwright (for one test: -- -g "name"), as given: the
+#                                      tests judged by drawn frames are not set apart
+#   scripts/ui-gate.sh --frames        only the click tests judged by drawn-frame timing (tag @frames),
+#                                      on the bridge and UI the last full run built: one worker, nothing
+#                                      else of this script beside them (the gate runs this after its lanes)
 #
 # What it checks:
 #   1. Every Tauri command is async: a plain `#[tauri::command] fn` runs on the thread that draws
@@ -17,7 +21,9 @@
 #      which the workspace steps leave off).
 #   5. The click tests: the built UI in headless Chromium against the UI bridge, which is the real
 #      core with the simulated devices. Real pointer clicks; no function is called from a test
-#      except to change the simulated world (unplug a board).
+#      except to change the simulated world (unplug a board). The tests judged by drawn-frame timing
+#      (tag @frames) run apart, last, one at a time: frame smoothness is not judged beside other browsers
+#      (coordinator, 2026-12-09: single runs passed 5 of 5, four at once failed 3 of 8).
 #
 # Needs: bun, and Playwright's headless Chromium (fetched once into PLAYWRIGHT_BROWSERS_PATH,
 # default <target>/ms-playwright; `--no-fetch` fails instead of fetching).
@@ -31,13 +37,14 @@ cd "$root"
 # shellcheck source=scripts/gate-lib.sh
 . scripts/gate-lib.sh
 
-screens="" fetch=1 pw_args=()
+screens="" fetch=1 pw_args=() frames_only=""
 while [ $# -gt 0 ]; do
   case $1 in
     --screens) screens=$(mkdir -p "$2" && cd "$2" && pwd); shift 2 ;;
     --no-fetch) fetch=0; shift ;;
+    --frames) frames_only=1; shift ;;
     --) shift; pw_args=("$@"); break ;;
-    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
     *) echo "ui-gate: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -46,6 +53,62 @@ app=apps/desktop
 tauri_src=$app/src-tauri/src
 target=${CARGO_TARGET_DIR:-$root/target}
 case $target in /*) ;; *) target=$root/$target ;; esac
+
+# The click tests' verdicts depend on wall-clock time (drawn frames, a live feed), so on the shared host they run in its
+# timed slice: `RUN_TIMED=1 run.sh` (coordinator, 2026-12-09) gives them their own CPU weight above the builds', one
+# such run at a time across the repos. A compile never runs there, so the clicks start once the bridge is built rather
+# than beside its build. ATLAS_E2E_TIMED is the command they run under: by default the host's run.sh in its atlas tree
+# when this is that tree, else nothing (CI, another machine: they start at once, as before). Empty turns it off.
+timed_runner=/mnt/nvme-wd/coordinator/bin/run.sh
+timed_default=""
+if [ -x "$timed_runner" ] && [ "$root" = /mnt/nvme-wd/agy/wt/atlas ]; then
+  timed_default="env RUN_TIMED=1 $timed_runner atlas"
+fi
+e2e_timed=${ATLAS_E2E_TIMED-$timed_default}
+# Timed on the bench host, the pages draw on its GPU through the render node (ATLAS_E2E_GPU=1, offscreen, no display or
+# bus; coordinator, 2026-12-09): software drawing took 4-5 cores of a loaded PC. A run may set it to 0, and then the
+# software path runs with fewer workers, so the slice is not shared by more software-drawn 3D views than it can hold.
+if [ -z "${ATLAS_E2E_GPU+set}" ] && [ -n "$timed_default" ] && [ "$e2e_timed" = "$timed_default" ] \
+  && compgen -G '/dev/dri/renderD*' >/dev/null; then
+  export ATLAS_E2E_GPU=1
+fi
+if [ -n "$e2e_timed" ] && [ "${ATLAS_E2E_GPU:-0}" != 1 ] && [ -z "${ATLAS_E2E_WORKERS:-}" ]; then
+  export ATLAS_E2E_WORKERS=2
+fi
+# The click tests reach nothing of the desktop: no display, no compositor socket, no session bus. Taken away after the
+# timed runner (it asks systemd for the slice over the bus) and before Playwright; e2e/conditions.ts checks each process.
+no_desktop=(env -u DISPLAY -u WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS=disabled:)
+export PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-$target/ms-playwright}
+export ATLAS_UI_BRIDGE=$target/ui-bridge/atlas-ui-bridge
+export ATLAS_UI_BRIDGE_READY=$target/ui-bridge/ready
+
+# The click tests judged by drawn-frame timing (@frames): alone, one worker, timed. Keyed as the main click run is (its
+# key, kept beside the bridge by the run that built it), so a pass with the same bridge, UI and specs is not run again.
+frames_key_file=$target/ui-frames.key
+run_frames() {
+  local key
+  key=$(cat "$frames_key_file" 2>/dev/null || true)
+  if [ -n "$key" ] && gate_known frames "$key"; then
+    echo "    the frame tests' bridge, UI and specs are those of a passing run ($key): not run"
+    return 0
+  fi
+  if [ ! -x "$ATLAS_UI_BRIDGE" ] || [ ! -f "$ATLAS_UI_BRIDGE_READY" ]; then
+    echo "ui-gate --frames: no bridge built by a full run at $ATLAS_UI_BRIDGE: run scripts/ui-gate.sh first" >&2
+    return 1
+  fi
+  stage "the click tests judged by drawn frames: alone, one worker${e2e_timed:+, timed}"
+  # shellcheck disable=SC2086 # the runner is a command line
+  if ! (cd "$app" && ATLAS_E2E_OUT=$target/ui-gate-frames $e2e_timed "${no_desktop[@]}" \
+    node node_modules/@playwright/test/cli.js test -c e2e/playwright.config.ts --grep @frames --workers 1); then
+    echo "ui-gate: the click tests judged by drawn frames failed (above)" >&2
+    return 1
+  fi
+  [ -z "$key" ] || gate_mark frames "$key"
+}
+if [ -n "$frames_only" ]; then
+  run_frames
+  exit
+fi
 
 stage "every Tauri command is async"
 # The line after each #[tauri::command] must not be a plain `fn`. grep exits 1 for no match (the
@@ -126,7 +189,6 @@ fi
 # file $ATLAS_UI_BRIDGE_READY, which is written only once this run's bridge is in place. The file
 # is removed first, so no test ever runs a bridge from an earlier run.
 stage "click tests (they start now and wait for the bridge)"
-export PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-$target/ms-playwright}
 # The headless shell of the revision this Playwright runs, not any revision: a directory left by an
 # older Playwright (CI restores one in target/) passed a name-only check, nothing was fetched, and
 # every click test failed to launch it (2026-11-27). Playwright names the directory it wants and
@@ -154,15 +216,76 @@ else
   echo "    headless Chromium: $shell_dir (fetched before its source was recorded)"
 fi
 mkdir -p "$target/ui-bridge"
-export ATLAS_UI_BRIDGE=$target/ui-bridge/atlas-ui-bridge
-export ATLAS_UI_BRIDGE_READY=$target/ui-bridge/ready
-rm -f "${ATLAS_UI_BRIDGE_READY:?}"
+rm -f "${ATLAS_UI_BRIDGE_READY:?}" "${frames_key_file:?}"
 export ATLAS_E2E_OUT=$target/ui-gate
 [ -z "$screens" ] || export ATLAS_SCREENS_DIR=$screens
-setsid bash -c 'cd "$1" && shift && exec node node_modules/@playwright/test/cli.js test -c e2e/playwright.config.ts "$@"' \
-  ui-clicks "$app" "${pw_args[@]+"${pw_args[@]}"}" &
-pw_pid=$!
-bg_pids+=("$pw_pid")
+# A full run sets the tests judged by drawn frames apart (run_frames, last); a run with arguments runs what they say.
+main_args=("${pw_args[@]+"${pw_args[@]}"}")
+[ ${#pw_args[@]} -gt 0 ] || main_args=(--grep-invert @frames)
+pw_pid=""
+# The GPU memory the click run's browsers hold, at its peak (coordinator, 2026-12-09: the cost of drawing on the GPU):
+# the run's processes' DRM clients (/proc/<pid>/fdinfo, drm-memory-vram), summed once per client, every 2 s until the
+# run ends; the peak is said when the click tests end.
+vram_log=$target/ui-vram.txt
+watch_vram() {
+  rm -f "${vram_log:?}"
+  python3 -I - "$1" "$vram_log" <<'PY' &
+import os, re, sys, time
+root, out = int(sys.argv[1]), sys.argv[2]
+def tree():
+    kids = {}
+    for d in os.listdir("/proc"):
+        if d.isdigit():
+            try:
+                raw = open(f"/proc/{d}/stat").read()
+                kids.setdefault(int(raw[raw.rindex(")") + 2:].split()[1]), []).append(int(d))
+            except OSError:
+                pass
+    seen, todo = [], [root]
+    while todo:
+        p = todo.pop()
+        seen.append(p)
+        todo += kids.get(p, [])
+    return seen
+peak, peak_at, start = 0, 0.0, time.time()
+while os.path.exists(f"/proc/{root}"):
+    clients = {}
+    for pid in tree():
+        try:
+            fds = os.listdir(f"/proc/{pid}/fdinfo")
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                info = open(f"/proc/{pid}/fdinfo/{fd}").read()
+            except OSError:
+                continue
+            cid = re.search(r"^drm-client-id:\s*(\d+)", info, re.M)
+            vram = re.search(r"^drm-memory-vram:\s*(\d+)\s*KiB", info, re.M)
+            if cid and vram:
+                clients[cid[1]] = int(vram[1])
+    total = sum(clients.values())
+    if total > peak:
+        peak, peak_at = total, time.time() - start
+        with open(out, "w") as f:
+            f.write(f"{peak / 1024:.0f} MiB in {len(clients)} GPU clients, {peak_at:.0f} s into the run\n")
+    time.sleep(2)
+PY
+  bg_pids+=("$!")
+}
+start_clicks() {
+  # shellcheck disable=SC2086 # the runner is a command line
+  setsid bash -c 'cd "$1" && shift && exec "$@"' ui-clicks "$app" $e2e_timed "${no_desktop[@]}" \
+    node node_modules/@playwright/test/cli.js test -c e2e/playwright.config.ts "${main_args[@]}" &
+  pw_pid=$!
+  bg_pids+=("$pw_pid")
+  [ "${ATLAS_E2E_GPU:-0}" != 1 ] || watch_vram "$pw_pid"
+}
+if [ -z "$e2e_timed" ]; then
+  start_clicks
+else
+  echo "    the click tests run timed, once the bridge is built: $e2e_timed"
+fi
 
 stage "the UI bridge with the simulated devices"
 cargo build --locked -p atlas-app --features sim --bin atlas-ui-bridge
@@ -175,19 +298,29 @@ echo "$SECONDS" >"$ATLAS_UI_BRIDGE_READY"
 # The click run is keyed on what it runs: the bridge's loaded sections, the built UI's bytes, the browser's revision,
 # and the data key (the specs and every other file but the Rust sources). A run that already passed with this key is
 # stopped (it started before the bridge was built) and not run again. A run with arguments or pictures is never kept.
-clicks_key=""
+clicks_key="" clicks_known=""
 if [ ${#pw_args[@]} -eq 0 ] && [ -z "$screens" ]; then
   if data_key=$(gate_data_key) \
     && clicks_key=$(python3 -I scripts/bin-key.py key "clicks ${shell_dir##*/}" "$data_key" --dir "$built" -- "$ATLAS_UI_BRIDGE"); then
     if gate_known clicks "$clicks_key"; then
-      kill -TERM -- "-$pw_pid" 2>/dev/null || true
-      wait "$pw_pid" 2>/dev/null || true
-      pw_pid=""
-      echo "    the click run's bridge, UI and specs are those of a passing run ($clicks_key): stopped, not run"
+      if [ -n "$pw_pid" ]; then
+        kill -TERM -- "-$pw_pid" 2>/dev/null || true
+        wait "$pw_pid" 2>/dev/null || true
+        pw_pid=""
+      fi
+      clicks_known=1
+      echo "    the click run's bridge, UI and specs are those of a passing run ($clicks_key): not run"
     fi
   else
     clicks_key=""
   fi
+  # The frame tests run on this bridge and UI: their key is this one (run_frames).
+  [ -z "$clicks_key" ] || echo "$clicks_key" >"$frames_key_file"
+fi
+
+if [ -n "$e2e_timed" ] && [ -z "$clicks_known" ]; then
+  stage "the click tests, timed"
+  start_clicks
 fi
 
 stage "the app's Rust side with the simulated devices (beside the click tests; log $target/ui-rust.log)"
@@ -237,7 +370,12 @@ fi
 
 if [ -n "$pw_pid" ]; then
   stage "waiting for the click tests"
-  if ! wait "$pw_pid"; then
+  rc=0
+  wait "$pw_pid" || rc=$?
+  if [ "${ATLAS_E2E_GPU:-0}" = 1 ]; then
+    echo "    the click run drew on the GPU; its browsers' GPU memory at the peak: $(cat "$vram_log" 2>/dev/null || echo "none seen")"
+  fi
+  if [ "$rc" -ne 0 ]; then
     echo "ui-gate: the click tests failed (above)" >&2
     exit 1
   fi
@@ -269,4 +407,14 @@ if ! wait "$rust_pid"; then
 fi
 grep -E '^test result:|Finished' "$rust_log" | tail -n 4
 trap - EXIT
+
+# Last, with nothing else of this script running: the tests judged by drawn frames. Under the gate they wait for its
+# other lanes too (ATLAS_E2E_FRAMES_LATER: the gate runs `ui-gate.sh --frames` once every lane has ended).
+if [ ${#pw_args[@]} -eq 0 ]; then
+  if [ -n "${ATLAS_E2E_FRAMES_LATER:-}" ]; then
+    echo "    the click tests judged by drawn frames run after the gate's other lanes (scripts/ui-gate.sh --frames)"
+  else
+    run_frames || exit 1
+  fi
+fi
 echo "ui gate passed (+$SECONDS s)"

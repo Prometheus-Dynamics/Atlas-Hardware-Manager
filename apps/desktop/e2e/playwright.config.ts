@@ -7,6 +7,12 @@ import { LOAD_FACTOR } from "./load";
 // Scale Playwright workers to the runner's CPU budget: 8 on multi-core workstations, 2 on small
 // 2-4 vCPU CI runners where 8 Chromium processes starve frame-rate and rAF timing assertions.
 const CPUS = availableParallelism();
+// The tests reach nothing of the desktop: no display, no compositor socket, no session bus (the browser, given one,
+// leaves the cgroup it was started in; see launchOptions). Set here, before the workers start, so the workers, the
+// bridges and the browsers they start all go without.
+delete process.env.DISPLAY;
+delete process.env.WAYLAND_DISPLAY;
+process.env.DBUS_SESSION_BUS_ADDRESS = "disabled:";
 const WORKERS = process.env.ATLAS_E2E_WORKERS
   ? Math.max(1, Number(process.env.ATLAS_E2E_WORKERS))
   : process.env.CI
@@ -28,6 +34,16 @@ export default defineConfig({
   expect: { timeout: Math.round(8_000 * Math.min(4, LOAD_FACTOR)) },
   use: {
     browserName: "chromium",
+    // The browser runs without the desktop (the environment above): given a session bus, Chromium asks systemd for its
+    // own scope (app-org.chromium.Chromium-<pid>.scope in app.slice) and leaves the cgroup it was started in, so a run
+    // in the host's timed slice drew its frames outside it, beside every desktop app (2026-12-09, e2e/conditions.ts).
+    // ATLAS_E2E_GPU=1: the page draws on the host's GPU through its render node (ANGLE over EGL, offscreen; no display,
+    // no window) instead of in software (SwiftShader took 3.8-5.2 cores for one 3D view, 2026-12-09). Off by default:
+    // CI has no GPU; ui-gate.sh turns it on for its timed runs on the bench host (coordinator, 2026-12-09).
+    launchOptions: {
+      env: { ...process.env },
+      args: process.env.ATLAS_E2E_GPU === "1" ? ["--use-angle=gl-egl", "--ignore-gpu-blocklist"] : [],
+    },
     colorScheme: "dark",
     deviceScaleFactor: 1,
     viewport: { width: 1320, height: 860 },

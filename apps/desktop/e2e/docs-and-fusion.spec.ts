@@ -531,10 +531,16 @@ test("3D Field & 3D Depth workspaces provide an interactive 3D Measure tool with
     let snappedAt: { x: number; y: number; kind: string } | null = null;
     for (let gy = 0.3; gy <= 0.75 && !snappedAt; gy += 0.05) {
       for (let gx = 0.2; gx <= 0.8 && !snappedAt; gx += 0.04) {
-        const x = box.x + box.width * gx;
-        const y = box.y + box.height * gy;
+        const x = Math.round(box.x + box.width * gx);
+        const y = Math.round(box.y + box.height * gy);
         await app.mouse.move(x, y);
-        const kind = (await hover.getAttribute("data-snap-kind", { timeout: 1000 }).catch(() => null)) ?? "";
+        // The chip drawn for this position, not the one before it: the view picks on the pointer's move and draws on
+        // its next frame, which a loaded machine delays (2026-12-09: read at once, every point of the sweep was stale).
+        const drawn = await expect(hover)
+          .toHaveAttribute("data-hover-for", `${x},${y}`, { timeout: 10_000 })
+          .then(() => true)
+          .catch(() => false);
+        const kind = drawn ? ((await hover.getAttribute("data-snap-kind")) ?? "") : "";
         if (kind === "corner" || kind === "midpoint" || kind === "edge") snappedAt = { x, y, kind };
       }
     }

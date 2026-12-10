@@ -1486,6 +1486,9 @@
   let measureHover = $state<MeasureAnchor | null>(null);
   let measurements = $state<MeasureEntry[]>([]);
   let projectedMeasureLabels = $state<ProjectedLabel[]>([]);
+  /** The pointer position ("x,y", client px) the drawn hover chip was picked for, set on the frame that draws it: what
+   *  the chip says is about that position, so a reader waits for its own position instead of for a time. */
+  let projectedHoverFor = $state("");
   let nextMeasureId = 1;
   let syncMeasureLockedFn: (() => void) | null = null;
   let refreshMeasureHoverFn: (() => void) | null = null;
@@ -3323,6 +3326,7 @@
         let downX = 0;
         let downY = 0;
         let lastMeasureClient: { x: number; y: number } | null = null;
+        let hoverPickedFor = "";
 
         const pickMeasureAnchor = (clientX: number, clientY: number): MeasureAnchor | null => {
           const rect = renderer.domElement.getBoundingClientRect();
@@ -3507,6 +3511,7 @@
         refreshMeasureHoverFn = () => {
           if (!measureMode || workspaceMode !== "live" || !lastMeasureClient) return;
           measureHover = pickMeasureAnchor(lastMeasureClient.x, lastMeasureClient.y);
+          hoverPickedFor = `${Math.round(lastMeasureClient.x)},${Math.round(lastMeasureClient.y)}`;
           markDirty(false);
         };
 
@@ -3523,6 +3528,7 @@
           if (ev.shiftKey !== shiftHeld) shiftHeld = ev.shiftKey;
           if (ev.buttons !== 0) return; // Don't interfere while user is orbiting/panning!
           measureHover = pickMeasureAnchor(ev.clientX, ev.clientY);
+          hoverPickedFor = `${Math.round(ev.clientX)},${Math.round(ev.clientY)}`;
           markDirty(false);
         };
         const onDomLeave = () => {
@@ -4243,6 +4249,7 @@
               measurePendingA,
               measureHover,
             );
+            projectedHoverFor = hoverPickedFor;
           } else if (projectedMeasureLabels.length > 0) {
             projectedMeasureLabels = [];
           }
@@ -4624,6 +4631,7 @@
                     class:is-freehand={lbl.snapKind === "freehand"}
                     style="left:{lbl.xPx.toFixed(1)}px;top:{lbl.yPx.toFixed(1)}px"
                     data-measure-hover
+                    data-hover-for={projectedHoverFor}
                     data-snap-kind={lbl.snapKind ?? "floor"}
                   >
                     <span class="m-glyph" style="color:{snapColorCss(lbl.snapKind ?? 'floor')}">{lbl.glyph ?? snapGlyph(lbl.snapKind ?? "floor")}</span>
