@@ -512,10 +512,42 @@ def check_journal(rep, board):
     rep.add("journal", ok, lines or ["no warning-or-worse line since boot, no plain line of PLAIN_KNOWN"])
 
 
+# A USB device that loads its own firmware resets once on purpose: the loader writes the firmware into the device's
+# boot-ROM RAM, the device resets, and the kernel says "device firmware changed" on the same port (on a Raze, lemnosd's
+# coral-loader and the Coral USB Accelerator, on every boot with one plugged in). That reset is harmless; every other
+# USB reset stays RED.
+USB_RESET = re.compile(r"usb (\S+): reset high-speed USB device")
+USB_FW_CHANGED = re.compile(r"usb (\S+): device firmware changed")
+FIRMWARE_RESET_WINDOW_S = 5.0
+KERNEL_STAMP = re.compile(r"^\[\s*(\d+\.\d+)\]\s+\S+\s+kernel:\s?(.*)$")
+
+
+def kernel_findings(out):
+    """(bad lines, harmless lines) of `journalctl -k -o short-monotonic` output."""
+    entries = []
+    for raw in out.splitlines():
+        m = KERNEL_STAMP.match(raw)
+        entries.append((float(m[1]), m[2]) if m else (None, raw))
+    bad, harmless = [], []
+    for i, (t, line) in enumerate(entries):
+        if not KERNEL_BAD.search(line):
+            continue
+        reset = USB_RESET.search(line)
+        if reset and t is not None and any(
+            u is not None and 0 <= u - t <= FIRMWARE_RESET_WINDOW_S and (fw := USB_FW_CHANGED.search(later)) and fw[1] == reset[1]
+            for u, later in entries[i + 1 :]
+        ):
+            harmless.append(line)
+        else:
+            bad.append(line)
+    return bad, harmless
+
+
 def check_kernel(rep, board):
-    _rc, out = run(board, "journalctl -b -k --no-pager -o cat")
-    bad = [l for l in out.splitlines() if KERNEL_BAD.search(l)]
+    _rc, out = run(board, "journalctl -b -k --no-pager -o short-monotonic")
+    bad, harmless = kernel_findings(out)
     lines = [f"kernel: {l[:200]}" for l in bad] or ["no power, thermal, storage, USB, OOM or verity error"]
+    lines += [f"HARMLESS kernel: {l[:200]}  -- the device reset to load its own firmware (device firmware changed)" for l in harmless]
     # The firmware's under-voltage alarm (raspberrypi-hwmon, hwmon name rpi_volt): without it the search above cannot
     # see an under-voltage at all, so its absence is RED on a board whose firmware has it.
     _rc, hw = run(board, 'for h in /sys/class/hwmon/hwmon*; do [ "$(cat $h/name)" = rpi_volt ] && echo "alarm $(cat $h/in0_lcrit_alarm)"; done; '
@@ -1284,6 +1316,20 @@ def check_app_info(rep, board, app, camera):
 
 def self_test():
     """Offline self-test for AVG/P50/P90/P99/MAX stats, zero-min guard, and 5.0 V supply floor."""
+    coral = "\n".join([
+        "[    9.100000] raze kernel: usb 1-1: reset high-speed USB device number 2 using xhci-hcd",
+        "[    9.400000] raze kernel: usb 1-1: device firmware changed",
+        "[    9.410000] raze kernel: usb 1-1: USB disconnect, device number 2",
+        "[    9.700000] raze kernel: usb 1-1: new high-speed USB device number 3 using xhci-hcd",
+    ])
+    assert kernel_findings(coral) == ([], ["usb 1-1: reset high-speed USB device number 2 using xhci-hcd"]), kernel_findings(coral)
+    # A reset with no firmware change, one on another port, or one followed too late stays RED.
+    for case in (
+        "[    9.1] raze kernel: usb 1-1: reset high-speed USB device number 2 using xhci-hcd",
+        "[    9.1] raze kernel: usb 1-1: reset high-speed USB device number 2 using xhci-hcd\n[    9.4] raze kernel: usb 1-2: device firmware changed",
+        "[    9.1] raze kernel: usb 1-1: reset high-speed USB device number 2 using xhci-hcd\n[   19.4] raze kernel: usb 1-1: device firmware changed",
+    ):
+        assert len(kernel_findings(case)[0]) == 1, case
     assert SUPPLY_MIN_V == 5.0, f"expected ruled 5.0 V floor, got {SUPPLY_MIN_V}"
     stats = telemetry_percentiles([10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0])
     assert stats == {
