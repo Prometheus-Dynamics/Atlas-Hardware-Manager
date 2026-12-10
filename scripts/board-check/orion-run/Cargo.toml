@@ -9,5 +9,7 @@ publish = false
 
 [dependencies]
 orion = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "6dea949bd0c92d679d065ec63203fc8b88a35374", features = ["shell", "files", "provider"] }
+# The board's diagnostics capture's bound (CAPTURE_LIMIT), at the pinned helios submodule: a capture's deadline and wait.
+helios-diagnostics = { path = "../../../helios/crates/helios-diagnostics" }
 
 [workspace]

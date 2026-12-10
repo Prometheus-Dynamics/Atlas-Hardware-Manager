@@ -171,6 +171,20 @@ const REACH_WAIT: Duration = Duration::from_secs(60);
 /// longer, so the board's own "ran out of time" arrives before this tool gives up.
 const CALL_DEADLINE: Duration = Duration::from_secs(10);
 const CALL_WAIT: Duration = Duration::from_secs(15);
+/// What the wait adds to an action's own bound, as for [`CALL_DEADLINE`] and [`CALL_WAIT`].
+const CALL_MARGIN: Duration = CALL_WAIT.saturating_sub(CALL_DEADLINE);
+/// The board's diagnostics capture takes up to HeliOS's bound for it (the slowest part's limit and the archive's
+/// write), longer than a short action's.
+const CAPTURE: &str = "board.diagnostics.capture";
+
+/// The bound an action is given on the board: a capture's is HeliOS's, any other a short action's.
+fn deadline_of(action: &str) -> Duration {
+    if action == CAPTURE {
+        helios_diagnostics::CAPTURE_LIMIT
+    } else {
+        CALL_DEADLINE
+    }
+}
 
 /// The board was reached and did not take the call (an action nobody registered, a caller it does not admit):
 /// exit 1 with its reason, never 2, which says the board was not reached.
@@ -335,12 +349,12 @@ fn main() {
                 name: command,
                 target,
                 args: arguments.as_bytes(),
-                deadline_ms: u64::try_from(CALL_DEADLINE.as_millis()).unwrap_or(u64::MAX),
+                deadline_ms: u64::try_from(deadline_of(command).as_millis()).unwrap_or(u64::MAX),
                 detached: false,
             })
             .unwrap_or_else(|e| refused(command, &e.to_string()));
         let finished = run
-            .finish(CALL_WAIT)
+            .finish(deadline_of(command).saturating_add(CALL_MARGIN))
             .unwrap_or_else(|e| refused(command, &e.to_string()));
         let stdout = std::io::stdout();
         let mut out = stdout.lock();
