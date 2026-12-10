@@ -24,7 +24,7 @@ mod linux {
     const USAGE: &str = "usage:
   atlas ls [--gateway <orion-addr>...] [--json]              every board in USB boot or running its storage gadget
                                                             on this computer or behind listed gateways
-  atlas flash --image <file.img[.xz]> [--device <serial | path | by-id>] [--gateway <orion-addr>...] [--sha256 <hex>] [--fresh] [--wipe] [--no-restart] [--json]
+  atlas flash --image <file.img[.xz]> [--device <serial | path | by-id>] [--gateway <orion-addr>...] [--sha256 <hex>] [--fresh | --keep-data] [--wipe] [--no-restart] [--json]
                                                             with no --device: the one board in USB boot flashes; with
                                                             several, name one with --device; --wipe zeroes residual
                                                             eMMC past the compact image (off by default). With --device
@@ -44,7 +44,7 @@ mod linux {
   atlas gateway status [--json]                             show the active local Orion/USB gateway (from gateway.json)
   atlas tunnel <remote-orion-addr> [--port <9210>] [--lan] [--listen <ip:port>] [--json]
                                                             tunnel a remote Orion/USB gateway to a local port
-  atlas slots <device> list|install <file>|trial <slot>|confirm <slot>|remove <slot>|rollback
+  atlas slots <device> list|install <file> [--keep-data]|trial <slot>|confirm <slot>|remove <slot>|rollback
                                                             a board's slots, through atlas-next's commands (one core)
   atlas last-boot <device> [--json]                          why the board's last boot ended
   atlas rollback <device> [--json]                           restart a running trial the board has not confirmed: it
@@ -73,12 +73,17 @@ options:
   --sha256       the SHA-256 of the decoded image; the read-back must equal it
   --boot-files   a folder of the storage gadget's boot files: the three pinned files as downloaded (boot.img,
                  config.txt, bootfiles.bin; checked by SHA-256) or an unpacked set (default: ATLAS_USBBOOT_DIR,
-                 else Raspberry Pi's pinned set, fetched on the first flash into ~/.cache/atlas/usbboot)
+                 else Raspberry Pi's pinned set, fetched on the first flash into $XDG_CACHE_HOME/atlas/usbboot,
+                 ~/.cache/atlas/usbboot when XDG_CACHE_HOME is unset)
   --lemnos-flasher
                  a folder holding the Lemnos RAM flasher boot set (bootfiles.bin, boot.img, config.txt); flashes
                  end-to-end over Orion through system.flash/1 (or set ATLAS_LEMNOS_FLASHER_DIR)
   --fresh        write the whole disk even to a running board that could take the slot: the board restarts into
-                 its boot ROM first; its data partition (/data) and its Orion identity are replaced (said, not asked)
+                 its boot ROM first; its data partition (/data) and its Orion identity are replaced (said, not asked).
+                 A running board of another product than the image's takes the whole disk without it: a slot would
+                 keep one product's data under another's
+  --keep-data    install the slot on a running board even when it runs another product than the image's, keeping
+                 its data partition (/data) under the new product
   --wipe         opt-in full-disk wipe: zero all residual eMMC bytes past the written compact image (default: off)
   --path         with --backup-data: what to copy (default /data: all of it)
   --data-label   with --backup-data: the data filesystem's ext4 label (default lemnos-data)
@@ -93,6 +98,7 @@ options:
         gateways: Vec<String>,
         json: bool,
         fresh: bool,
+        keep_data: bool,
     }
 
     fn parse(args: &[String]) -> Result<Args, String> {
@@ -107,6 +113,7 @@ options:
         let (mut path, mut label, mut part, mut timeout) = (None, None, None, None);
         let mut gateways: Vec<String> = Vec::new();
         let (mut restart, mut wipe, mut json, mut fresh) = (true, false, false, false);
+        let mut keep_data = false;
         while let Some(arg) = it.next() {
             let mut value = || {
                 it.next()
@@ -140,10 +147,14 @@ options:
                 "--no-restart" => restart = false,
                 "--wipe" => wipe = true,
                 "--fresh" => fresh = true,
+                "--keep-data" => keep_data = true,
                 "--json" => json = true,
                 "-h" | "--help" => return Err(String::new()),
                 other => return Err(format!("unknown option {other:?}")),
             }
+        }
+        if fresh && keep_data {
+            return Err("give --fresh (the whole disk, /data replaced) or --keep-data (the slot over /data), not both".into());
         }
         if lemnos_flasher.is_some() && boot_files.is_some() {
             return Err("give --lemnos-flasher or --boot-files, not both".into());
@@ -182,9 +193,9 @@ options:
                 if image.is_some() {
                     return Err("--backup-data reads only; it takes no --image".into());
                 }
-                if wipe || fresh {
+                if wipe || fresh || keep_data {
                     return Err(
-                        "--backup-data reads only; it cannot be combined with --wipe or --fresh"
+                        "--backup-data reads only; it cannot be combined with --wipe, --fresh or --keep-data"
                             .into(),
                     );
                 }
@@ -230,6 +241,7 @@ options:
             gateways,
             json,
             fresh,
+            keep_data,
         })
     }
 
@@ -399,7 +411,7 @@ options:
     /// Chooses the way an image goes on the board named by its serial, from the board's state (see `flash_choice`),
     /// and runs the slot install when that is the way. A running board that is to take the whole disk is restarted
     /// into its boot ROM first. A name that is not a board serial (a disk) is left to the whole-disk ways.
-    async fn choose_way(ids: &Ids, options: &Options, fresh: bool) -> Next {
+    async fn choose_way(ids: &Ids, options: &Options, fresh: bool, keep_data: bool) -> Next {
         use atlas_cli::boot_rom::{in_boot_rom, wait_boot_rom};
         use atlas_cli::flash_choice::{Seen, Way, choose, replaces_line};
 
@@ -453,6 +465,8 @@ options:
             seen.as_ref().map_err(String::as_str),
             &plan.board,
             &options.board,
+            inspected.product.as_deref(),
+            keep_data,
         ) {
             Ok(way) => way,
             Err(why) => {
@@ -469,6 +483,14 @@ options:
                     "board: {peer} runs {running}; the image's slot {} goes on through system.slots: its data partition, Orion identity, settings and saved time stay",
                     plan.slot
                 );
+                if let (Ok(seen), Some(image_product)) = (&seen, inspected.product.as_deref())
+                    && let Some(running_product) = seen.product.as_deref()
+                    && running_product != image_product
+                {
+                    println!(
+                        "board: --keep-data: {running_product}'s data (/data) stays under {image_product}"
+                    );
+                }
                 // The LED ring is dark while the install and the trial run, and put back after, on every way out
                 // (atlas_actions::leds): on the bench it pulls the board's supply down.
                 // Held first, then sent: the install waits until the ring is dark or Atlas said why not.
@@ -487,9 +509,13 @@ options:
                         None
                     }
                 };
-                let line: Vec<String> = ["slots", &peer, "install", &image_text]
+                let mut line: Vec<String> = ["slots", &peer, "install", &image_text]
                     .map(str::to_owned)
                     .to_vec();
+                // The way chose the slot over another product's data only when asked: the install is told so too.
+                if keep_data {
+                    line.push("--keep-data".to_owned());
+                }
                 let mut code = atlas_next::execute(&line, &env, &mut out).await;
                 if code == 3 {
                     eprintln!(
@@ -806,6 +832,7 @@ options:
             gateways,
             json,
             fresh,
+            keep_data,
         } = match parse(&args) {
             Ok(args) => args,
             Err(message) => {
@@ -859,7 +886,7 @@ options:
         // it replaces.
         if options.backup.is_none() && !options.board.is_empty() && !flash::is_by_id(&options.board)
         {
-            match runtime.block_on(choose_way(&ids, &options, fresh)) {
+            match runtime.block_on(choose_way(&ids, &options, fresh, keep_data)) {
                 Next::Exit(code) => return ExitCode::from(code),
                 Next::WholeDisk => {}
             }
@@ -1236,7 +1263,7 @@ fn main() -> std::process::ExitCode {
             println!(
                 "usage:\n  \
                  atlas controller status|install|remove|products|boards|flash ...\n  \
-                 atlas slots <device> list|install <file>|trial <slot>|confirm <slot>|remove <slot>|rollback\n  \
+                 atlas slots <device> list|install <file> [--keep-data]|trial <slot>|confirm <slot>|remove <slot>|rollback\n  \
                  atlas last-boot <device> [--json]\n  \
                  atlas rollback <device> [--json]\n  \
                  atlas usb-boot <device> [--json]\n\n\

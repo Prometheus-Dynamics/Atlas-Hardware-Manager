@@ -63,6 +63,12 @@ pub enum SlotError {
         "this slot is built for board {bundle}, and this is board {board}: every image is built for one board, so it was not sent"
     )]
     BoardMismatch { bundle: String, board: String },
+    /// The image is of another product than the one the board runs, and the caller did not ask to keep the
+    /// board's data under it. Refused on the computer, before anything is sent.
+    #[error(
+        "this image is {image}, and the board runs {running}: a slot install keeps the board's data (/data, made by {running}) under {image}, so nothing was sent. Write the whole disk to start {image} fresh, or install again asking to keep the data"
+    )]
+    ProductMismatch { image: String, running: String },
     /// The removal is refused here, before the board is asked.
     #[error(transparent)]
     Removal(#[from] RemoveRefusal),

@@ -974,10 +974,7 @@ fn a_node_publishes_the_hello_facts_a_board_publishes_and_a_restart_on_its_port_
         assert_eq!(hello_fact(&orion, names::HELLO_STATE), "running");
         assert_eq!(hello_fact(&orion, names::HELLO_MODEL), "simulated-board");
         assert_eq!(hello_fact(&orion, names::HELLO_VERSION_SLOT), "slot-1");
-        assert_eq!(
-            hello_fact(&orion, names::HELLO_VERSION_PRODUCT),
-            "simulated-product"
-        );
+        assert_eq!(hello_fact(&orion, names::HELLO_VERSION_PRODUCT), "sim");
         assert_eq!(hello_fact(&orion, names::HELLO_VERSION_OS), "1.0.0");
         assert_eq!(hello_fact(&orion, names::HELLO_VERSION_LEMNOS), "1.0.0");
         assert_eq!(

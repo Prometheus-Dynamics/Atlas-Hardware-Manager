@@ -30,6 +30,8 @@ pub struct Link {
 pub struct BoardInfo {
     pub family: Option<String>,
     pub serial: Option<String>,
+    /// The product it runs (`version.product`), when it says one.
+    pub product: Option<String>,
     pub offered: bool,
     pub reported: bool,
 }
@@ -230,6 +232,7 @@ pub fn board_info(node: &Node) -> BoardInfo {
     BoardInfo {
         family: text("family"),
         serial: text("serial"),
+        product: text("version.product"),
         offered,
         reported,
     }

@@ -99,6 +99,8 @@ async fn install(rig: &Rig, id: &str, version: &str) {
             InstallRequest {
                 source: Source::Bundle(path),
                 starred: false,
+                running_product: None,
+                keep_data: false,
             },
         )
         .await

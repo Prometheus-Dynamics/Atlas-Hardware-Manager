@@ -127,6 +127,11 @@ pub struct InstallRequest {
     pub source: Source,
     /// Star the new version (the board's pin) at install. Atlas's one notion of starred.
     pub starred: bool,
+    /// The product the board runs (its `version.product` fact), when it says one. A slot install keeps the board's
+    /// data partition: an image of another product is refused before anything is sent, unless `keep_data`.
+    pub running_product: Option<String>,
+    /// The caller asked to keep the board's data under an image of another product than the one it runs.
+    pub keep_data: bool,
 }
 
 /// The step as saved with the job. Only what a retry needs to find its run again.
@@ -141,6 +146,12 @@ struct Spec {
     /// checks the node still answers with it; another key ends the install (see `same_board`).
     node_key: Option<[u8; 32]>,
     source: SavedSource,
+    /// The product the board ran at submit, and whether the caller asked to keep its data under another
+    /// (see [`InstallRequest`]). Jobs saved before these carry neither: no product check.
+    #[serde(default)]
+    running_product: Option<String>,
+    #[serde(default)]
+    keep_data: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -192,6 +203,9 @@ struct Run {
     job: Option<JobId>,
     /// What the bundle says it installs: product, board, version and variant (from its manifest).
     identity: Option<BundleIdentity>,
+    /// The image's product and the board's, when the check refused the image for being another product than the
+    /// board runs (see [`InstallRequest::keep_data`]).
+    other_product: Option<(String, String)>,
     /// The board's slot ids before the install's start was sent (the snapshot the new slot is found
     /// against). Taken once, before the start.
     before: Option<Vec<String>>,
@@ -510,6 +524,23 @@ impl InstallKind {
                 SlotError::BoardMismatch {
                     bundle: identity.board.clone(),
                     board: spec.board.clone(),
+                }
+                .to_string(),
+            ));
+        }
+        // A slot keeps the board's data partition: one product's image does not go over another product's data
+        // unless the caller asked for that.
+        if let Some(running) = spec.running_product.as_deref()
+            && !spec.keep_data
+            && identity.product != running
+        {
+            self.with(&spec.nonce, |run| {
+                run.other_product = Some((identity.product.clone(), running.to_owned()));
+            });
+            return Err(Step::Settled(
+                SlotError::ProductMismatch {
+                    image: identity.product.clone(),
+                    running: running.to_owned(),
                 }
                 .to_string(),
             ));
@@ -1181,6 +1212,10 @@ impl SlotInstalls {
             starred: request.starred,
             node_key,
             source,
+            running_product: request
+                .running_product
+                .filter(|product| !product.is_empty()),
+            keep_data: request.keep_data,
         };
         let text =
             serde_json::to_string(&spec).map_err(|error| SlotError::Bundle(error.to_string()))?;
@@ -1199,6 +1234,14 @@ impl SlotInstalls {
                 Err(SlotError::Job(error))
             }
         }
+    }
+
+    /// The image's product and the board's, when the install was refused for an image of another product than the
+    /// board runs: the caller may install it again asking to keep the data, or write the whole disk.
+    #[must_use]
+    pub fn other_product(&self, job: JobId) -> Option<(String, String)> {
+        let nonce = self.nonce_of(job)?;
+        self.kind.with_run(&nonce, |run| run.other_product.clone())
     }
 
     /// Where the install is, as the app shows it. `None` for a job that is not an install.

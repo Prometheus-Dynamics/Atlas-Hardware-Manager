@@ -603,6 +603,10 @@
               <span class="sp"></span>
               {#if !otaInstall.final}
                 <button class="btn sm quiet" onclick={() => targetDevice && call("board.slots.install.cancel", { id: targetDevice.id })}>Cancel</button>
+              {:else if otaInstall.other_product}
+                <button class="btn sm" data-ota-keep-data onclick={() => targetDevice && ask("board.slots.install.keep_data", { id: targetDevice.id })}
+                  >Install keeping its data</button
+                >
               {/if}
             </div>
             {#if otaInstall.percent !== null && !otaInstall.final}

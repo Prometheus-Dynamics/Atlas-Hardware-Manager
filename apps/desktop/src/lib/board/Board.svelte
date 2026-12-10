@@ -2718,6 +2718,11 @@
                       {/if}
                     </div>
                     <div class="acts">
+                      {#if install.final && install.other_product}
+                        <button disabled={!!busy} class="btn sm" data-install-keep-data onclick={() => run("keep", "board.slots.install.keep_data", {})}
+                          >Install keeping its data</button
+                        >
+                      {/if}
                       {#if install.final}
                         <button disabled={!!busy} class="btn sm" onclick={() => run("dismiss", "board.slots.install.dismiss", {})}>Dismiss</button>
                       {:else}

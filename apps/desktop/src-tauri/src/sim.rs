@@ -1276,15 +1276,17 @@ impl World {
         id: &str,
         version: &str,
         board: Option<&str>,
+        product: Option<&str>,
     ) -> Result<PathBuf, String> {
         std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
         let scratch = dir.join(format!("make-{id}"));
         std::fs::create_dir_all(&scratch).map_err(|error| error.to_string())?;
-        let display_name = format!("demo-os {version}");
+        let product = product.unwrap_or("demo-os");
+        let display_name = format!("{product} {version}");
         let bytes = atlas_sim_node::image::build(
             &atlas_sim_node::image::Slot {
                 id,
-                product: "demo-os",
+                product,
                 version,
                 board: board.unwrap_or("simulated"),
                 display_name: Some(&display_name),
@@ -1293,7 +1295,7 @@ impl World {
             &scratch,
         );
         let _ = std::fs::remove_dir_all(&scratch);
-        let path = dir.join(format!("demo-os-{version}.img"));
+        let path = dir.join(format!("{product}-{version}.img"));
         std::fs::write(&path, bytes?).map_err(|error| error.to_string())?;
         self.inner
             .picks
@@ -1449,18 +1451,21 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 slot: String,
                 version: String,
                 board: Option<String>,
+                /// The image's product (`demo-os`, the demo boards' own, when not given).
+                product: Option<String>,
             }
             let Bundle {
                 slot,
                 version,
                 board,
+                product,
             } = args(name, arguments)?;
             let dir = core
                 .dirs()
                 .map(|dirs| dirs.data.join("sim-files"))
                 .ok_or_else(|| CallError::from("the app has no data directory"))?;
             let path = tokio::task::spawn_blocking(move || {
-                world.pick_os_image(&dir, &slot, &version, board.as_deref())
+                world.pick_os_image(&dir, &slot, &version, board.as_deref(), product.as_deref())
             })
             .await
             .map_err(|error| CallError(error.to_string()))?

@@ -357,9 +357,11 @@ async fn board<W: Write>(
             r.field("removed", id.clone());
             Ok(())
         }
-        Verb::Install(path) => install(r, state, &link, &info, path, env.wait)
-            .await
-            .map(drop),
+        Verb::Install(path, keep_data) => {
+            install(r, state, &link, &info, path, *keep_data, env.wait)
+                .await
+                .map(drop)
+        }
         Verb::Trial(id) => trial(r, env, state, &link, &slots, &pins, address, id, key).await,
         Verb::Fingerprint
         | Verb::Pin
@@ -538,6 +540,7 @@ pub(crate) async fn install<W: Write>(
     link: &Link,
     info: &BoardInfo,
     path: &Path,
+    keep_data: bool,
     wait: Duration,
 ) -> Result<String, Refusal> {
     let Some(family) = info.family.clone() else {
@@ -582,6 +585,8 @@ pub(crate) async fn install<W: Write>(
             InstallRequest {
                 source: Source::image(path),
                 starred: false,
+                running_product: info.product.clone(),
+                keep_data,
             },
         )
         .await?;

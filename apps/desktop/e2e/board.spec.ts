@@ -241,3 +241,34 @@ for (const size of SIZES) {
     await expectNoOverflow(app);
   });
 }
+
+// A slot keeps the board's /data: an image of another product than the board runs is refused before a byte is
+// sent, in words, with the explicit way to keep the data beside it; the board's own product installs as before.
+test("an OS image of another product is refused until the person asks to keep the board's data", async ({ app, bridge }) => {
+  await openBoard(app, bridge);
+  await app.locator('[data-ws="system"]').click();
+  await app.locator('[data-ws="slots"]').click();
+  await app.locator("[data-slots-install]").click();
+  await expect(app.locator("header.top h1")).toHaveText("Flash & Update");
+  await app.locator('[data-tab="local"]').click();
+
+  await bridge.call("sim.pick_os_image", { slot: "slot-7", version: "2026.12.2", product: "other-os" });
+  await app.locator("[data-pick-local]").click();
+  const progress = app.locator("[data-ota-progress]");
+  await expect(progress).toContainText("this image is other-os, and the board runs demo-os", SETTLE);
+  await expect(progress).toContainText("nothing was sent");
+  const keep = app.locator("[data-ota-keep-data]");
+  const box = await progress.boundingBox();
+  await keep.click();
+  await expect(progress).not.toContainText("nothing was sent", SETTLE);
+  await expect(keep).toHaveCount(0);
+  // The line stays where it was: no layout moved for the choice.
+  expect((await progress.boundingBox())?.y).toBe(box?.y);
+  await expect(app.locator("[data-ota-progress] .chip")).toHaveText("done", SETTLE);
+
+  // The board's own product: no question.
+  await bridge.call("sim.pick_os_image", { slot: "slot-8", version: "2026.12.3" });
+  await app.locator("[data-pick-local]").click();
+  await expect(app.locator("[data-ota-progress] .chip")).toHaveText("done", SETTLE);
+  await expect(app.locator("[data-ota-keep-data]")).toHaveCount(0);
+});

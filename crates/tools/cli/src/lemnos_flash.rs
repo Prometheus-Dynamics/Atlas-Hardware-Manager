@@ -61,6 +61,8 @@ pub struct Options {
 pub struct InspectedImage {
     pub plan: ImagePlan,
     pub signed_by: Option<String>,
+    /// The product the image's slot names (`slot.json`'s `product`), when it names one.
+    pub product: Option<String>,
 }
 
 /// Blocking sleep implementation for `atlas-session` retry loops.
@@ -172,7 +174,11 @@ pub fn inspect_image(path: &Path, expected_sha256: Option<&str>) -> Result<Inspe
         stream,
         signature,
     };
-    Ok(InspectedImage { plan, signed_by })
+    Ok(InspectedImage {
+        plan,
+        signed_by,
+        product: flash.product.clone(),
+    })
 }
 
 /// The one line that says what an inspected image is: board, slot, size, digest, stream and its first-flash record.

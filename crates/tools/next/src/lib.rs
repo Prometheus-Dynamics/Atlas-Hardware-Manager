@@ -53,7 +53,10 @@ pub const USAGE: &str = "usage: atlas-next slots <address> <command> [options]
   pin                         trust the board's key for this address
   repin --reflashed           replace the pin after the board was reflashed
   list                        the board's slots
-  install <image file>        install the slot of an OS image (the .img.xz a first flash writes); prints the stages
+  install <image file>        install the slot of an OS image (the .img.xz a first flash writes); prints the stages.
+                              An image of another product than the board runs is refused before anything is sent
+                              (a slot keeps the board's /data): write the whole disk to start fresh, or give
+                              --keep-data to install it over the data
   trial <slot id>             start a trial and follow it to its outcome (Ctrl-C stops following)
   confirm <slot id>           make the slot the default
   remove <slot id>            remove a slot (never a starred or the default one)

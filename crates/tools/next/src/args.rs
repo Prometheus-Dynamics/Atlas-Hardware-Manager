@@ -11,7 +11,9 @@ pub enum Verb {
     Repin,
     Enrol,
     List,
-    Install(PathBuf),
+    /// The image, and `--keep-data`: install even when the image is of another product than the board runs,
+    /// keeping its data under it.
+    Install(PathBuf, bool),
     Trial(String),
     Confirm(String),
     Remove(String),
@@ -131,6 +133,7 @@ pub fn parse(args: &[String]) -> Parsed {
     let mut positional: Vec<&str> = Vec::new();
     let mut json = false;
     let mut reflashed = false;
+    let mut keep_data = false;
     let mut state = None;
     let mut identity = None;
     let mut rest = args[1..].iter();
@@ -139,6 +142,7 @@ pub fn parse(args: &[String]) -> Parsed {
             "-h" | "--help" => return Parsed::Help,
             "--json" => json = true,
             "--reflashed" => reflashed = true,
+            "--keep-data" => keep_data = true,
             "--state" => match rest.next() {
                 Some(dir) => state = Some(PathBuf::from(dir)),
                 None => return Parsed::Usage("--state needs a directory".into()),
@@ -177,7 +181,7 @@ pub fn parse(args: &[String]) -> Parsed {
         ("pin", []) => Verb::Pin,
         ("repin", []) => Verb::Repin,
         ("list", []) => Verb::List,
-        ("install", [path]) => Verb::Install(PathBuf::from(path)),
+        ("install", [path]) => Verb::Install(PathBuf::from(path), keep_data),
         ("trial", [id]) => Verb::Trial((*id).to_owned()),
         ("confirm", [id]) => Verb::Confirm((*id).to_owned()),
         ("remove", [id]) => Verb::Remove((*id).to_owned()),
@@ -193,6 +197,9 @@ pub fn parse(args: &[String]) -> Parsed {
     };
     if reflashed && verb != Verb::Repin {
         return Parsed::Usage("--reflashed is only for repin".into());
+    }
+    if keep_data && !matches!(verb, Verb::Install(..)) {
+        return Parsed::Usage("--keep-data is only for install".into());
     }
     Parsed::Run(Command {
         address: (*address).to_owned(),

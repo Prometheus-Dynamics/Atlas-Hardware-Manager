@@ -126,6 +126,9 @@ export type Install = {
   file: string;
   sent: number | null;
   total: number | null;
+  /** Refused for an image of another product than the board runs (a slot keeps the board's /data): the two
+   *  products. The person may send it again keeping the data. */
+  other_product?: { image: string; running: string };
 };
 
 export type BoardRing = {

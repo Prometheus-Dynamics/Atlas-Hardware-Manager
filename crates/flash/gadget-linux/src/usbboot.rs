@@ -218,7 +218,7 @@ async fn download(
 /// What to do when the files cannot be fetched: both ways, with each file's URL and SHA-256.
 fn how_to_get(set: &[Pinned]) -> String {
     let mut text = String::from(
-        "The storage gadget's boot files are fetched once, on the first flash, and kept in ~/.cache/atlas/usbboot. \
+        "The storage gadget's boot files are fetched once, on the first flash, and kept in $XDG_CACHE_HOME/atlas/usbboot (~/.cache/atlas/usbboot when it is unset). \
          Either connect this computer to the internet once and run again, or download these files on another \
          computer, put them in one folder, and pass it with --boot-files <folder> (or ATLAS_USBBOOT_DIR=<folder>):",
     );

@@ -19,6 +19,8 @@ fn request(path: std::path::PathBuf, starred: bool) -> InstallRequest {
     InstallRequest {
         source: Source::Bundle(path),
         starred,
+        running_product: None,
+        keep_data: false,
     }
 }
 
@@ -150,6 +152,78 @@ async fn a_bundle_for_another_board_is_refused_before_any_byte_is_sent() {
         rig.installs.push_counters(job).is_none(),
         "no push was started"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_image_of_another_product_than_the_board_runs_is_refused_unless_its_data_is_kept() {
+    let rig = Rig::start("other-product").await;
+    // The sim's bundles are product `sim`; the board says it runs another.
+    let other = |keep_data: bool, id: &str| InstallRequest {
+        source: Source::Bundle(write_bundle(
+            &rig.dir.join("bundles"),
+            &format!("{id}.tar"),
+            &bundle_bytes(id, "2.0.0", None),
+        )),
+        starred: false,
+        running_product: Some("raze-bench".into()),
+        keep_data,
+    };
+    let job = rig
+        .installs
+        .submit(
+            device(),
+            &rig.address(),
+            BOARD,
+            true,
+            other(false, "slot-2"),
+        )
+        .await
+        .expect("the job is queued");
+    stage_is(&rig, job, "the refusal", |stage| stage.is_final()).await;
+    match rig.installs.stage(job) {
+        Some(Stage::Failed { reason }) => assert!(
+            reason.contains("this image is sim, and the board runs raze-bench")
+                && reason.contains("nothing was sent")
+                && reason.contains("keep the data"),
+            "{reason}"
+        ),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert_eq!(
+        rig.node.runs_started(names::SLOTS_ACCEPT),
+        0,
+        "no accept was sent"
+    );
+    assert_eq!(
+        rig.node.runs_started(names::SLOTS_INSTALL_FILE),
+        0,
+        "no install was sent"
+    );
+    assert!(
+        rig.installs.push_counters(job).is_none(),
+        "no push was started"
+    );
+
+    // Asked to keep the data: it goes on.
+    let job = rig
+        .installs
+        .submit(device(), &rig.address(), BOARD, true, other(true, "slot-3"))
+        .await
+        .expect("the job is queued");
+    assert_eq!(installed(&rig, job).await, "slot-3");
+
+    // The board's own product: no question.
+    let same = InstallRequest {
+        running_product: Some("sim".into()),
+        keep_data: false,
+        ..other(false, "slot-4")
+    };
+    let job = rig
+        .installs
+        .submit(device(), &rig.address(), BOARD, true, same)
+        .await
+        .expect("the job is queued");
+    assert_eq!(installed(&rig, job).await, "slot-4");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

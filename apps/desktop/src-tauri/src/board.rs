@@ -114,6 +114,8 @@ struct Said {
 struct Following {
     job: JobId,
     file: String,
+    /// The image, so an install refused for another product can be sent again asking to keep the data.
+    path: PathBuf,
 }
 
 /// How far one board's reader has got. A read numbered after a moment began after it (see
@@ -2010,6 +2012,11 @@ async fn read(core: Core, first: Target) {
                 view["install"] = stage_json(&stage, &following.file);
                 view["install"]["title"] =
                     json!(install_title(installs.version(following.job).as_deref()));
+                // Refused for another product than the board runs: the page offers to send it again keeping the data.
+                if let Some((image, running)) = installs.other_product(following.job) {
+                    view["install"]["other_product"] =
+                        json!({ "image": image, "running": running });
+                }
                 // An install that is waiting out a busy board says so in its own line, in the chip's
                 // words: one story on the page, not "starting" beside a chip that says busy.
                 if let Some(busy) = view.get("busy").cloned()
@@ -2929,54 +2936,17 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 path: Option<String>,
             }
             let InstallArgs { id, path } = args(name, arguments)?;
-            let target = target(core, &id)?;
-            let handle = connected(core, &target)?;
-            let chosen = if let Some(explicit) = path.filter(|p| !p.trim().is_empty()) {
-                Some(PathBuf::from(explicit))
-            } else {
-                let picker = lock(&core.boards().picker).clone();
-                let Some(picker) = picker else {
-                    return Err(CallError("this build has no way to choose a file".into()));
-                };
-                tokio::task::spawn_blocking(move || {
-                    picker.pick("Choose an OS image to install", &["flash", "xz", "img"])
-                })
-                .await
-                .map_err(|error| CallError(error.to_string()))?
-            };
-            let Some(path) = chosen else {
-                return Ok(Value::Null);
-            };
-            let file = path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let installs = installs(core).await?;
-            let address: Address = target
-                .address
-                .parse()
-                .map_err(|_| CallError(format!("{} is not an Orion address", target.address)))?;
-            drop(handle);
-            let offered = target.capabilities.reading(CapabilityKind::Slots) == Granted::Granted;
-            core.log().breadcrumb(&format!("install {file} on {id}"));
-            let job = installs
-                .submit(
-                    target.key.clone(),
-                    &address,
-                    &target.family,
-                    offered,
-                    InstallRequest {
-                        source: Source::image(path),
-                        starred: false,
-                    },
-                )
-                .await
-                .map_err(|error| CallError(slot_words(&error)))?;
-            if let Some(entry) = lock(&core.boards().open).get_mut(&id) {
-                entry.install = Some(Following { job, file });
-                entry.dirty.notify_one();
-            }
-            Ok(json!({ "job": job.0 }))
+            install_slot(core, &id, path, false).await
+        }
+        // Sends the refused install again, its image the same, asking to keep the board's data under another
+        // product (the person's explicit choice after the refusal said what it keeps).
+        "board.slots.install.keep_data" => {
+            let OnBoard { id } = args(name, arguments)?;
+            let path = lock(&core.boards().open)
+                .get(&id)
+                .and_then(|entry| entry.install.as_ref().map(|following| following.path.clone()))
+                .ok_or_else(|| CallError("no install to send again on this board".into()))?;
+            install_slot(core, &id, Some(path.display().to_string()), true).await
         }
         // Clears a finished install's line from the page.
         "board.slots.install.dismiss" => {
@@ -4533,4 +4503,73 @@ mod tests {
         let secs: u16 = secs_word.parse().expect("u16 seconds");
         assert!((1..=600).contains(&secs));
     }
+}
+
+/// Installs the slot of an OS image on board `id` (`board.slots.install`): the file given, or the one the person
+/// picks. `keep_data`: install even when the image is of another product than the board runs, keeping its data.
+async fn install_slot(core: &Core, id: &str, path: Option<String>, keep_data: bool) -> CallResult {
+    let target = target(core, id)?;
+    let handle = connected(core, &target)?;
+    let chosen = if let Some(explicit) = path.filter(|p| !p.trim().is_empty()) {
+        Some(PathBuf::from(explicit))
+    } else {
+        let picker = lock(&core.boards().picker).clone();
+        let Some(picker) = picker else {
+            return Err(CallError("this build has no way to choose a file".into()));
+        };
+        tokio::task::spawn_blocking(move || {
+            picker.pick("Choose an OS image to install", &["flash", "xz", "img"])
+        })
+        .await
+        .map_err(|error| CallError(error.to_string()))?
+    };
+    let Some(path) = chosen else {
+        return Ok(Value::Null);
+    };
+    let file = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let installs = installs(core).await?;
+    let address: Address = target
+        .address
+        .parse()
+        .map_err(|_| CallError(format!("{} is not an Orion address", target.address)))?;
+    drop(handle);
+    let offered = target.capabilities.reading(CapabilityKind::Slots) == Granted::Granted;
+    core.log().breadcrumb(&format!(
+        "install {file} on {id}{}",
+        if keep_data { " (keeping its data)" } else { "" }
+    ));
+    let job = installs
+        .submit(
+            target.key.clone(),
+            &address,
+            &target.family,
+            offered,
+            InstallRequest {
+                source: Source::image(path.clone()),
+                starred: false,
+                running_product: running_product(core, id),
+                keep_data,
+            },
+        )
+        .await
+        .map_err(|error| CallError(slot_words(&error)))?;
+    if let Some(entry) = lock(&core.boards().open).get_mut(id) {
+        entry.install = Some(Following { job, file, path });
+        entry.dirty.notify_one();
+    }
+    Ok(json!({ "job": job.0 }))
+}
+
+/// The product board `id` runs (its `version.product` fact), when it says one.
+fn running_product(core: &Core, id: &str) -> Option<String> {
+    let key = DeviceKey::parse(id)?;
+    core.with_inventory(|inventory| {
+        inventory
+            .get(&key)
+            .and_then(|record| record.identity.versions.get("product").cloned())
+    })
+    .filter(|product| !product.is_empty())
 }

@@ -121,6 +121,8 @@ impl ImageKind {
 pub(crate) struct BoardInfo {
     pub(crate) board: String,
     pub(crate) slots: Vec<String>,
+    /// The product the slots name (`slot.json`'s `product`), when every slot names the same one.
+    pub(crate) product: Option<String>,
 }
 
 /// What a probe found: the board, its slots, the format, and the bytes the pass
@@ -129,6 +131,8 @@ pub(crate) struct BoardInfo {
 pub struct BoardProbe {
     pub board: String,
     pub slots: Vec<String>,
+    /// The product the image's slots name (`slot.json`'s `product`), when they name one.
+    pub product: Option<String>,
     pub format: Format,
     pub read: u64,
 }
@@ -412,6 +416,9 @@ pub struct FlashImage {
     pub signature: SignatureState,
     /// The slots the image holds, read in the same pass (the one OS image holds one).
     pub slots: Vec<String>,
+    /// The product its slots name (`slot.json`'s `product`), when every slot names the same one: what the board will
+    /// run, so a caller can tell an image of another product than the board's before anything is sent.
+    pub product: Option<String>,
     /// The bytes read from the file.
     pub read: u64,
 }
@@ -554,6 +561,8 @@ pub(crate) fn read_board(spool: &Path) -> Result<BoardInfo, FlashError> {
     };
     let mut slots = Vec::new();
     let mut board: Option<String> = None;
+    // The product every slot names; None once a slot names none or another.
+    let mut product: Option<Option<String>> = None;
     for name in files {
         let Some(id) = name.strip_suffix(".json") else {
             continue;
@@ -584,6 +593,16 @@ pub(crate) fn read_board(spool: &Path) -> Result<BoardInfo, FlashError> {
             Some(serde_json::Value::String(text)) if valid_board_id(text) => text.clone(),
             Some(_) => return Err(Refusal::BadBoard { slot: id.into() }.into()),
         };
+        let named = value
+            .get("product")
+            .and_then(serde_json::Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned);
+        product = Some(match product {
+            None => named,
+            Some(seen) if seen == named => seen,
+            Some(_) => None,
+        });
         match &board {
             None => board = Some(this),
             Some(first) if *first == this => {}
@@ -600,7 +619,11 @@ pub(crate) fn read_board(spool: &Path) -> Result<BoardInfo, FlashError> {
     let Some(board) = board else {
         return Err(Refusal::NoSlot.into());
     };
-    Ok(BoardInfo { board, slots })
+    Ok(BoardInfo {
+        board,
+        slots,
+        product: product.flatten(),
+    })
 }
 
 /// One pass over the file: its layout and record are read first (footers, indexes
@@ -657,6 +680,7 @@ pub fn probe_board(image: &Path, scratch_parent: &Path) -> Result<BoardProbe, Fl
     Ok(BoardProbe {
         board: info.board,
         slots: info.slots,
+        product: info.product,
         format: pass.format,
         read: pass.read,
     })
@@ -690,6 +714,7 @@ pub fn flash_manifest(
         );
     };
     let slots = info.slots;
+    let product = info.product;
     let manifest = FlashManifest {
         board: info.board,
         image_size: raw.len,
@@ -708,6 +733,7 @@ pub fn flash_manifest(
         json,
         signature,
         slots,
+        product,
         read: pass.read,
     })
 }

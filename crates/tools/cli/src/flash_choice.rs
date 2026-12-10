@@ -5,7 +5,8 @@
 //!   its data partition, its Orion identity, its settings and its saved time stay.
 //! - A board in its boot ROM, one that does not answer, one that answers as something other than a running board
 //!   (the Lemnos flasher), one that offers no `system.slots`, and any board with `--fresh`, takes the whole-disk first
-//!   flash. A `.flash` image is the whole disk, its data partition included, so what the eMMC held is replaced, `/data`
+//!   flash. So does a running board whose product (`version.product`) is not the image's: a slot would keep one
+//!   product's data under another's, so the image starts fresh, unless the caller gives `--keep-data`. A `.flash` image is the whole disk, its data partition included, so what the eMMC held is replaced, `/data`
 //!   and the Orion identity with it (Raze #1 and #2, 2026-12-05). One line says so before the write; nothing asks.
 //!
 //! A board that is not the one named, or not of the image's board, is refused before anything is sent: neither way
@@ -28,6 +29,8 @@ pub struct Seen {
     pub offers: Vec<String>,
     /// `version.slot`: the slot it runs.
     pub slot: Option<String>,
+    /// `version.product`: the product it runs.
+    pub product: Option<String>,
     /// Its node key's fingerprint.
     pub fingerprint: String,
 }
@@ -46,6 +49,7 @@ impl Seen {
                 .map(|offers| offers.split_whitespace().map(str::to_owned).collect())
                 .unwrap_or_default(),
             slot: fact("version.slot"),
+            product: fact("version.product"),
             fingerprint: node.fingerprint.clone(),
         }
     }
@@ -63,7 +67,8 @@ pub enum Way {
 
 /// Chooses the way from the board's state. `in_rom`: the board named is in its boot ROM on this computer. `seen`:
 /// what it answered on Orion, or why it did not. `serial`: the board as named (the boot ROM's 8 hex digits or the
-/// SoC's 16).
+/// SoC's 16). `image_product`: the product the image's slot names; `keep_data`: the caller asked to install the slot
+/// over the board's data even when the board runs another product.
 ///
 /// # Errors
 ///
@@ -74,6 +79,8 @@ pub fn choose(
     seen: Result<&Seen, &str>,
     image_board: &str,
     serial: &str,
+    image_product: Option<&str>,
+    keep_data: bool,
 ) -> Result<Way, String> {
     if in_rom {
         return Ok(Way::WholeDisk {
@@ -125,6 +132,17 @@ pub fn choose(
             why: "--fresh".to_owned(),
         });
     }
+    if let (Some(image), Some(running)) = (image_product, seen.product.as_deref())
+        && image != running
+        && !keep_data
+    {
+        return Ok(Way::WholeDisk {
+            running: Some(seen.clone()),
+            why: format!(
+                "the image is {image} and the board runs {running}: a slot would keep {running}'s data (/data) under {image}, so {image} starts fresh (--keep-data installs the slot over the data instead)"
+            ),
+        });
+    }
     if !seen.offers.iter().any(|offer| offer == SLOTS_OFFER) {
         return Ok(Way::WholeDisk {
             running: Some(seen.clone()),
@@ -170,13 +188,23 @@ mod tests {
             family: Some("raze".into()),
             offers: vec!["system.reboot/1".into(), SLOTS_OFFER.into()],
             slot: Some("helios-raze-2026.1.0-dev.1104-7733942c".into()),
+            product: Some("helios-raze".into()),
             fingerprint: "sha256:9a9b2e7a79dabcb8ded06c9727d6aa04".into(),
         }
     }
 
     #[test]
     fn a_running_board_of_the_images_board_takes_the_slot() {
-        let way = choose(false, false, Ok(&running()), "raze", "a317bcbee5226d57").unwrap();
+        let way = choose(
+            false,
+            false,
+            Ok(&running()),
+            "raze",
+            "a317bcbee5226d57",
+            None,
+            false,
+        )
+        .unwrap();
         assert_eq!(
             way,
             Way::Slot {
@@ -185,13 +213,31 @@ mod tests {
         );
         assert_eq!(replaces_line(&way), None);
         // The boot ROM's eight digits name the same board.
-        let way = choose(false, false, Ok(&running()), "raze", "e5226d57").unwrap();
+        let way = choose(
+            false,
+            false,
+            Ok(&running()),
+            "raze",
+            "e5226d57",
+            None,
+            false,
+        )
+        .unwrap();
         std::assert_matches!(way, Way::Slot { .. }, "{way:?}");
     }
 
     #[test]
     fn fresh_writes_the_whole_disk_and_says_what_it_replaces() {
-        let way = choose(true, false, Ok(&running()), "raze", "a317bcbee5226d57").unwrap();
+        let way = choose(
+            true,
+            false,
+            Ok(&running()),
+            "raze",
+            "a317bcbee5226d57",
+            None,
+            false,
+        )
+        .unwrap();
         let Way::WholeDisk {
             running: Some(_),
             why,
@@ -215,13 +261,24 @@ mod tests {
     #[test]
     fn a_board_in_its_boot_rom_or_silent_or_flashing_writes_the_whole_disk() {
         for way in [
-            choose(false, true, Err("not asked"), "raze", "e5226d57").unwrap(),
+            choose(
+                false,
+                true,
+                Err("not asked"),
+                "raze",
+                "e5226d57",
+                None,
+                false,
+            )
+            .unwrap(),
             choose(
                 false,
                 false,
                 Err("connection timed out"),
                 "raze",
                 "e5226d57",
+                None,
+                false,
             )
             .unwrap(),
             choose(
@@ -233,6 +290,8 @@ mod tests {
                 }),
                 "raze",
                 "e5226d57",
+                None,
+                false,
             )
             .unwrap(),
         ] {
@@ -250,7 +309,7 @@ mod tests {
             offers: vec!["system.reboot/1".into()],
             ..running()
         };
-        let way = choose(false, false, Ok(&seen), "raze", "e5226d57").unwrap();
+        let way = choose(false, false, Ok(&seen), "raze", "e5226d57", None, false).unwrap();
         assert!(
             matches!(
                 way,
@@ -269,9 +328,98 @@ mod tests {
             serial: Some("0708c973b00a37bc".into()),
             ..running()
         };
-        assert!(choose(false, false, Ok(&other), "raze", "e5226d57").is_err());
-        assert!(choose(false, false, Ok(&running()), "zero-3e", "e5226d57").is_err());
+        assert!(choose(false, false, Ok(&other), "raze", "e5226d57", None, false).is_err());
+        assert!(
+            choose(
+                false,
+                false,
+                Ok(&running()),
+                "zero-3e",
+                "e5226d57",
+                None,
+                false
+            )
+            .is_err()
+        );
         // --fresh does not lift either.
-        assert!(choose(true, false, Ok(&running()), "zero-3e", "e5226d57").is_err());
+        assert!(
+            choose(
+                true,
+                false,
+                Ok(&running()),
+                "zero-3e",
+                "e5226d57",
+                None,
+                false
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn an_image_of_another_product_starts_fresh_unless_the_data_is_kept() {
+        let serial = "a317bcbee5226d57";
+        // The board runs helios-raze; the image is another product of the same board.
+        let way = choose(
+            false,
+            false,
+            Ok(&running()),
+            "raze",
+            serial,
+            Some("raze-bench"),
+            false,
+        )
+        .unwrap();
+        let Way::WholeDisk {
+            running: Some(_),
+            why,
+        } = &way
+        else {
+            panic!("{way:?}");
+        };
+        assert!(
+            why.contains("the image is raze-bench and the board runs helios-raze")
+                && why.contains("starts fresh")
+                && why.contains("--keep-data"),
+            "{why}"
+        );
+        assert!(replaces_line(&way).unwrap().contains("/data"));
+        // Asked to keep the data: the slot goes on over it.
+        let way = choose(
+            false,
+            false,
+            Ok(&running()),
+            "raze",
+            serial,
+            Some("raze-bench"),
+            true,
+        )
+        .unwrap();
+        std::assert_matches!(way, Way::Slot { .. }, "{way:?}");
+        // The same product, or an image or board that names none: the slot, as before.
+        for (image, board) in [
+            (Some("helios-raze"), Some("helios-raze")),
+            (None, Some("helios-raze")),
+            (Some("raze-bench"), None),
+        ] {
+            let seen = Seen {
+                product: board.map(str::to_owned),
+                ..running()
+            };
+            let way = choose(false, false, Ok(&seen), "raze", serial, image, false).unwrap();
+            std::assert_matches!(way, Way::Slot { .. }, "{image:?} on {board:?}: {way:?}");
+        }
+        // --fresh still writes the whole disk, its own reason given.
+        let way = choose(
+            true,
+            false,
+            Ok(&running()),
+            "raze",
+            serial,
+            Some("raze-bench"),
+            true,
+        )
+        .unwrap();
+        std::assert_matches!(way, Way::WholeDisk { ref why, .. } if why == "--fresh", "{way:?}");
     }
 }

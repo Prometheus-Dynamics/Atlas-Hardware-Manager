@@ -60,6 +60,8 @@ async fn install(rig: &Rig, image: PathBuf) -> Stage {
             InstallRequest {
                 source: Source::image(image),
                 starred: false,
+                running_product: None,
+                keep_data: false,
             },
         )
         .await
