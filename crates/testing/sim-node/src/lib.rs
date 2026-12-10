@@ -50,6 +50,7 @@ pub mod describe;
 #[cfg(target_os = "linux")]
 pub mod helios;
 pub mod image;
+pub mod imu_cal;
 mod lease;
 pub mod mcu;
 pub mod model;

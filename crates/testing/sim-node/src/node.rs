@@ -646,6 +646,22 @@ impl SimNode {
         Ok(())
     }
 
+    /// Sets what the simulated board is doing for its IMU (`motion`) and whether it has a magnetometer.
+    ///
+    /// # Errors
+    ///
+    /// When no simulated helios-api runs.
+    pub fn set_imu(
+        &self,
+        motion: Option<crate::imu_cal::Motion>,
+        has_mag: Option<bool>,
+    ) -> Result<(), String> {
+        let helios = lock(&self.helios);
+        let helios = helios.as_ref().ok_or("no simulated helios-api runs")?;
+        helios.set_imu(motion, has_mag);
+        Ok(())
+    }
+
     /// Stops the simulated helios-api: its actions go with its session.
     pub fn stop_helios(&self) {
         lock(&self.helios).take();

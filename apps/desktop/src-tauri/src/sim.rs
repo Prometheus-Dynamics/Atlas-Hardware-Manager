@@ -1518,11 +1518,23 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 /// Puts a calibration target in view of the simulated helios-api's camera (`true`) or takes it
                 /// away (atlas-sim-node `calibration`).
                 calibration_target: Option<bool>,
+                /// What the board is doing for the simulated helios-api's IMU: `still`, `face:+x` … `face:-z`,
+                /// `turn`, `turn-half` or `moving` (atlas-sim-node `imu_cal`).
+                imu_motion: Option<String>,
+                /// Whether the simulated IMU has a magnetometer (it has one unless told otherwise).
+                imu_mag: Option<bool>,
                 /// How many of the next trial boots do not reach the daemon: the board then runs its
                 /// default with the trial pending, its restart still to come.
                 boots_without_daemon: Option<u32>,
             }
             let hook: Hook = args(name, arguments)?;
+            let motion = match hook.imu_motion.as_deref() {
+                Some(words) => Some(
+                    atlas_sim_node::imu_cal::Motion::parse(words)
+                        .ok_or_else(|| CallError(format!("no IMU motion named `{words}`")))?,
+                ),
+                None => None,
+            };
             let answer = tokio::task::spawn_blocking(move || {
                 world.with_node(|node| {
                     if let Some(healthy) = hook.healthy {
@@ -1579,6 +1591,13 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                     let helios = helios.and_then(|()| {
                         hook.calibration_target
                             .map_or(Ok(()), |on| node.set_calibration_target(on))
+                    });
+                    let helios = helios.and_then(|()| {
+                        if motion.is_some() || hook.imu_mag.is_some() {
+                            node.set_imu(motion, hook.imu_mag)
+                        } else {
+                            Ok(())
+                        }
                     });
                     match hook.lemnos {
                         Some(true) => node.resume_lemnos(),

@@ -3574,12 +3574,20 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         | "board.calibration.put"
         | "board.calibration.stop"
         | "board.camera.mount.get"
-        | "board.camera.mount.set" => {
+        | "board.camera.mount.set"
+        // The IMU calibration tool (HeliOS 57f10d20 board.toml `imu.*`): the sample stream's lease and the stored
+        // calibration per sensor.
+        | "board.imu.stream.start"
+        | "board.imu.stream.stop"
+        | "board.imu.calibration.get"
+        | "board.imu.calibration.set"
+        | "board.imu.calibration.clear" => {
             let OnBoard { id } = args(name, arguments.clone())?;
             let target = target(core, &id)?;
             let handle = connected(core, &target)?;
             let call = &name["board.".len()..];
-            if call != "calibration.frames" {
+            // The calls a page repeats (a frame's views, a stream lease's renewal) leave no breadcrumb each time.
+            if call != "calibration.frames" && call != "imu.stream.start" {
                 core.log().breadcrumb(&format!("{call} on {id}"));
             }
             crate::helios::call(&handle, &id, call, &arguments)

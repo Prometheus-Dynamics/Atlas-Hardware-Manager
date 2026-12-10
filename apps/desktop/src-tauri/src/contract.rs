@@ -294,6 +294,16 @@ pub const READS: &[(&str, &[&str])] = &[
     // tag graph.
     ("camera.mount.get", &["transform"]),
     ("camera.mount.set", &["transform", "path", "tag_graph"]),
+    // The IMU calibration tool: each sensor's rate, unit and calibration id while the stream is open; the stored
+    // calibration per sensor and the orientation mode after a get, set or clear.
+    ("imu.stream.start", &["lease_ms", "sensors"]),
+    ("imu.stream.stop", &[]),
+    (
+        "imu.calibration.get",
+        &["sensors", "mode", "file", "health"],
+    ),
+    ("imu.calibration.set", &["sensors", "mode"]),
+    ("imu.calibration.clear", &["sensors", "mode"]),
     ("settings.set", &[]),
     (
         "board.nt4.get",
@@ -414,6 +424,8 @@ pub const TOPIC_READS: &[(&str, &[&str])] = &[
         "calibration:*",
         &["session", "timestamp_ns", "sequence", "frame", "result"],
     ),
+    // The IMU calibration tool's live samples: one sensor's corrected batch, and the calibration it was made with.
+    ("imu:*", &["seq", "sensor", "cal_id", "t_ns", "x", "y", "z"]),
     ("settings", &["brightness"]),
 ];
 

@@ -35,8 +35,8 @@
 //! `Nt4Request::from_args` and `hostname_request` at HeliOS 4ca583c2). It is a test aid for the
 //! app's pages; nothing here stands for a board's behaviour beyond these shapes.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -54,7 +54,7 @@ use serde_json::{Value, json};
 /// The program name it connects as (a board's is `helios-api`).
 pub const PROGRAM: &str = "helios-api";
 /// The calls it offers.
-pub const CALLS: [&str; 27] = [
+pub const CALLS: [&str; 32] = [
     "board.journal",
     "board.journal.units",
     "board.software.restart",
@@ -82,6 +82,11 @@ pub const CALLS: [&str; 27] = [
     "camera.mount.get",
     "camera.mount.set",
     "calibration.stop",
+    "imu.stream.start",
+    "imu.stream.stop",
+    "imu.calibration.get",
+    "imu.calibration.set",
+    "imu.calibration.clear",
 ];
 /// The stream a simulated calibration session reads, and its frame size (the simulated camera's).
 pub const CALIBRATION_STREAM: &str = crate::calibration::STREAM;
@@ -107,9 +112,13 @@ const MAX_LINES: u64 = 5000;
 const TICK: Duration = Duration::from_millis(5);
 /// The live topics after the resource's name, their largest sample and the samples each keeps, as helios-api
 /// declares them (`orion_api.rs` `TOPICS` at HeliOS aad1ad1b): `detections` one sample per tag result, `calibration`
-/// one per calibration frame message or solve result.
-const TOPICS: [(&str, u32, u32); 2] =
-    [("detections", 64 * 1024, 8), ("calibration", 256 * 1024, 8)];
+/// one per calibration frame message or solve result; `imu` one per sensor batch of the IMU's sample stream
+/// (HeliOS 57f10d20 api/board.toml `imu:*`, `imu_batch`).
+const TOPICS: [(&str, u32, u32); 3] = [
+    ("detections", 64 * 1024, 8),
+    ("calibration", 256 * 1024, 8),
+    ("imu", 64 * 1024, 8),
+];
 /// Each topic's one field: the JSON text.
 const FIELDS: [Field<'static>; 1] = [Field {
     name: "json",
@@ -161,6 +170,8 @@ struct Journal {
     runs: u64,
     /// The calibration session and the calibrations saved.
     calibration: crate::calibration::Calibration,
+    /// The IMU's sample stream and calibration store, shared with [`SimHelios::set_imu`].
+    imu: Arc<Mutex<crate::imu_cal::ImuCal>>,
 }
 
 /// A running pipeline: what `board.pipeline.activate` started (helios-api `pipeline_bridge.rs` `Active`).
@@ -381,6 +392,7 @@ impl Journal {
             active_runs: Vec::new(),
             runs: 0,
             calibration: crate::calibration::Calibration::default(),
+            imu: Arc::default(),
         }
     }
 
@@ -910,6 +922,12 @@ impl Journal {
                 }
                 Ok(out)
             }
+            imu if imu.starts_with("imu.") => self
+                .imu
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .answer(imu, &args)
+                .unwrap_or_else(|| Err(format!("no call named `{imu}`"))),
             calibration
                 if calibration.starts_with("calibration.")
                     || calibration.starts_with("camera.mount.") =>
@@ -928,6 +946,8 @@ pub struct SimHelios {
     thread: Option<JoinHandle<()>>,
     /// Whether the simulated camera sees a calibration target.
     target: Arc<AtomicBool>,
+    /// The simulated IMU, shared with the serving thread.
+    imu: Arc<Mutex<crate::imu_cal::ImuCal>>,
 }
 
 impl SimHelios {
@@ -955,20 +975,24 @@ impl SimHelios {
         let flag = Arc::clone(&stop);
         let target = Arc::new(AtomicBool::new(false));
         let in_view = Arc::clone(&target);
+        let imu: Arc<Mutex<crate::imu_cal::ImuCal>> = Arc::default();
+        let served_imu = Arc::clone(&imu);
         let socket = socket.to_path_buf();
         let resource = resource_name(board_id);
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("sim-helios".into())
-            .spawn(move || match Served::open(&socket, &resource, nodes) {
-                Ok(mut served) => {
-                    let _ = ready_tx.send(Ok(()));
-                    served.run(&flag, &in_view);
-                }
-                Err(error) => {
-                    let _ = ready_tx.send(Err(error));
-                }
-            })
+            .spawn(
+                move || match Served::open(&socket, &resource, nodes, served_imu) {
+                    Ok(mut served) => {
+                        let _ = ready_tx.send(Ok(()));
+                        served.run(&flag, &in_view);
+                    }
+                    Err(error) => {
+                        let _ = ready_tx.send(Err(error));
+                    }
+                },
+            )
             .map_err(|error| error.to_string())?;
         ready_rx
             .recv_timeout(crate::DEADLINE)
@@ -977,12 +1001,27 @@ impl SimHelios {
             stop,
             thread: Some(thread),
             target,
+            imu,
         })
     }
 
     /// Puts a calibration target in view of the simulated camera, or takes it away.
     pub fn set_calibration_target(&self, on: bool) {
         self.target.store(on, Ordering::SeqCst);
+    }
+
+    /// Sets what the simulated board is doing for its IMU, and whether it has a magnetometer.
+    pub fn set_imu(&self, motion: Option<crate::imu_cal::Motion>, has_mag: Option<bool>) {
+        let mut imu = self
+            .imu
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(motion) = motion {
+            imu.set_motion(motion);
+        }
+        if let Some(has_mag) = has_mag {
+            imu.has_mag = has_mag;
+        }
     }
 }
 
@@ -1006,7 +1045,12 @@ struct Served {
 }
 
 impl Served {
-    fn open(socket: &std::path::Path, name: &str, nodes: usize) -> Result<Self, String> {
+    fn open(
+        socket: &std::path::Path,
+        name: &str,
+        nodes: usize,
+        imu: Arc<Mutex<crate::imu_cal::ImuCal>>,
+    ) -> Result<Self, String> {
         let orion = Orion::connect(&Address::Local(socket.to_path_buf()), PROGRAM)
             .map_err(|e| e.to_string())?;
         let resource: ResourceName = name
@@ -1051,6 +1095,7 @@ impl Served {
             requests: requests.expect("CALLS is not empty"),
             journal: Journal {
                 catalog: catalog_nodes(nodes),
+                imu,
                 ..Journal::new()
             },
         })
@@ -1089,6 +1134,15 @@ impl Served {
                 Err(_) => return,
             }
             self.each_frame();
+            let batches = self
+                .journal
+                .imu
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .batches(Instant::now());
+            for batch in batches {
+                self.give(2, &batch);
+            }
         }
     }
 
