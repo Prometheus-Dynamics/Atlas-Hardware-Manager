@@ -353,6 +353,12 @@ async fn run_serve(
                 break;
             }
             _ = tick.tick() => {
+                // A port that served a board and was left alone is listened to again (atlas_usb_gateway::rejoin).
+                for path in gw.tend() {
+                    if !json_out {
+                        let _ = writeln!(out, "{}: served a board and was left alone; listening again every 5 s", path.display());
+                    }
+                }
                 let mut serving: Vec<(String, String)> = gw
                     .device_ports()
                     .into_iter()

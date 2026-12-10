@@ -6,6 +6,7 @@
 //! local CLI tools and remote hosts can reach USB-attached boards without a separate daemon.
 
 pub mod discovery;
+pub mod rejoin;
 pub mod tunnel;
 
 use std::collections::BTreeSet;
@@ -152,6 +153,8 @@ pub struct UsbGateway {
     note: Option<String>,
     last_error: Option<String>,
     pid: u32,
+    /// The ports that served a board, listened to again while left alone ([`rejoin`]).
+    rejoin: std::sync::Mutex<rejoin::Rejoin>,
 }
 
 impl std::fmt::Debug for UsbGateway {
@@ -177,12 +180,19 @@ impl UsbGateway {
             note: None,
             last_error: None,
             pid: std::process::id(),
+            rejoin: std::sync::Mutex::default(),
         }
     }
 
     /// Starts the in-process Orion/USB gateway on `config.socket_addr()`.
     #[must_use]
     pub fn start(source: PortSource, config: GatewayConfig) -> Self {
+        let rejoin = rejoin::Rejoin::new(
+            config
+                .discovery_path
+                .as_deref()
+                .map(rejoin::Rejoin::file_beside),
+        );
         let mut gw = Self {
             server: None,
             source: Some(source),
@@ -192,6 +202,7 @@ impl UsbGateway {
             note: None,
             last_error: None,
             pid: std::process::id(),
+            rejoin: std::sync::Mutex::new(rejoin),
         };
         gw.start_current();
         gw
@@ -364,6 +375,29 @@ impl UsbGateway {
         self.server
             .as_ref()
             .is_some_and(|server| server.listen_again(path))
+    }
+
+    /// Listens again to each port that served a board and is left alone ([`rejoin`]); call it as the ports are
+    /// read (each half second). Returns the ports it listened to again for the first time since each last served
+    /// a board (to log once, not each retry).
+    pub fn tend(&self) -> Vec<PathBuf> {
+        let Some(server) = &self.server else {
+            return Vec::new();
+        };
+        let ports = server.device_ports();
+        let due = self
+            .rejoin
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .due(&ports, std::time::Instant::now());
+        let mut first = Vec::new();
+        for (path, new) in due {
+            server.listen_again(path.clone());
+            if new {
+                first.push(path);
+            }
+        }
+        first
     }
 
     /// Writes the latest gateway endpoint and attached port list to `discovery_path` if configured.

@@ -315,6 +315,17 @@ impl DevicePorts {
         }
     }
 
+    /// Listens again to each port that served a board and was left alone (`atlas_usb_gateway::rejoin`); [`follow`]
+    /// calls it at each read. Returns the ports listened to again for the first time since each last served.
+    ///
+    /// [`follow`]: Self::follow
+    pub fn tend(&self) -> Vec<PathBuf> {
+        self.gateway
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .tend()
+    }
+
     /// Whether the port at `path` is serving a device now.
     #[must_use]
     pub fn serving_a_device(&self, path: &std::path::Path) -> bool {
@@ -385,6 +396,12 @@ impl DevicePorts {
         let mut tick = tokio::time::interval(READ_EVERY);
         loop {
             tick.tick().await;
+            for path in self.tend() {
+                core.log().breadcrumb(&format!(
+                    "{}: served a board and was left alone; listening again every 5 s until it is served",
+                    path.display()
+                ));
+            }
             let now = self.ports();
             let ports_changed = {
                 let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
@@ -742,6 +759,8 @@ mod tests {
     ) -> Vec<PortView> {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
+            // As `follow` does at each read.
+            ports.tend();
             let now = ports.ports();
             if check(&now) {
                 return now;
@@ -837,5 +856,74 @@ mod tests {
                 .any(|port| port.path == board && port.state == "serving")
         });
         assert!(!ports.release("/dev/not-a-port"));
+    }
+
+    /// A board whose port comes back (a reset re-enumerates an ESP32's USB-JTAG port) while it says nothing for
+    /// longer than Orion's listen (booting, in its ROM loader, or flashed by another program) is left alone by Orion
+    /// for good, until it is unplugged; it is listened to again, and served when it says hello (HeliOS 2026-12-09:
+    /// a C5 unserved by the app's gateway while it said its hello). The plain port beside it, which never served a
+    /// board, stays left alone.
+    #[test]
+    fn a_board_whose_port_came_back_while_it_was_quiet_is_served_again() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let mcu = SimMcu::start(McuIdentity {
+            board: "sim-board".into(),
+            shown: "Simulated board".into(),
+            chip: "esp32-sim".into(),
+            chip_id: 0x0a1b_2c3d_4e5f,
+        })
+        .expect("the board's port");
+        let plain = SimMcu::plain("ESP-ROM:esp32c5\r\n").expect("the plain port");
+        let (board_path, plain_path) = (mcu.path().to_owned(), plain.path().to_owned());
+        let unplugged = Arc::new(AtomicBool::new(false));
+        let ports = DevicePorts::start(PortSource::Listed(Arc::new({
+            let unplugged = Arc::clone(&unplugged);
+            move || {
+                let mut listed = vec![Candidate {
+                    path: plain_path.clone(),
+                    usb: None,
+                }];
+                if !unplugged.load(Ordering::Relaxed) {
+                    listed.push(Candidate {
+                        path: board_path.clone(),
+                        usb: None,
+                    });
+                }
+                listed
+            }
+        })));
+        let board = mcu.path().display().to_string();
+        let plain = plain.path().display().to_string();
+        until("served", &ports, |now| {
+            now.iter()
+                .any(|port| port.path == board && port.state == "serving")
+        });
+        // A reset: the port goes, and comes back while the board boots without a word for 8 s.
+        mcu.quiet(Duration::from_secs(8));
+        unplugged.store(true, Ordering::Relaxed);
+        until("its port gone", &ports, |now| {
+            now.iter().all(|port| port.path != board)
+        });
+        unplugged.store(false, Ordering::Relaxed);
+        // Left alone, or already asked to listen again (the read just before tended it).
+        until("left alone while quiet", &ports, |now| {
+            now.iter().any(|port| {
+                port.path == board
+                    && (port.state == "left_alone"
+                        || port.why.as_deref() == Some("asked to listen again"))
+            })
+        });
+        until("served again once it says hello", &ports, |now| {
+            now.iter()
+                .any(|port| port.path == board && port.state == "serving")
+        });
+        assert!(
+            ports
+                .ports()
+                .iter()
+                .any(|port| port.path == plain && port.state == "left_alone"),
+            "{:?}",
+            ports.ports()
+        );
     }
 }

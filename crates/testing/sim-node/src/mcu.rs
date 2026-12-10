@@ -107,6 +107,8 @@ struct Control {
     stop: AtomicBool,
     /// Text to print as a panic, then start again.
     panic: Mutex<Option<String>>,
+    /// How long to say nothing, then start again.
+    quiet: Mutex<Option<Duration>>,
     /// How many times `board.locate` was asked.
     located: AtomicU32,
     /// The most lines one `board.journal` read asked for; `u64::MAX` once a read named no `lines` (the whole
@@ -218,6 +220,16 @@ impl SimMcu {
             .panic
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(text.to_owned());
+    }
+
+    /// Says nothing for `time`, reading and dropping what comes, then starts again and says hello: a board in a
+    /// long reboot, in its ROM loader, or whose port another program held.
+    pub fn quiet(&self, time: Duration) {
+        *self
+            .control
+            .quiet
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(time);
     }
 
     /// How many times the board was asked to show where it is.
@@ -435,6 +447,19 @@ impl Board {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .take();
+            let quiet = control
+                .quiet
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(time) = quiet {
+                let until = Instant::now() + time;
+                while Instant::now() < until && !control.stop.load(Ordering::Relaxed) {
+                    let _ = port.read(&mut rx);
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                self.boot();
+            }
             if let Some(text) = panic {
                 self.flush(&mut port);
                 let _ = port.write_all(text.as_bytes());
