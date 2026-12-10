@@ -59,6 +59,11 @@ export function detectPayloadFrame(
   raw: Record<string, unknown>,
   fallback: DepthCoordFrame = "optical",
 ): DepthCoordFrame {
+  return reportedPayloadFrame(raw) ?? fallback;
+}
+
+/** The coordinate frame the payload states, or null when it states none. */
+export function reportedPayloadFrame(raw: Record<string, unknown>): DepthCoordFrame | null {
   const coordStr =
     typeof raw.coord_frame === "string"
       ? raw.coord_frame.toLowerCase()
@@ -77,7 +82,7 @@ export function detectPayloadFrame(
     if (pf === "rig" || pf === "robot" || pf === "field" || pf === "flu") return "flu";
     if (pf === "camera" || pf === "optical") return "optical";
   }
-  return fallback;
+  return null;
 }
 
 /** Perceptually uniform Turbo RGB colormap (0..1 -> [r, g, b] in 0..1). */
@@ -340,7 +345,7 @@ export interface UnprojectDepthGridParams {
   gridBytes?: Uint8Array;
   gridW: number;
   gridH: number;
-  /** Full-resolution sensor image width/height in pixels matching `fx, fy, cx, cy`. */
+  /** Full-resolution sensor image width/height in pixels matching `fx, fy, cx, cy`. Required, no fallback. */
   width: number;
   height: number;
   /** Pinhole camera intrinsics in full-resolution pixel coordinates. */
@@ -408,6 +413,15 @@ export function unprojectDepthGridInto(
     return 0;
   }
 
+  // Without the sensor size and principal point the grid cannot be placed in the image: draw nothing.
+  if (
+    !(params.width > 0) || !(params.height > 0) ||
+    !Number.isFinite(params.width) || !Number.isFinite(params.height) ||
+    !Number.isFinite(params.cx) || !Number.isFinite(params.cy)
+  ) {
+    return 0;
+  }
+
   const totalPx = gridW * gridH;
   let bytes: Uint8Array;
   if (params.gridBytes && params.gridBytes.length >= totalPx) {
@@ -437,10 +451,10 @@ export function unprojectDepthGridInto(
     params.maxPoints !== undefined ? Math.min(capByBuf, Math.max(0, Math.floor(params.maxPoints))) : capByBuf;
   if (maxPts <= 0) return 0;
 
-  const fullW = params.width > 0 && Number.isFinite(params.width) ? params.width : gridW;
-  const fullH = params.height > 0 && Number.isFinite(params.height) ? params.height : gridH;
-  const cx = Number.isFinite(params.cx) ? params.cx : fullW * 0.5;
-  const cy = Number.isFinite(params.cy) ? params.cy : fullH * 0.5;
+  const fullW = params.width;
+  const fullH = params.height;
+  const cx = params.cx;
+  const cy = params.cy;
   const scaleX = fullW / gridW;
   const scaleY = fullH / gridH;
   const invFx = 1 / fx;
@@ -537,11 +551,14 @@ export function computeSoftDepthCap(dists: Float32Array, count: number, maxClipM
   return Math.min(maxClipM, Math.max(0.8, p95 * 1.15));
 }
 
-/** Compute vertical FOV in degrees from pinhole calibration (`height` px, `fy` px). */
+/**
+ * Compute vertical FOV in degrees from pinhole calibration (`height` px, `fy` px).
+ * The caller passes the fallback it wants when the calibration is unknown.
+ */
 export function verticalFovDegFromIntrinsics(
   heightPx: number | null | undefined,
   fyPx: number | null | undefined,
-  fallbackDeg = 68,
+  fallbackDeg: number,
 ): number {
   if (!heightPx || !fyPx || !Number.isFinite(heightPx) || !Number.isFinite(fyPx) || heightPx <= 0 || fyPx <= 0) {
     return fallbackDeg;

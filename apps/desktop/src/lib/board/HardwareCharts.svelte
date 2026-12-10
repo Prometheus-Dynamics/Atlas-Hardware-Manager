@@ -18,10 +18,10 @@
 
   let {
     boardId = "",
-    isRaze = true,
+    isRaze = false,
     online = true,
     hardware = [],
-    actions = [],
+    actions = null,
     ring = null,
     stale = false,
     ringHolder = null,
@@ -34,7 +34,8 @@
     isRaze?: boolean;
     online?: boolean;
     hardware?: BoardDevice[];
-    actions?: BoardAction[];
+    /** The board's Orion actions; null until it has listed them. */
+    actions?: BoardAction[] | null;
     ring?: BoardRing | null;
     stale?: boolean;
     /** The add-on that drives the LED ring (its claim), or none. */
@@ -153,7 +154,7 @@
       return {
         resource: dev.name,
         contract: tag,
-        pixel_count: px?.number && px.number >= 1 ? Math.round(px.number) : 16,
+        pixel_count: px?.number && px.number >= 1 ? Math.round(px.number) : null,
       };
     }
     return null;
@@ -179,27 +180,27 @@
       const sw = dev.readings.find(
         (r) => r.text === "on" || r.text === "off" || r.name === "on" || r.name.includes("enabled") || r.name.includes("power"),
       );
-      const isOn =
+      const isOn: boolean | null =
         sw?.text === "on"
           ? true
           : sw?.text === "off"
             ? false
             : sw?.number !== null && sw?.number !== undefined
               ? sw.number > 0
-              : dev.state === "running";
+              : null;
       const volts = dev.readings.find((r) => (r.unit ?? "").toLowerCase() === "v")?.number;
       const amps = dev.readings.find((r) => (r.unit ?? "").toLowerCase() === "a")?.number;
       const detail =
         volts !== null && volts !== undefined
           ? `${volts.toFixed(2)} V${amps !== null && amps !== undefined ? ` · ${amps.toFixed(2)} A` : ""}`
-          : dev.health ?? dev.state ?? "ready";
+          : dev.health ?? dev.state ?? "—";
       out.push({ id: dev.name, label, isOn, detail, hasPowerSwitchContract: hasSwitch });
     }
     return out;
   });
 
   async function toggleUsbPower(ctrl: PowerControl) {
-    if (!boardId || !online || busy) return;
+    if (!boardId || !online || busy || ctrl.isOn === null) return;
     const wantOn = !ctrl.isOn;
     busy = ctrl.id;
     notice = null;
@@ -218,12 +219,12 @@
   }
 
   const imuCalAction = $derived(
-    actions.find((a) => {
+    (actions ?? []).find((a) => {
       const lo = a.name.toLowerCase();
       return (lo.includes("imu") || lo.includes("orientation")) && (lo.includes("cal") || lo.includes("zero") || lo.includes("reset"));
     })?.name ?? null,
   );
-  const rebootAction = $derived(actions.find((a) => a.name === "system.reboot.reboot")?.name ?? null);
+  const rebootAction = $derived((actions ?? []).find((a) => a.name === "system.reboot.reboot")?.name ?? null);
 
   // Structured Power IC card: match strictly `lemnos.power` / `power-monitor/1` / INA2xx sensor
   // (devices with real voltage/current/power rails — NEVER `cam0-power` or `usb-*-power` switches!).
@@ -288,7 +289,7 @@
       current: current?.number ?? null,
       power: power?.number ?? null,
       shunt: shunt?.number ?? null,
-      shuntUnit: shunt?.unit ?? "V",
+      shuntUnit: shunt?.unit ?? "",
       temp: temp?.number ?? null,
       series,
     };
@@ -309,24 +310,25 @@
     let total = val("mem_total_kib");
     let avail = val("mem_available_kib");
     let cached = val("mem_cached_kib");
-    const buffers = val("mem_buffers_kib") ?? 0;
+    const buffers = val("mem_buffers_kib");
 
     if ((!total || total <= 0 || avail === null) && val("total_mb") && val("used_mb") !== null) {
       total = (val("total_mb") ?? 0) * 1024;
       const usedMb = val("used_mb") ?? 0;
       avail = Math.max(0, total - usedMb * 1024);
-      cached = (val("cached_mb") ?? 0) * 1024;
+      const cachedMb = val("cached_mb");
+      cached = cachedMb === null ? null : cachedMb * 1024;
     }
     if (!total || total <= 0 || avail === null) return null;
-    const free = val("mem_free_kib") ?? avail;
-    const cachedKib = cached ?? Math.max(0, avail - free);
+    const cachedKib = cached;
     const used = Math.max(0, total - avail);
     const pctUsed = Math.min(100, Math.round((used / total) * 100));
-    const pctCached = Math.min(100 - pctUsed, Math.round(((cachedKib + buffers) / total) * 100));
+    const pctCached =
+      cachedKib === null ? 0 : Math.min(100 - pctUsed, Math.round(((cachedKib + (buffers ?? 0)) / total) * 100));
     return {
       totalStr: fmtMem(total),
       usedStr: fmtMem(used),
-      cachedStr: fmtMem(cachedKib + buffers),
+      cachedStr: cachedKib === null ? "—" : fmtMem(cachedKib + (buffers ?? 0)),
       availStr: fmtMem(avail),
       pctUsed,
       pctCached,
@@ -344,7 +346,7 @@
   type StorageCard = {
     id: string;
     label: string;
-    mount: string;
+    mount: string | null;
     pctUsed: number;
     usedStr: string;
     availStr: string;
@@ -375,13 +377,15 @@
       }
       if (pctUsed === null) continue;
       const usedKib = totalKib !== null && availKib !== null ? Math.max(0, totalKib - availKib) : null;
-      const rawLabel = dev.shown.replace(/^lemnos\./, "") || "Root Storage";
-      const mount =
-        txt("mount") ??
-        txt("path") ??
-        (rawLabel.includes("data") ? "/data" : rawLabel.includes("boot") ? "/boot" : "/");
-      const rKib = val("read_kib_s") ?? val("read_kbps");
-      const wKib = val("write_kib_s") ?? val("write_kbps");
+      const rawLabel = dev.shown.replace(/^lemnos\./, "") || dev.name;
+      const mount = txt("mount") ?? txt("path") ?? null;
+      // A rate says its own unit: KiB/s by its name, else the unit the board gives.
+      const rate = (name: string): string | null => {
+        const r = dev.readings.find((x) => x.name === name);
+        if (!r || r.number === null) return null;
+        if (name.endsWith("_kib_s")) return `${r.number.toFixed(1)} KiB/s`;
+        return `${r.number.toFixed(1)}${r.unit ? ` ${r.unit}` : ""}`;
+      };
       out.push({
         id: dev.name,
         label: rawLabel,
@@ -390,8 +394,8 @@
         usedStr: usedKib !== null ? fmtGiB(usedKib) : `${pctUsed}%`,
         availStr: availKib !== null ? fmtGiB(availKib) : "—",
         totalStr: totalKib !== null ? fmtGiB(totalKib) : "—",
-        readRate: rKib !== null ? `${rKib.toFixed(1)} KiB/s` : null,
-        writeRate: wKib !== null ? `${wKib.toFixed(1)} KiB/s` : null,
+        readRate: rate("read_kib_s") ?? rate("read_kbps"),
+        writeRate: rate("write_kib_s") ?? rate("write_kbps"),
       });
     }
     return out;
@@ -428,7 +432,8 @@
     state: string;
     tone: "ok" | "warn" | "err" | "neu";
     bitrate: string;
-    errors: number;
+    /** Errors the board reported (rx, tx, bus-off); null when it reported none. */
+    errors: number | null;
   };
 
   const isCanDevice = (d: BoardDevice) =>
@@ -456,17 +461,16 @@
         dev.name.replace(/^lemnos\./i, "").replaceAll("-", "_");
       const carrierNum = findR(["carrier"])?.number;
       const operNum = findR(["operstate"])?.number;
-      const rawState =
-        findR(["can_state", "bus_state", "state"])?.text ??
-        (carrierNum === 1 ? "up" : dev.state ?? "idle");
-      const stateLo = rawState.toLowerCase();
-      const rxErr = findR(["can_rx_errors", "rx_errors"])?.number ?? 0;
-      const txErr = findR(["can_tx_errors", "tx_errors"])?.number ?? 0;
-      const busOff = findR(["can_bus_off", "bus_off"])?.number ?? 0;
-      const busLoad = findR(["bus_load"])?.number ?? 0;
-      const rxFrames = findR(["rx_frames", "rx_packets"])?.number ?? 0;
-      const txFrames = findR(["tx_frames", "tx_packets"])?.number ?? 0;
-      const errors = Math.round(rxErr + txErr + busOff);
+      const rawState = findR(["can_state", "bus_state", "state"])?.text ?? (carrierNum === 1 ? "up" : dev.state);
+      const stateLo = (rawState ?? "").toLowerCase();
+      const rxErr = findR(["can_rx_errors", "rx_errors"])?.number ?? null;
+      const txErr = findR(["can_tx_errors", "tx_errors"])?.number ?? null;
+      const busOff = findR(["can_bus_off", "bus_off"])?.number ?? null;
+      const busLoad = findR(["bus_load"])?.number ?? null;
+      const rxFrames = findR(["rx_frames", "rx_packets"])?.number ?? null;
+      const txFrames = findR(["tx_frames", "tx_packets"])?.number ?? null;
+      const reported = [rxErr, txErr, busOff].filter((n): n is number => n !== null);
+      const errors = reported.length > 0 ? Math.round(reported.reduce((a, b) => a + b, 0)) : null;
       const isUnconnected =
         carrierNum === 0 ||
         operNum === 2 ||
@@ -478,29 +482,30 @@
       const isIdle =
         !isUnconnected &&
         busOff === 0 &&
+        busLoad !== null &&
         busLoad <= 0.01 &&
         rxFrames === 0 &&
         txFrames === 0 &&
         (stateLo.includes("passive") || stateLo.includes("active") || stateLo === "up" || stateLo === "running" || stateLo === "unknown");
 
       const displayState =
-        stateLo.includes("bus-off") || busOff > 0
+        stateLo.includes("bus-off") || (busOff ?? 0) > 0
           ? "Bus-off"
           : isUnconnected
             ? "Unconnected"
             : isIdle
               ? "Idle / No traffic"
               : stateLo.includes("warn") || stateLo.includes("passive")
-                ? rawState
+                ? (rawState ?? "—")
                 : stateLo.includes("active") || stateLo === "up" || stateLo === "running"
                   ? "Active"
-                  : rawState;
+                  : (rawState ?? "—");
       const tone: "ok" | "warn" | "err" | "neu" =
-        stateLo.includes("bus-off") || busOff > 0
+        stateLo.includes("bus-off") || (busOff ?? 0) > 0
           ? "err"
           : isUnconnected || isIdle
             ? "neu"
-            : stateLo.includes("warn") || stateLo.includes("passive") || errors > 0
+            : stateLo.includes("warn") || stateLo.includes("passive") || (errors ?? 0) > 0
               ? "warn"
               : stateLo.includes("active") || stateLo === "up" || stateLo === "running"
                 ? "ok"
@@ -518,7 +523,7 @@
         state: displayState,
         tone,
         bitrate,
-        errors: isUnconnected || isIdle ? 0 : errors,
+        errors,
       });
 
       const loadR = findR(["bus_load"]);
@@ -583,7 +588,9 @@
   /** Bytes per second per counter (`<device>:<reading>`), plus KiB/s history for bandwidth charts. */
   let rates = $state<Record<string, number>>({});
   let rateHistory = $state<Record<string, number[]>>({});
+  // `t` is when the counter last moved: the same snapshot again adds no count and no zero rate.
   const lastSeen = new Map<string, { t: number; v: number }>();
+  const RATE_STALE_MS = 10_000;
   $effect(() => {
     const now = performance.now();
     const next: Record<string, number> = {};
@@ -597,27 +604,34 @@
         if (v === null) continue;
         const key = `${dev.name}:${name}`;
         const seen = lastSeen.get(key);
-        if (seen && now - seen.t > 200) {
-          if (v >= seen.v) {
-            const bps = v > seen.v ? ((v - seen.v) * 1000) / (now - seen.t) : 0;
-            next[key] = bps;
-            if (!nextHist) nextHist = { ...prevHist };
-            const arr = prevHist[key] ? [...prevHist[key]] : [];
-            arr.push(Number((bps / 1024).toFixed(2)));
-            if (arr.length > 120) arr.shift();
-            nextHist[key] = arr;
-            moved = true;
-          }
+        if (!seen) {
           lastSeen.set(key, { t: now, v });
-        } else if (!seen) {
-          lastSeen.set(key, { t: now, v });
+          continue;
         }
+        if (v === seen.v) continue;
+        if (v > seen.v) {
+          const bps = ((v - seen.v) * 1000) / (now - seen.t);
+          next[key] = bps;
+          if (!nextHist) nextHist = { ...prevHist };
+          const arr = prevHist[key] ? [...prevHist[key]] : [];
+          arr.push(Number((bps / 1024).toFixed(2)));
+          if (arr.length > 120) arr.shift();
+          nextHist[key] = arr;
+        }
+        lastSeen.set(key, { t: now, v });
+        moved = true;
       }
     }
-    if (moved) {
-      rates = { ...untrack(() => rates), ...next };
-      if (nextHist) rateHistory = nextHist;
+    // A counter that has not moved for a while has no rate now.
+    const before = untrack(() => rates);
+    const kept: Record<string, number> = {};
+    for (const [key, bps] of Object.entries(before)) {
+      const seen = lastSeen.get(key);
+      if (!(key in next) && seen && now - seen.t <= RATE_STALE_MS) kept[key] = bps;
     }
+    const nextRates = { ...kept, ...next };
+    if (moved || Object.keys(nextRates).length !== Object.keys(before).length) rates = nextRates;
+    if (nextHist) rateHistory = nextHist;
   });
 
   const netBandwidthChart = $derived.by((): ChartGroup | null => {
@@ -669,8 +683,8 @@
     carrier: boolean | null;
     speed: number | null;
     mtu: number | null;
-    rx: { rate?: number; bytes: number | null; packets: number | null; errors: number; dropped: number };
-    tx: { rate?: number; bytes: number | null; packets: number | null; errors: number; dropped: number };
+    rx: { rate?: number; bytes: number | null; packets: number | null; errors: number | null; dropped: number | null };
+    tx: { rate?: number; bytes: number | null; packets: number | null; errors: number | null; dropped: number | null };
   };
   const netCards = $derived.by((): NetCard[] =>
     hardware
@@ -682,8 +696,8 @@
           rate: rates[`${d.name}:${dir}_bytes`],
           bytes: numberOf(d, `${dir}_bytes`),
           packets: numberOf(d, `${dir}_packets`),
-          errors: numberOf(d, `${dir}_errors`) ?? 0,
-          dropped: numberOf(d, `${dir}_dropped`) ?? 0,
+          errors: numberOf(d, `${dir}_errors`),
+          dropped: numberOf(d, `${dir}_dropped`),
         });
         return {
           id: d.name,
@@ -740,7 +754,6 @@
     const collectTriad = (
       id: string,
       title: string,
-      defaultUnit: string,
       matchAxis: (name: string) => "X" | "Y" | "Z" | null,
     ) => {
       const found = new Map<"X" | "Y" | "Z", { key: string; seed: number[]; unit: string }>();
@@ -753,7 +766,7 @@
           found.set(axis, {
             key,
             seed: r.history.length > 0 ? r.history : r.number !== null ? [r.number] : [],
-            unit: r.unit ?? defaultUnit,
+            unit: r.unit ?? "",
           });
           consumed.add(key);
         }
@@ -761,7 +774,7 @@
       if (found.size > 0) {
         const order: ("X" | "Y" | "Z")[] = ["X", "Y", "Z"];
         const series: ChartSeries[] = [];
-        let unit = defaultUnit;
+        let unit = "";
         order.forEach((ax, idx) => {
           const item = found.get(ax);
           if (item) {
@@ -773,19 +786,19 @@
       }
     };
 
-    collectTriad("accel", "Accelerometer", "m/s²", (n) => {
+    collectTriad("accel", "Accelerometer", (n) => {
       if (n === "acceleration.x" || n === "accel_x" || n === "accel.x" || n === "ax") return "X";
       if (n === "acceleration.y" || n === "accel_y" || n === "accel.y" || n === "ay") return "Y";
       if (n === "acceleration.z" || n === "accel_z" || n === "accel.z" || n === "az") return "Z";
       return null;
     });
-    collectTriad("gyro", "Gyroscope", "rad/s", (n) => {
+    collectTriad("gyro", "Gyroscope", (n) => {
       if (n === "angular_rate.x" || n === "gyro_x" || n === "gyro.x" || n === "gx") return "X";
       if (n === "angular_rate.y" || n === "gyro_y" || n === "gyro.y" || n === "gy") return "Y";
       if (n === "angular_rate.z" || n === "gyro_z" || n === "gyro.z" || n === "gz") return "Z";
       return null;
     });
-    collectTriad("mag", "Magnetometer", "µT", (n) => {
+    collectTriad("mag", "Magnetometer", (n) => {
       if (n === "magnetic_field.x" || n === "mag_x" || n === "mag.x" || n === "mx") return "X";
       if (n === "magnetic_field.y" || n === "mag_y" || n === "mag.y" || n === "my") return "Y";
       if (n === "magnetic_field.z" || n === "mag_z" || n === "mag.z" || n === "mz") return "Z";
@@ -841,23 +854,17 @@
         if (consumed.has(key) || isExcludedChart(r)) continue;
         const color = PALETTE[colorIdx++ % PALETTE.length]!;
         const rawSeed = r.history.length > 0 ? r.history : r.number !== null ? [r.number] : [];
-        const isCpuFraction =
-          r.name === "cpu_busy" &&
-          (r.unit ?? "") !== "%" &&
-          rawSeed.length > 0 &&
-          rawSeed.every((v) => v >= 0 && v <= 1.0);
-        const seed = isCpuFraction ? rawSeed.map((v) => v * 100) : rawSeed;
         const chart: ChartGroup = {
           id: key,
           title: `${devLabel} · ${r.name.replaceAll("_", " ").replaceAll(".", " ")}`,
-          unit: isCpuFraction ? "%" : (r.unit ?? ""),
+          unit: r.unit ?? "",
           warnHigh: r.warn_high,
           series: [
             {
               label: r.name.replaceAll("_", " "),
               scalarKey: key,
               color,
-              seed,
+              seed: rawSeed,
             },
           ],
         };
@@ -875,28 +882,15 @@
     return { imuCharts, computeCharts, thermalCharts, storageCharts, systemCharts };
   });
 
-  const devHealthLabel = (dev: BoardDevice) => {
-    if (isCanDevice(dev)) {
-      const busOff = dev.readings.find((r) => r.name.toLowerCase().includes("bus_off"))?.number ?? 0;
-      const h = (dev.health ?? "").toLowerCase();
-      if (busOff === 0 && (h === "degraded" || h === "" || dev.state === "off")) {
-        return "idle / unconnected";
-      }
-    }
-    return dev.health ?? dev.state ?? "reported";
-  };
+  const devHealthLabel = (dev: BoardDevice) => dev.health ?? dev.state ?? "—";
 
-  const devTone = (dev: BoardDevice) => {
-    if (isCanDevice(dev)) {
-      const busOff = dev.readings.find((r) => r.name.toLowerCase().includes("bus_off"))?.number ?? 0;
-      const h = (dev.health ?? "").toLowerCase();
-      if (busOff === 0 && (h === "degraded" || h === "" || dev.state === "off")) return "neu";
-    }
+  // A device's tone is its reported health; no health reported is neutral, not green.
+  const devTone = (dev: BoardDevice): "ok" | "warn" | "err" | "neu" => {
     const h = (dev.health ?? "").toLowerCase();
     if (h === "ok" || h === "healthy") return "ok";
     if (h === "degraded" || h === "warn" || dev.state === "retrying") return "warn";
     if (h) return "err";
-    return dev.state === "running" ? "ok" : "neu";
+    return "neu";
   };
 </script>
 
@@ -912,6 +906,7 @@
         {boardId}
         {isRaze}
         {hardware}
+        {stale}
         onCalibrate={imuCalAction ? () => invoke("Calibrate IMU", imuCalAction) : undefined}
         calibrating={Boolean(imuCalAction && busy === imuCalAction)}
       />
@@ -945,12 +940,12 @@
   {/if}
 
   <!-- Section 2: Interactive LED Ring Studio + USB Power & System Controls -->
-  {#if showRing && (detectedRing || isRaze)}
+  {#if showRing && detectedRing}
     <Lazy
       load={loadLedRingEditor}
       {boardId}
       resource={detectedRing?.resource ?? "lemnos.ring"}
-      pixelCount={detectedRing?.pixel_count ?? 16}
+      pixelCount={detectedRing?.pixel_count ?? null}
       livePixels={detectedRing?.pixels ?? null}
       liveBrightness={detectedRing?.brightness ?? null}
       liveLayer={detectedRing?.layer ?? null}
@@ -1011,11 +1006,11 @@
                 <div class="hw-subhead">
                   <Icon name="sliders" /><b>Board Controls</b>
                   <span class="sp"></span>
-                  <span class="chip neu mono">{hardware.length} drivers</span>
+                  <span class="chip neu mono">{hardware.length > 0 ? `${hardware.length} drivers` : "—"}</span>
                 </div>
                 <div class="ctrl-body" style="gap:8px">
                   <div class="faint mono" style="font-size:10.5px">
-                    {actions.length} Orion {actions.length === 1 ? "action" : "actions"} · {usbControls.length} USB {usbControls.length === 1 ? "rail" : "rails"}{detectedRing ? ` · ${detectedRing.pixel_count} LED ring` : ""}
+                    {actions ? `${actions.length} Orion ${actions.length === 1 ? "action" : "actions"}` : "— Orion actions"} · {hardware.length > 0 ? usbControls.length : "—"} USB {usbControls.length === 1 ? "rail" : "rails"}{detectedRing ? ` · ${detectedRing.pixel_count ?? "—"} LED ring` : ""}
                   </div>
                   <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
                     {#if detectedRing}
@@ -1083,7 +1078,7 @@
                 {#if powerIc.voltage !== null}<span><small class="faint">Bus</small> <b>{powerIc.voltage.toFixed(2)} V</b></span>{/if}
                 {#if powerIc.current !== null}<span><small class="faint">Current</small> <b>{powerIc.current.toFixed(2)} A</b></span>{/if}
                 {#if powerIc.power !== null}<span><small class="faint">Power</small> <b>{powerIc.power.toFixed(2)} W</b></span>{/if}
-                {#if powerIc.shunt !== null}<span><small class="faint">Shunt</small> <b>{powerIc.shunt.toFixed(2)} {powerIc.shuntUnit}</b></span>{/if}
+                {#if powerIc.shunt !== null}<span><small class="faint">Shunt</small> <b>{powerIc.shunt.toFixed(2)}{powerIc.shuntUnit ? ` ${powerIc.shuntUnit}` : ""}</b></span>{/if}
                 {#if powerIc.temp !== null}<span><small class="faint">Die</small> <b>{powerIc.temp.toFixed(1)} °C</b></span>{/if}
               </div>
             </div>
@@ -1119,7 +1114,7 @@
     <details class="hw-section hw-fold" open data-hw-group="storage">
       <summary class="hw-subhead hw-acc-sum">
         <Icon name="drive" /><b>Storage</b>
-        <span class="chip neu mono">{storageCards.length || grouped.storageCharts.length} {storageCards.length === 1 ? "volume" : "volumes"}</span>
+        <span class="chip neu mono">{storageCards.length} {storageCards.length === 1 ? "volume" : "volumes"}</span>
         <span class="sp"></span>
         <span class="faint hw-chevron">▾</span>
       </summary>
@@ -1130,7 +1125,7 @@
               <div class="ctrl-card" data-storage-card={st.id}>
                 <div class="hw-subhead">
                   <Icon name="drive" /><b>{st.label}</b>
-                  <span class="chip neu mono">{st.mount}</span>
+                  <span class="chip neu mono">{st.mount ?? "—"}</span>
                   <span class="sp"></span>
                   <span class="chip {st.pctUsed >= 88 ? 'warn' : 'ok'} mono">{st.pctUsed}% used</span>
                 </div>
@@ -1142,7 +1137,7 @@
                     <div><span class="faint">Used</span><b>{st.usedStr}</b></div>
                     <div><span class="faint">Available</span><span>{st.availStr}</span></div>
                     <div><span class="faint">Total</span><span>{st.totalStr}</span></div>
-                    <div><span class="faint">Mount</span><span>{st.mount}</span></div>
+                    <div><span class="faint">Mount</span><span>{st.mount ?? "—"}</span></div>
                     {#if st.readRate || st.writeRate}
                       <div><span class="faint">Read</span><span>{st.readRate ?? "—"}</span></div>
                       <div><span class="faint">Write</span><span>{st.writeRate ?? "—"}</span></div>
@@ -1189,7 +1184,7 @@
               <b class="mono">{bus.label}</b>
               <span class="faint mono">{bus.bitrate}</span>
               <span class="chip {bus.tone}">{bus.state}</span>
-              {#if bus.errors > 0}
+              {#if bus.errors !== null && bus.errors > 0}
                 <span class="chip warn mono">{bus.errors} err</span>
               {/if}
             </div>
@@ -1236,8 +1231,8 @@
                 <div class="port-facts">
                   <span class="faint">Received</span><span>{n.rx.bytes !== null ? fmtBytes(n.rx.bytes) : "–"} · {fmtCount(n.rx.packets)} pkts</span>
                   <span class="faint">Sent</span><span>{n.tx.bytes !== null ? fmtBytes(n.tx.bytes) : "–"} · {fmtCount(n.tx.packets)} pkts</span>
-                  <span class="faint">Errors</span><span class:warn-text={n.rx.errors + n.tx.errors > 0} data-port-errors>{n.rx.errors} in · {n.tx.errors} out</span>
-                  <span class="faint">Dropped</span><span class:warn-text={n.rx.dropped + n.tx.dropped > 0}>{n.rx.dropped} in · {n.tx.dropped} out</span>
+                  <span class="faint">Errors</span><span class:warn-text={(n.rx.errors ?? 0) + (n.tx.errors ?? 0) > 0} data-port-errors>{n.rx.errors ?? "—"} in · {n.tx.errors ?? "—"} out</span>
+                  <span class="faint">Dropped</span><span class:warn-text={(n.rx.dropped ?? 0) + (n.tx.dropped ?? 0) > 0}>{n.rx.dropped ?? "—"} in · {n.tx.dropped ?? "—"} out</span>
                   <span class="faint">Link</span><span>{n.speed ? `${n.speed} Mb/s` : "speed not given"}{n.mtu ? ` · MTU ${n.mtu}` : ""}</span>
                 </div>
               </div>
@@ -1263,7 +1258,7 @@
                     role="switch"
                     aria-checked={Boolean(ctrl.isOn)}
                     aria-label="{ctrl.label} power"
-                    disabled={!online || !!busy}
+                    disabled={!online || !!busy || ctrl.isOn === null}
                     onclick={() => toggleUsbPower(ctrl)}
                   ></button>
                 </div>
@@ -1296,7 +1291,7 @@
               <div class="ctrl-body port-body mono">
                 <div class="port-facts">
                   <span class="faint">Configured</span><span>{usbSummary.configured ?? "–"}</span>
-                  <span class="faint">Speeds</span><span>{usbSummary.superSpeed ?? 0} super · {usbSummary.highSpeed ?? 0} high · {usbSummary.fullLow ?? 0} full/low</span>
+                  <span class="faint">Speeds</span><span>{usbSummary.superSpeed ?? "—"} super · {usbSummary.highSpeed ?? "—"} high · {usbSummary.fullLow ?? "—"} full/low</span>
                   <span class="faint">Power asked</span><span>{usbSummary.maxPowerMa ?? "–"} mA</span>
                   <span class="faint">Root hubs</span><span>{usbSummary.hubs ?? "–"}</span>
                 </div>
@@ -1333,7 +1328,7 @@
   <details class="hw-section hw-fold">
     <summary class="hw-subhead" style="cursor:pointer;list-style:none">
       <b>Hardware Driver Diagnostics</b>
-      <span class="chip neu">{hardware.length} devices</span>
+      <span class="chip neu">{hardware.length || "—"} devices</span>
       <span class="sp"></span>
       <span class="faint" style="font-size:10.5px">Click to expand</span>
     </summary>
@@ -1344,7 +1339,7 @@
           <b class="ell">{dev.shown}</b>
           <span class="faint mono ell">{dev.bus ?? dev.kind ?? "—"}</span>
           <span class="chip {devTone(dev)}">{devHealthLabel(dev)}</span>
-          <span class="faint ell">{dev.health_reason ?? dev.reason ?? (dev.contracts.join(", ") || "nominal")}</span>
+          <span class="faint ell">{dev.health_reason ?? dev.reason ?? (dev.contracts.join(", ") || "—")}</span>
         </div>
       {/each}
     </div>

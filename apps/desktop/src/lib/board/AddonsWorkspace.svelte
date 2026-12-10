@@ -90,7 +90,12 @@
   async function loadList() {
     try {
       const got = await call<Item[]>("board.addon.list", { id: boardId });
-      list = Array.isArray(got) ? got : [];
+      if (!Array.isArray(got)) {
+        list = null;
+        listError = "The board's add-on list was not reported.";
+        return;
+      }
+      list = got;
       listError = "";
       if (!list.some((i) => i.name === chosen)) chosen = list[0]?.name ?? "";
     } catch (e) {
@@ -228,14 +233,15 @@
     }
     try {
       const got = await call<{ text?: string }>("board.addon.logs", { id: boardId, name, lines: 200 });
-      logs = got.text ?? "";
+      logs = typeof got.text === "string" ? got.text : "Not reported.";
     } catch (e) {
       logs = e instanceof Error ? e.message : String(e);
       logUiError("board.addon.logs", e);
     }
   }
 
-  const valueOf = (s: Setting) => (s.value === undefined || s.value === null ? s.declared.default : s.value);
+  /** The setting's value as the add-on reported it; null (not reported) is not its declared default. */
+  const valueOf = (s: Setting): unknown => (s.value === undefined ? null : s.value);
   const show = (v: unknown) => (v === null || v === undefined || v === "" ? "—" : String(v));
 </script>
 
@@ -282,7 +288,7 @@
         >
           <AddonIcon {boardId} addon={a} />
           <span class="aw-name"><b>{a.title || a.name}</b><span class="sub2 mono">{a.version}</span></span>
-          <span class="chip {STATE_TONE[a.state] ?? 'off'}" data-addon-state={a.state}>{a.state === "needs_update" ? "Needs update" : (STATE_WORDS[a.state] ?? a.state)}</span>
+          <span class="chip {online ? (STATE_TONE[a.state] ?? 'off') : 'off'}" data-addon-state={a.state}>{!online ? "—" : a.state === "needs_update" ? "Needs update" : (STATE_WORDS[a.state] ?? a.state)}</span>
         </button>
       {/each}
     </div>
@@ -293,7 +299,7 @@
       <div class="ph">
         <AddonIcon {boardId} addon={item} />
         <h2>{item.title || item.name}</h2>
-        <span class="chip {STATE_TONE[item.state] ?? 'off'}" data-addon-entry-state={item.state}>{STATE_WORDS[item.state] ?? item.state}</span>
+        <span class="chip {online ? (STATE_TONE[item.state] ?? 'off') : 'off'}" data-addon-entry-state={item.state}>{!online ? "—" : (STATE_WORDS[item.state] ?? item.state)}</span>
         <span class="grow"></span>
         <div class="aw-actions">
           {#if confirmRemove}
@@ -432,7 +438,10 @@
                 {@const d = s.declared}
                 {@const v = valueOf(s)}
                 <div class="aw-setting" data-addon-setting={d.key}>
-                  {#if d.type === "int" || d.type === "float"}
+                  {#if (d.type === "int" || d.type === "float") && v === null}
+                    <span class="aw-lbl" title={d.help ?? ""}>{d.label}</span>
+                    <span class="faint mono">Not reported</span>
+                  {:else if d.type === "int" || d.type === "float"}
                     <StudioControl
                       label={d.label}
                       help={d.help}
@@ -486,20 +495,22 @@
         </div>
 
         {#if item.page === "described" && entry?.page}
-          <AddonPage
-            boardId={boardId}
-            addon={item.name}
-            page={entry.page}
-            calls={entry.calls ?? []}
-            live={online && item.state === "running"}
-          />
+          {#key item.name}
+            <AddonPage
+              boardId={boardId}
+              addon={item.name}
+              page={entry.page}
+              calls={entry.calls ?? []}
+              live={online && item.state === "running"}
+            />
+          {/key}
           {#if item.state !== "running"}
             <Notice tone="info" text={`${item.title || item.name} is not running: its page is drawn with its controls off.`} dismissible={false} />
           {/if}
         {:else if item.page === "web"}
           <div class="aw-web" data-addon-web>
             <div class="aw-web-bar">
-              <span class="mono ell">{item.url ?? "No address: its port claim is unmet."}</span>
+              <span class="mono ell">{item.url ?? "Not reported"}</span>
               <span class="grow"></span>
               <button
                 type="button"

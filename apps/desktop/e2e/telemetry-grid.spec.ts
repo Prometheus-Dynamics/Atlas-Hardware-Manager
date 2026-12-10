@@ -78,8 +78,8 @@ test("the orientation view on a second page is live as well", async ({ app }) =>
     location.hash = "#/dashboard";
   });
   const chip = app.locator(".main [data-imu-viewer] .chip");
-  await expect(chip).toContainText("Mahony", SETTLE);
+  await expect(chip).toContainText("Tilt", SETTLE);
   await app.getByRole("button", { name: "Two", exact: true }).click();
   await expect(app.locator(".main").getByText("imu Two")).toBeVisible(SETTLE);
-  await expect(chip).toContainText("Mahony", SETTLE);
+  await expect(chip).toContainText("Tilt", SETTLE);
 });

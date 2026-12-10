@@ -16,7 +16,10 @@ test("unified Flash & Update offers GitHub Releases with Update available badge 
   await expect(app.locator('[data-stage="reconnect"]')).toContainText("Reconnect");
 
   // GitHub Releases tab shows simulated release with Update available badge & changelog.
-  await expect(app.locator("[data-update-badge]")).toContainText("Update available");
+  // A board in its boot ROM runs no version, so none is newer than it; one that runs one has an update.
+  await expect(app.locator("[data-update-badge]")).toHaveCount(0);
+  await app.getByLabel("Target device").selectOption(DEMO.running.id);
+  await expect(app.locator("[data-update-badge]")).toContainText("Update available", SETTLE);
   await expect(app.locator("[data-release]").first()).toContainText("Board OS 2026.1.0");
   await app.locator("[data-download-asset]").first().click();
   await expect(app.locator("[data-download-msg]")).toContainText("Downloaded", SETTLE);

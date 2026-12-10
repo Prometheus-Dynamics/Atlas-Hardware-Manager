@@ -212,7 +212,7 @@ export async function start() {
   let wait = 250;
   for (;;) {
     try {
-      await follow(onSnapshot, onUpdate);
+      await follow(onSnapshot, onUpdate, (lost) => (app.unreachable = lost));
       return;
     } catch (error) {
       app.unreachable = error instanceof Error ? error.message : String(error);

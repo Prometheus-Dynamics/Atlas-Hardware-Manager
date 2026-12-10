@@ -70,14 +70,15 @@
   let usingDirectMjpeg = $state(false);
 
   // Live Stream Preview Settings (`styx.set_preview` contract: fps_milli 1..=120000, max_width 16..=1920, quality 1..=100)
-  let previewFpsCap = $state<0 | 120 | 60 | 30 | 15 | 5>(0); // 0 = Uncapped
-  let previewMaxWidth = $state<1280 | 640 | 480>(640);
+  // null = not read from the board yet (or the read failed): shown as "—". 0 = Uncapped.
+  let previewFpsCap = $state<number | null>(null);
+  let previewMaxWidth = $state<number | null>(null);
   let previewQuality = $state(75);
 
   type StyxMode = {
     index: number;
-    width: number;
-    height: number;
+    width: number | null;
+    height: number | null;
     max_fps_milli: number;
     bits?: number;
     format: string;
@@ -90,7 +91,8 @@
     label: string;
     controlType: "enum" | "flag" | "range" | "text";
     wireKind: "bool" | "int" | "float" | "text";
-    value: number | boolean | string;
+    /** undefined when the board reported no value for it. */
+    value: number | boolean | string | undefined;
     auto: boolean;
     supportsAuto: boolean;
     defaultValue?: number | boolean | string;
@@ -111,7 +113,8 @@
     min?: number;
     max?: number;
     step: number;
-    value: number | boolean;
+    /** undefined when the board reported no value for it. */
+    value: number | boolean | undefined;
     defaultValue?: number | boolean;
     menu?: { value: number; label: string }[];
   };
@@ -325,8 +328,11 @@
     ) || ispDeviceControls.some((d) => d.defaultValue !== undefined),
   );
 
-  let activeModeIndex = $state<number>(0);
-  let recording = $state(false);
+  // The mode the board reports as current (null: none reported). Recording as the board reports it (null: unknown).
+  let activeModeIndex = $state<number | null>(null);
+  let recording = $state<boolean | null>(null);
+  /** Why the Styx controls could not be read (empty when they were read or not yet asked). */
+  let styxReadError = $state("");
   let note = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
   /** The camera controls' sets: what the camera last confirmed, the newest set of each, and failures. */
   const camSets = new CamSets();
@@ -394,8 +400,11 @@
   const mjpegKey = $derived(
     activeCamera ? `${boardId}|${activeCamera.id}|${candidateMjpeg ?? ""}` : "",
   );
+  // Direct MJPEG only when uncapped; a camera with no Styx preview has no cap to read, so it is not held back.
   const useDirectNow = $derived(
-    Boolean(candidateMjpeg) && directFailedFor !== mjpegKey && previewFpsCap === 0,
+    Boolean(candidateMjpeg) &&
+      directFailedFor !== mjpegKey &&
+      (previewFpsCap === 0 || (previewFpsCap === null && !hasStyxPreview)),
   );
   const isLoopbackMjpeg = $derived(
     Boolean(usingDirectMjpeg && candidateMjpeg?.startsWith("http://127.0.0.1:")),
@@ -412,12 +421,14 @@
     const pollStats = () => {
       void fetchLoopbackStreamStats(bid, cam).then((st) => {
         if (!alive || !st) return;
-        if (st.fps > 0) streamFps = Math.round(st.fps);
-        if (st.bytes > 0) frameBytes = st.bytes;
-        if (st.bytes_per_sec > 0) bytesPerSec = st.bytes_per_sec;
-        if (st.latency_ms !== null && Number.isFinite(st.latency_ms)) latencyMs = st.latency_ms;
+        streamFps = Number.isFinite(st.fps) ? Math.round(st.fps) : 0;
+        frameBytes = Number.isFinite(st.bytes) ? st.bytes : 0;
+        bytesPerSec = Number.isFinite(st.bytes_per_sec) ? st.bytes_per_sec : 0;
+        latencyMs = st.latency_ms !== null && Number.isFinite(st.latency_ms) ? st.latency_ms : null;
         if (st.width > 0 && st.height > 0) naturalRes = `${st.width}×${st.height}`;
-        if (st.active) camStatus = "live";
+        const flowing = st.active && st.fps > 0;
+        camStatus = flowing ? "live" : "waiting";
+        if (flowing) lastFrameAt = performance.now();
       });
     };
     pollStats();
@@ -428,6 +439,33 @@
     };
   });
 
+  // A stream with no frame for this long is shown as waiting (the Field3D tracking uses the same window).
+  const LIVE_STALE_MS = 2500;
+  // Time of the last frame that was live (not reactive).
+  let lastFrameAt = 0;
+
+  /** The live readings of a stream that has stopped: nothing is left on screen from it. */
+  function clearLiveReadings() {
+    camStatus = "waiting";
+    streamFps = 0;
+    latencyMs = null;
+    frameBytes = 0;
+    bytesPerSec = 0;
+  }
+
+  // A stream that goes silent drops back to waiting. A direct MJPEG keeps its connection, so only the readings go.
+  $effect(() => {
+    if (!activeCamKey) return;
+    const timer = window.setInterval(() => {
+      if (camStatus !== "live" || lastFrameAt === 0) return;
+      if (performance.now() - lastFrameAt <= LIVE_STALE_MS) return;
+      lastFrameAt = 0;
+      clearLiveReadings();
+      if (!usingDirectMjpeg) camSrc = null;
+    }, 500);
+    return () => clearInterval(timer);
+  });
+
   const activeCamKey = $derived(
     activeCamera
       ? `${boardId}|${activeCamera.id}|${activeCamera.kind === "http" ? activeCamera.url : activeCamera.topic}|${previewFpsCap}|${useDirectNow ? "direct" : "poll"}|${streamNonce}`
@@ -436,25 +474,18 @@
   const displaySrc = $derived(paused ? frozenSrc : camSrc);
 
   // Format bandwidth cleanly as MB/s + Mbps (preferring live Styx 560386af telemetry when available)
+  // The board's own figures when it reports them (a zero is a zero); else the stream's measured ones.
   const effectiveBytesPerSec = $derived(
-    styxPreviewStats?.bytesPerSec !== undefined && styxPreviewStats.bytesPerSec > 0
-      ? styxPreviewStats.bytesPerSec
-      : bytesPerSec,
+    styxPreviewStats?.bytesPerSec !== undefined ? styxPreviewStats.bytesPerSec : bytesPerSec,
   );
   const effectiveMbps = $derived(
-    styxPreviewStats?.mbps !== undefined && styxPreviewStats.mbps > 0
-      ? styxPreviewStats.mbps
-      : (effectiveBytesPerSec * 8) / 1_000_000,
+    styxPreviewStats?.mbps !== undefined ? styxPreviewStats.mbps : (effectiveBytesPerSec * 8) / 1_000_000,
   );
   const effectiveFps = $derived(
-    styxPreviewStats?.achievedFps !== undefined && styxPreviewStats.achievedFps > 0
-      ? Math.round(styxPreviewStats.achievedFps)
-      : streamFps,
+    styxPreviewStats?.achievedFps !== undefined ? Math.round(styxPreviewStats.achievedFps) : streamFps,
   );
   const effectiveFrameBytes = $derived(
-    styxPreviewStats?.avgFrameBytes !== undefined && styxPreviewStats.avgFrameBytes > 0
-      ? styxPreviewStats.avgFrameBytes
-      : frameBytes,
+    styxPreviewStats?.avgFrameBytes !== undefined ? styxPreviewStats.avgFrameBytes : frameBytes,
   );
   const bandwidthText = $derived.by(() => {
     if (effectiveBytesPerSec <= 0) return "";
@@ -468,44 +499,44 @@
       const raw = await call<string>("board.action", { id: bid, action: "styx.list" });
       if (bid !== boardId || target !== styxTargetId) return;
       const match: any = styxListEntries(tryJson(raw)).find((entry: any) => entry?.id === target) ?? null;
-      if (match && typeof match === "object") {
-        const bps =
-          typeof match.preview_bytes_per_sec === "number" && Number.isFinite(match.preview_bytes_per_sec)
-            ? match.preview_bytes_per_sec
-            : undefined;
-        const mbps =
-          typeof match.preview_mbps === "number" && Number.isFinite(match.preview_mbps)
-            ? match.preview_mbps
-            : undefined;
-        const avgB =
-          typeof match.preview_avg_frame_bytes === "number" && Number.isFinite(match.preview_avg_frame_bytes)
-            ? match.preview_avg_frame_bytes
-            : undefined;
-        const fps =
-          typeof match.preview_achieved_fps === "number" && Number.isFinite(match.preview_achieved_fps)
-            ? match.preview_achieved_fps
-            : undefined;
-        const encUs =
-          typeof match.preview_encode_us === "number" && Number.isFinite(match.preview_encode_us)
-            ? match.preview_encode_us
-            : undefined;
-        const viewers =
-          typeof match.preview_viewers === "number" && Number.isFinite(match.preview_viewers)
-            ? match.preview_viewers
-            : undefined;
-        if (bps !== undefined || mbps !== undefined || fps !== undefined || avgB !== undefined) {
-          styxPreviewStats = {
-            bytesPerSec: bps,
-            mbps,
-            avgFrameBytes: avgB,
-            achievedFps: fps,
-            encodeUs: encUs,
-            viewers,
-          };
-        }
+      if (!match || typeof match !== "object") {
+        styxPreviewStats = null;
+        recording = null;
+        return;
       }
+      recording = typeof match.recording === "boolean" ? match.recording : null;
+      const bps =
+        typeof match.preview_bytes_per_sec === "number" && Number.isFinite(match.preview_bytes_per_sec)
+          ? match.preview_bytes_per_sec
+          : undefined;
+      const mbps =
+        typeof match.preview_mbps === "number" && Number.isFinite(match.preview_mbps)
+          ? match.preview_mbps
+          : undefined;
+      const avgB =
+        typeof match.preview_avg_frame_bytes === "number" && Number.isFinite(match.preview_avg_frame_bytes)
+          ? match.preview_avg_frame_bytes
+          : undefined;
+      const fps =
+        typeof match.preview_achieved_fps === "number" && Number.isFinite(match.preview_achieved_fps)
+          ? match.preview_achieved_fps
+          : undefined;
+      const encUs =
+        typeof match.preview_encode_us === "number" && Number.isFinite(match.preview_encode_us)
+          ? match.preview_encode_us
+          : undefined;
+      const viewers =
+        typeof match.preview_viewers === "number" && Number.isFinite(match.preview_viewers)
+          ? match.preview_viewers
+          : undefined;
+      styxPreviewStats =
+        bps !== undefined || mbps !== undefined || fps !== undefined || avgB !== undefined
+          ? { bytesPerSec: bps, mbps, avgFrameBytes: avgB, achievedFps: fps, encodeUs: encUs, viewers }
+          : null;
     } catch {
-      // Optional live stats poll
+      // Optional live stats poll: a failed read leaves no numbers on screen.
+      styxPreviewStats = null;
+      recording = null;
     }
   }
 
@@ -551,6 +582,11 @@
         // Detach live MJPEG URL immediately so the browser closes the TCP stream on Pause.
         camSrc = null;
       }
+      if (!isOnline) {
+        camSrc = null;
+        naturalRes = "";
+      }
+      if (!isOnline || isPaused) clearLiveReadings();
       return;
     }
     const cam = untrack(() => activeCamera);
@@ -562,16 +598,13 @@
       const sep = directUrl.includes("?") ? "&" : "?";
       camSrc = streamNonce > 0 ? `${directUrl}${sep}_t=${streamNonce}` : directUrl;
       camStatus = "waiting";
-      // Probe one frame size in background once to estimate direct MJPEG bandwidth if frameBytes is 0.
+      // One frame's size, read once in the background: the bytes of a frame, not a rate (no fps is assumed).
       void call<{ bytes?: number } | null>(
         "board.camera.frame",
         cam.kind === "http" ? { id: bid, url: cam.url } : { id: bid, topic: cam.topic, field: cam.field },
       )
         .then((res) => {
-          if (res?.bytes && res.bytes > 0) {
-            frameBytes = res.bytes;
-            if (bytesPerSec === 0) bytesPerSec = res.bytes * 30;
-          }
+          if (res?.bytes && res.bytes > 0) frameBytes = res.bytes;
         })
         .catch(() => {});
       return () => {
@@ -580,17 +613,19 @@
     }
 
     usingDirectMjpeg = false;
-    const intervalMs = cap === 0 ? 0 : Math.max(4, Math.round(1000 / cap));
+    // Unknown or uncapped: no artificial gap between frames.
+    const intervalMs = cap === null || cap === 0 ? 0 : Math.max(4, Math.round(1000 / cap));
     return startCameraStream(
       bid,
       cam,
       (u) => {
-        if (u.src) camSrc = u.src;
+        camSrc = u.src || null;
         streamFps = u.fps;
         latencyMs = u.latencyMs;
         frameBytes = u.bytes;
         bytesPerSec = u.bytesPerSec;
         camStatus = u.status;
+        if (u.status === "live") lastFrameAt = performance.now();
       },
       { intervalMs },
     );
@@ -619,6 +654,7 @@
     const mayHaveStyx = untrack(() => hasStyxControls || hasStyxModes || hasStyxPreview);
     if (!mayHaveStyx) {
       styxModes = [];
+      activeModeIndex = null;
       styxStandardControls = [];
       styxDeviceControls = [];
       styxLoaded = false;
@@ -626,6 +662,8 @@
     }
     styxLoadedFor = camKey;
     styxLoading = true;
+    styxReadError = "";
+    recording = null;
     const prevAct = untrack(() => previewActionName);
     const targetId = untrack(() => styxTargetId);
 
@@ -633,8 +671,10 @@
       try {
         const camArg = JSON.stringify({ camera: targetId });
 
-        // 1. Live preview config
+        // 1. Live preview config (nothing shown from the last camera until this camera's own answer)
         if (prevAct) {
+          previewFpsCap = null;
+          previewMaxWidth = null;
           try {
             const raw = await call<string>("board.action", {
               id: boardId,
@@ -643,16 +683,12 @@
             });
             const parsed = tryJson(raw);
             if (parsed && typeof parsed === "object") {
-              if (typeof parsed.fps_milli === "number") {
+              if (typeof parsed.fps_milli === "number" && Number.isFinite(parsed.fps_milli)) {
                 const fps = Math.round(parsed.fps_milli / 1000);
-                if (fps >= 120) previewFpsCap = 0;
-                else if (fps >= 60) previewFpsCap = 60;
-                else if (fps >= 30) previewFpsCap = 30;
-                else if (fps >= 15) previewFpsCap = 15;
-                else previewFpsCap = 5;
+                previewFpsCap = fps >= 120 ? 0 : fps;
               }
-              if (typeof parsed.max_width === "number") {
-                previewMaxWidth = parsed.max_width >= 1000 ? 1280 : parsed.max_width >= 560 ? 640 : 480;
+              if (typeof parsed.max_width === "number" && Number.isFinite(parsed.max_width)) {
+                previewMaxWidth = parsed.max_width;
               }
               if (typeof parsed.quality === "number") {
                 previewQuality = Math.max(1, Math.min(100, Math.round(parsed.quality)));
@@ -677,8 +713,8 @@
               ? parsed.modes
               : [];
           const mapped: StyxMode[] = rawModes.map((m, idx) => {
-            const width = Number(m.width ?? 0);
-            const height = Number(m.height ?? 0);
+            const width = m.width === undefined || m.width === null || !Number.isFinite(Number(m.width)) ? null : Number(m.width);
+            const height = m.height === undefined || m.height === null || !Number.isFinite(Number(m.height)) ? null : Number(m.height);
             const maxFpsMilli = Number(m.max_fps_milli ?? (m.fps ? m.fps * 1000 : 0));
             const fpsText = maxFpsMilli > 0 ? `${(maxFpsMilli / 1000).toFixed(maxFpsMilli % 1000 === 0 ? 0 : 1)} FPS` : "";
             const fmt = String(m.format ?? "");
@@ -686,7 +722,7 @@
             const label =
               typeof m === "string"
                 ? m
-                : `${width}×${height}${fpsText ? ` @ ${fpsText}` : ""}${fmt ? ` (${fmt}${bits ? ` ${bits}` : ""})` : ""}`;
+                : `${width ?? "—"}×${height ?? "—"}${fpsText ? ` @ ${fpsText}` : ""}${fmt ? ` (${fmt}${bits ? ` ${bits}` : ""})` : ""}`;
             return {
               index: typeof m.index === "number" ? m.index : idx,
               width,
@@ -699,10 +735,13 @@
             };
           });
           styxModes = mapped;
-          const cur = mapped.find((m) => m.current) ?? mapped[0];
-          if (cur) activeModeIndex = cur.index;
-        } catch {
+          // The mode the board says is current; none is selected when it says none.
+          const cur = mapped.find((m) => m.current);
+          activeModeIndex = cur ? cur.index : null;
+        } catch (e) {
           styxModes = [];
+          activeModeIndex = null;
+          styxReadError = e instanceof Error ? e.message : String(e);
         }
 
         // 3. Real Styx standard + device controls (`styx.controls`)
@@ -828,18 +867,27 @@
                 wireKind = "int";
               }
 
-              let value: number | boolean | string;
+              // Only what the board reported: undefined when it reported no current value (the page shows "—").
+              let value: number | boolean | string | undefined;
               let defaultValue: number | boolean | string | undefined;
               let supportsAuto = false;
               let autoFlag = false;
 
               if (controlType === "enum" && options) {
                 const autoOption = options.find((o) => o.toLowerCase() === "auto");
+                const held = valScalar ?? effScalar ?? defScalar;
                 const rawStr =
                   isAuto && autoOption
                     ? autoOption
-                    : String(flagAsOption(options, valScalar ?? effScalar ?? defScalar) ?? options[0]);
-                value = options.includes(rawStr) ? rawStr : (options.find((o) => o.toLowerCase() === rawStr.toLowerCase()) ?? rawStr);
+                    : held === undefined
+                      ? undefined
+                      : String(flagAsOption(options, held));
+                value =
+                  rawStr === undefined
+                    ? undefined
+                    : options.includes(rawStr)
+                      ? rawStr
+                      : (options.find((o) => o.toLowerCase() === rawStr.toLowerCase()) ?? rawStr);
                 if (defKind === "auto" && autoOption) {
                   defaultValue = autoOption;
                 } else if (defScalar !== undefined) {
@@ -851,29 +899,23 @@
                   autoFlag = true;
                 }
               } else if (controlType === "flag") {
-                value = Boolean(valScalar ?? effScalar ?? defScalar ?? false);
+                const held = valScalar ?? effScalar ?? defScalar;
+                value = held === undefined ? undefined : Boolean(held);
                 if (typeof defScalar === "boolean") defaultValue = defScalar;
               } else if (controlType === "range") {
-                const dec = decimalsForStep(step);
-                const mid =
-                  min !== undefined && max !== undefined
-                    ? Number(((min + max) / 2).toFixed(dec))
-                    : 0;
                 const defNum = toFiniteNumber(defScalar);
                 const effNum = toFiniteNumber(effScalar);
                 const valNum = toFiniteNumber(valScalar);
-                // NEVER produce NaN: when Auto (value absent), seed manual slider from default -> effective -> midpoint -> 0.
-                const resolvedNum = isAuto
-                  ? (defNum ?? effNum ?? mid ?? 0)
-                  : (valNum ?? defNum ?? effNum ?? mid ?? 0);
-                value = Number.isFinite(resolvedNum) ? resolvedNum : 0;
+                // On Auto the board holds no number: none is shown (the Auto pill says so).
+                value = isAuto ? undefined : (valNum ?? effNum);
                 defaultValue = defNum;
                 autoFlag = isAuto;
                 // Offered on a control of the auto|manual shape that Styx marks `auto` (exposure stays offerable once
                 // set manual), never on a text or flag value.
                 supportsAuto = isAuto || defKind === "auto" || (c.auto === true && valKind === "manual");
               } else {
-                value = String(valScalar ?? effScalar ?? defScalar ?? "");
+                const held = valScalar ?? effScalar ?? defScalar;
+                value = held === undefined ? undefined : String(held);
                 if (defScalar !== undefined) defaultValue = String(defScalar);
               }
 
@@ -918,8 +960,8 @@
                     : toFiniteNumber(dDefScalar);
               const dVal =
                 kind === "bool"
-                  ? Boolean(dValScalar ?? dDefScalar ?? false)
-                  : (toFiniteNumber(dValScalar) ?? toFiniteNumber(dDefScalar) ?? dMin ?? 0);
+                  ? dValScalar === undefined ? undefined : Boolean(dValScalar)
+                  : toFiniteNumber(dValScalar);
 
               devList.push({
                 id: idNum,
@@ -965,20 +1007,21 @@
           styxStandardControls = stdList;
           styxDeviceControls = devList;
           camSets.reset([
-            ...stdList.map((c): [string, { value: number | boolean | string; auto: boolean }] => [
+            ...stdList.map((c): [string, { value: number | boolean | string | undefined; auto: boolean }] => [
               c.name,
               { value: c.value, auto: c.auto },
             ]),
-            ...devList.map((d): [string, { value: number | boolean | string; auto: boolean }] => [
+            ...devList.map((d): [string, { value: number | boolean | string | undefined; auto: boolean }] => [
               `dev:${d.id}`,
               { value: d.value, auto: false },
             ]),
           ]);
           styxLoaded = stdList.length > 0 || devList.length > 0 || styxModes.length > 0;
-        } catch {
+        } catch (e) {
           styxStandardControls = [];
           styxDeviceControls = [];
           styxLoaded = styxModes.length > 0;
+          styxReadError = e instanceof Error ? e.message : String(e);
         }
       } finally {
         styxLoading = false;
@@ -1011,13 +1054,19 @@
     }
   }
 
-  function selectPreviewFps(cap: 0 | 120 | 60 | 30 | 15 | 5) {
+  const previewWidthChoices = $derived(
+    previewMaxWidth !== null && ![480, 640, 1280].includes(previewMaxWidth)
+      ? [480, 640, 1280, previewMaxWidth].sort((a, b) => a - b)
+      : [480, 640, 1280],
+  );
+
+  function selectPreviewFps(cap: number) {
     previewFpsCap = cap;
     const fpsMilli = cap === 0 ? 120000 : cap * 1000;
     void pushPreview({ fps_milli: fpsMilli });
   }
 
-  function selectPreviewWidth(w: 1280 | 640 | 480) {
+  function selectPreviewWidth(w: number) {
     previewMaxWidth = w;
     void pushPreview({ max_width: w });
   }
@@ -1173,7 +1222,8 @@
     if (ctl.access === "ro") return;
     if (ctl.auto) {
       ctl.auto = false;
-      const numVal = toFiniteNumber(ctl.value) ?? ctl.min ?? 0;
+      // The manual value to start from: the one the board holds, else its default, else the sensor's floor.
+      const numVal = toFiniteNumber(ctl.value) ?? toFiniteNumber(ctl.defaultValue) ?? ctl.min ?? 0;
       ctl.value = numVal;
       await pushStandardControl(ctl, numVal);
     } else {
@@ -1267,9 +1317,13 @@
   }
 
   async function switchMode(modeIdx: number) {
+    const before = activeModeIndex;
     activeModeIndex = modeIdx;
     const chosen = styxModes.find((m) => m.index === modeIdx);
-    if (!online || !chosen) return;
+    if (!online || !chosen || chosen.width === null || chosen.height === null) {
+      activeModeIndex = before;
+      return;
+    }
     try {
       await call("board.action", {
         id: boardId,
@@ -1284,6 +1338,8 @@
       });
       note = { tone: "ok", text: `Switched ${styxTargetId} → ${chosen.label}` };
     } catch (e) {
+      // The mode the camera still has is the one selected.
+      activeModeIndex = before;
       note = { tone: "err", text: e instanceof Error ? e.message : String(e) };
     }
   }
@@ -1291,17 +1347,21 @@
   async function toggleRecord() {
     if (!online || !activeCamera) return;
     if (hasStyxRecord) {
+      const starting = recording !== true;
       try {
         await call("board.action", {
           id: boardId,
-          action: recording ? "styx.record.stop" : "styx.record.start",
+          action: starting ? "styx.record.start" : "styx.record.stop",
           args: JSON.stringify({ camera: styxTargetId }),
         });
-        recording = !recording;
         note = {
           tone: "ok",
-          text: recording ? `Recording ${styxTargetId} on board…` : "Recording stopped and saved on board.",
+          text: starting ? `Recording ${styxTargetId} on board…` : "Recording stopped and saved on board.",
         };
+        // The button follows the board's own state, read back, not this click.
+        const bid = boardId;
+        const target = styxTargetId;
+        window.setTimeout(() => void fetchStyxStats(bid, target), 350);
       } catch (e) {
         note = { tone: "err", text: e instanceof Error ? e.message : String(e) };
       }
@@ -1318,6 +1378,7 @@
     streamFps = 0;
     latencyMs = null;
     styxPreviewStats = null;
+    recording = null;
     styxLoadedFor = "";
     streamNonce += 1;
   }
@@ -1443,7 +1504,7 @@
           class="sel mono cam-enum-sel"
           aria-label={ctl.label}
           disabled={ctl.access === "ro"}
-          value={String(ctl.value)}
+          value={ctl.value === undefined ? "" : String(ctl.value)}
           onchange={(e) => {
             const v = (e.currentTarget as HTMLSelectElement).value;
             ctl.value = v;
@@ -1451,6 +1512,9 @@
             void pushStandardControl(ctl, v);
           }}
         >
+          {#if ctl.value === undefined}
+            <option value="" disabled>—</option>
+          {/if}
           {#each ctl.options as opt (opt)}
             <option value={opt}>{opt}</option>
           {/each}
@@ -1474,7 +1538,7 @@
       <label class="chk" style="flex:1;min-width:0">
         <input
           type="checkbox"
-          checked={Boolean(ctl.value)}
+          checked={ctl.value === true}
           disabled={ctl.access === "ro"}
           onchange={(e) => {
             const v = (e.currentTarget as HTMLInputElement).checked;
@@ -1483,6 +1547,7 @@
           }}
         />
         <span class="ell">{ctl.label}</span>
+        {#if ctl.value === undefined}<span class="faint mono">—</span>{/if}
       </label>
       <div class="rst-slot">
         <button
@@ -1505,7 +1570,8 @@
           class="inp mono"
           style="width:124px"
           disabled={ctl.access === "ro"}
-          value={String(ctl.value)}
+          value={ctl.value === undefined ? "" : String(ctl.value)}
+          placeholder={ctl.value === undefined ? "—" : undefined}
           onchange={(e) => {
             const v = (e.currentTarget as HTMLInputElement).value;
             ctl.value = v;
@@ -1536,7 +1602,8 @@
           inputmode="decimal"
           aria-label={ctl.label}
           disabled={ctl.access === "ro"}
-          value={String(ctl.value)}
+          value={ctl.value === undefined ? "" : String(ctl.value)}
+          placeholder={ctl.value === undefined ? "—" : undefined}
           onchange={(e) => {
             const v = Number((e.currentTarget as HTMLInputElement).value);
             if (!Number.isFinite(v)) return;
@@ -1549,7 +1616,7 @@
       <span class="chip mono">no range from the board</span>
     </div>
   {:else}
-    {@const safeNum = toFiniteNumber(ctl.value) ?? ctl.min}
+    {@const safeNum = toFiniteNumber(ctl.value) ?? null}
     {@const safeMin = ctl.min}
     {@const safeMax = ctl.max}
     <div class="ctl-card ctl-range-block" class:ctl-auto-active={ctl.auto}>
@@ -1617,7 +1684,7 @@
       <label class="chk" style="flex:1;min-width:0">
         <input
           type="checkbox"
-          checked={Boolean(dctl.value)}
+          checked={dctl.value === true}
           onchange={(e) => {
             const v = (e.currentTarget as HTMLInputElement).checked;
             dctl.value = v;
@@ -1625,6 +1692,7 @@
           }}
         />
         <span class="ell">{dctl.name}</span>
+        {#if dctl.value === undefined}<span class="faint mono">—</span>{/if}
       </label>
       <div class="rst-slot">
         <button
@@ -1645,13 +1713,16 @@
         <span class="ell">{dctl.name}</span>
         <select
           class="sel mono cam-enum-sel"
-          value={toFiniteNumber(dctl.value) ?? dctl.menu[0]?.value ?? 0}
+          value={toFiniteNumber(dctl.value) ?? ""}
           onchange={(e) => {
             const v = Number((e.currentTarget as HTMLSelectElement).value);
             dctl.value = v;
             void pushDeviceControl(dctl, v);
           }}
         >
+          {#if toFiniteNumber(dctl.value) === undefined}
+            <option value="" disabled>—</option>
+          {/if}
           {#each dctl.menu as opt (opt.value)}
             <option value={opt.value}>{opt.label}</option>
           {/each}
@@ -1671,7 +1742,7 @@
       </div>
     </div>
   {:else}
-    {@const safeNum = toFiniteNumber(dctl.value) ?? dctl.min ?? 0}
+    {@const safeNum = toFiniteNumber(dctl.value) ?? null}
     <div class="ctl-card ctl-range-block">
       <div class="ctl-slider-row">
         <div style="flex:1;min-width:0">
@@ -1809,11 +1880,11 @@
           {#if hasStyxRecord}
             <button
               type="button"
-              class="btn sm {recording ? 'danger' : ''}"
+              class="btn sm {recording === true ? 'danger' : ''}"
               disabled={!online}
               onclick={toggleRecord}
             >
-              {recording ? "■ Stop" : "● Rec"}
+              {recording === true ? "■ Stop" : "● Rec"}
             </button>
           {/if}
         </div>
@@ -1961,29 +2032,32 @@
                 <select
                   class="sel mono cam-mini-sel"
                   aria-label="Stream FPS limit"
-                  value={previewFpsCap}
-                  onchange={(e) =>
-                    selectPreviewFps(
-                      Number((e.currentTarget as HTMLSelectElement).value) as 0 | 120 | 60 | 30 | 15 | 5,
-                    )}
+                  value={previewFpsCap ?? ""}
+                  onchange={(e) => selectPreviewFps(Number((e.currentTarget as HTMLSelectElement).value))}
                 >
+                  {#if previewFpsCap === null}
+                    <option value="" disabled>—</option>
+                  {/if}
                   <option value={0}>Uncapped (Max FPS)</option>
                   <option value={120}>120 FPS</option>
                   <option value={60}>60 FPS</option>
                   <option value={30}>30 FPS</option>
                   <option value={15}>15 FPS</option>
                   <option value={5}>5 FPS</option>
+                  {#if previewFpsCap !== null && ![0, 120, 60, 30, 15, 5].includes(previewFpsCap)}
+                    <option value={previewFpsCap}>{previewFpsCap} FPS</option>
+                  {/if}
                 </select>
               </label>
 
               <div class="row-sel">
                 <span>Preview Width <HelpTip text="Live preview max width pushed via styx.set_preview (16..1920 px)." /></span>
                 <div class="seg-mini">
-                  {#each [480, 640, 1280] as w (w)}
+                  {#each previewWidthChoices as w (w)}
                     <button
                       type="button"
                       class="btn sm {previewMaxWidth === w ? 'pri' : 'quiet'}"
-                      onclick={() => selectPreviewWidth(w as 1280 | 640 | 480)}
+                      onclick={() => selectPreviewWidth(w)}
                     >{w}p</button>
                   {/each}
                 </div>
@@ -2124,9 +2198,13 @@
         {/if}
 
         {#if !styxLoading && styxStandardControls.length === 0 && styxDeviceControls.length === 0 && styxModes.length === 0}
-          <div class="note info" style="font-size:11px;line-height:1.45">
-            This camera stream does not expose Styx ISP controls over Orion. Live preview, snapshot, and pop-out streaming remain active.
-          </div>
+          {#if styxReadError}
+            <Notice tone="err" text={`Could not read the Styx controls: ${styxReadError}`} />
+          {:else}
+            <div class="note info" style="font-size:11px;line-height:1.45">
+              This camera stream does not expose Styx ISP controls over Orion. Live preview, snapshot, and pop-out streaming remain active.
+            </div>
+          {/if}
         {/if}
       {/if}
     </div>

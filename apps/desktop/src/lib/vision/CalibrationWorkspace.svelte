@@ -97,15 +97,24 @@
   let chassisW = $state(0.76);
   let bumperH = $state(0.13);
   let wheelbase = $state(0.62);
-  let mountX = $state(0.3);
-  let mountY = $state(0.16);
-  let mountZ = $state(0.36);
-  let rollDeg = $state(0);
-  let pitchDeg = $state(-14);
-  let yawDeg = $state(0);
+  // The mount is unknown (null) until the board reports it or the user edits it.
+  let mountX = $state<number | null>(null);
+  let mountY = $state<number | null>(null);
+  let mountZ = $state<number | null>(null);
+  let rollDeg = $state<number | null>(null);
+  let pitchDeg = $state<number | null>(null);
+  let yawDeg = $state<number | null>(null);
   let gizmoMode = $state<"translate" | "rotate">("translate");
-  let saveStatus = $state<"idle" | "saved">("saved");
+  let saveStatus = $state<"idle" | "saved">("idle");
   let loadedMountKey = "";
+
+  /** The six mount values, or null while any of them is unknown. */
+  function knownMount() {
+    if (mountX === null || mountY === null || mountZ === null || rollDeg === null || pitchDeg === null || yawDeg === null) {
+      return null;
+    }
+    return { mountX, mountY, mountZ, rollDeg, pitchDeg, yawDeg };
+  }
 
   $effect(() => {
     const key = MOUNT_KEY;
@@ -132,36 +141,26 @@
     }
   });
 
+  /** Stores the page's values. The mount is stored only when all of it is known, so a stored mount is never partial. */
   function persistMount() {
-    const payload: MountState = {
-      bumperColor,
-      chassisL,
-      chassisW,
-      bumperH,
-      wheelbase,
-      mountX,
-      mountY,
-      mountZ,
-      rollDeg,
-      pitchDeg,
-      yawDeg,
-    };
+    const mount = knownMount();
+    const payload: Partial<MountState> = { bumperColor, chassisL, chassisW, bumperH, wheelbase, ...mount };
     try {
       localStorage.setItem(MOUNT_KEY, JSON.stringify(payload));
       setRobotChassis({ chassisL, chassisW, bumperH, wheelbase, bumperColor });
-      if (boardId && styxId) {
+      if (boardId && styxId && mount) {
         upsertRigEntry({
           boardId,
           boardName,
           cameraId: styxId,
           label: `${boardName} · ${styxId}`,
           kind: boardId.toLowerCase().includes("raze") ? "raze" : boardId.toLowerCase().includes("esp32") ? "esp32" : "other",
-          forward: mountX,
-          left: mountY,
-          up: mountZ,
-          turn: yawDeg,
-          tilt: -pitchDeg,
-          roll: rollDeg,
+          forward: mount.mountX,
+          left: mount.mountY,
+          up: mount.mountZ,
+          turn: mount.yawDeg,
+          tilt: -mount.pitchDeg,
+          roll: mount.rollDeg,
           linked: true,
         });
       }
@@ -171,30 +170,22 @@
     }
   }
 
-  $effect(() => {
-    void bumperColor;
-    void chassisL;
-    void chassisW;
-    void bumperH;
-    void wheelbase;
-    void mountX;
-    void mountY;
-    void mountZ;
-    void rollDeg;
-    void pitchDeg;
-    void yawDeg;
-    if (prefs.autoSaveMounts) {
-      untrack(() => persistMount());
-    } else {
-      saveStatus = "idle";
-    }
-  });
+  /** A user edit: saved when the auto-save setting is on (never for the defaults or the board's own answer). */
+  function userEdited() {
+    if (mountState === "kept" || mountState === "none" || mountState === "unknown") mountState = "changed";
+    if (prefs.autoSaveMounts) persistMount();
+    else saveStatus = "idle";
+  }
 
   const dispLen = (m: number) => {
     const v = metersToUnit(m, prefs.unitLength);
     return Number(v.toFixed(prefs.unitLength === "mm" ? 1 : prefs.unitLength === "in" ? 2 : 3));
   };
   const parseLen = (v: number) => unitToMeters(v, prefs.unitLength);
+  /** A mount value for the HUD: "—" while the board has not given it. */
+  const mountText = (m: number | null) => (m === null ? "—" : String(dispLen(m)));
+  /** A mount value for an input: empty (its placeholder shows "—") while unknown. */
+  const mountField = (m: number | null) => (m === null ? "" : dispLen(m));
   const lenStep = $derived(prefs.unitLength === "mm" ? 5 : prefs.unitLength === "in" ? 0.25 : 0.005);
 
   let hostEl = $state<HTMLDivElement | null>(null);
@@ -388,30 +379,20 @@
 
   const selectedFrame = $derived(frames.find((f) => f.id === selectedFrameId) ?? frames[0] ?? null);
 
-  let solved = $state({
-    width: 1280,
-    height: 800,
-    rmsPx: 0,
-    fx: 1000,
-    fy: 1000,
-    cx: 640,
-    cy: 400,
-    k1: 0,
-    k2: 0,
-    p1: 0,
-    p2: 0,
-    k3: 0,
-  });
+  /** The calibration the page draws (the board's, shown below); null until there is one. Its coefficients a lens
+   *  does not have are 0 here: the lens model's own zero, not a reading. */
+  type Solved = { width: number; height: number; fx: number; fy: number; cx: number; cy: number; k1: number; k2: number; p1: number; p2: number; k3: number };
+  let solved = $state<Solved | null>(null);
+  /** The size shown for the calibration, or "—". */
+  const sizeText = $derived(solved ? `${solved.width}×${solved.height}` : "—");
 
   // True camera sensor aspect ratio & proportional backing resolution for ALL Verify canvases (ZERO stretched squares!)
   const VERIFY_FRAME_ASPECT = 16 / 10;
-  const camAspect = $derived(Math.max(0.25, solved.width / Math.max(1, solved.height)));
-  const verifyCanvasW = $derived(
-    solved.width >= solved.height ? 640 : Math.max(120, Math.round(640 * camAspect)),
-  );
-  const verifyCanvasH = $derived(
-    solved.width >= solved.height ? Math.max(120, Math.round(640 / camAspect)) : 640,
-  );
+  const camAspect = $derived(solved ? Math.max(0.25, solved.width / Math.max(1, solved.height)) : VERIFY_FRAME_ASPECT);
+  const camAspectCss = $derived(solved ? `${solved.width} / ${solved.height}` : "16 / 10");
+  const camLandscape = $derived(!solved || solved.width >= solved.height);
+  const verifyCanvasW = $derived(camLandscape ? 640 : Math.max(120, Math.round(640 * camAspect)));
+  const verifyCanvasH = $derived(camLandscape ? Math.max(120, Math.round(640 / camAspect)) : 640);
   // Exact CSS width percentage inside the 16:10 letterbox frame so `<canvas>` ALWAYS uses
   // `width + height: auto + aspect-ratio` (never `height: 100%` inside a flex container!).
   const verifyCanvasWidthPct = $derived(
@@ -497,13 +478,15 @@
   const words = (e: unknown) => (e instanceof Error ? e.message : String(e));
   const ask = <T,>(name: string, args: Record<string, unknown> = {}) => call<T>(`board.calibration.${name}`, { id: boardId, ...args });
 
-  /** Whether the board has the calibration calls: not asked yet, no, or yes. */
-  let offered = $state<"asking" | "none" | "yes">("asking");
+  /** Whether the board has the calibration calls: not asked yet, no, yes, or the board did not answer. */
+  let offered = $state<"asking" | "none" | "yes" | "unknown">("asking");
   let session = $state<{ id: string; width?: number; height?: number; target: string } | null>(null);
   let liveFrame = $state<EFrame | null>(null);
   let result = $state<Result | null>(null);
   /** The calibration the board keeps for the camera's current size (`calibration.get`), null when none. */
   let savedCalibration = $state<unknown | null>(null);
+  /** Whether the board has answered for the size (kept or none); false while asking or when the call failed. */
+  let savedKnown = $state(false);
   let busy = $state(false);
   let kept = $state<KeptView[]>([]);
   /** View IDs already dropped in the active session so an in-flight topic frame from before `drop_views` cannot resurrect them. */
@@ -588,7 +571,9 @@
         takeResult(answer.result);
       } catch (e) {
         if (board !== boardId) return;
-        offered = words(e).includes(NOT_OFFERED) ? "none" : "yes";
+        const text = words(e);
+        // No session running is an answer: the calls are there.
+        offered = text.includes(NOT_OFFERED) ? "none" : text.includes(NO_SESSION) ? "yes" : "unknown";
       }
     })();
   });
@@ -752,6 +737,7 @@
     act(async () => {
       const answer = await ask<{ path?: string; tag_graph?: string }>("save", { session: session?.id, force: false });
       savedCalibration = result?.calibration ?? savedCalibration;
+      savedKnown = true;
       notice = { tone: "ok", text: `Saved on the board${answer.path ? `: ${answer.path}` : ""}.${graphWords(answer.tag_graph)}` };
     });
 
@@ -771,27 +757,30 @@
   const modeKey = (m: { width: number; height: number; fps_milli?: number }) => `${m.width}x${m.height}@${m.fps_milli ?? 0}`;
   const modeLabel = (m: Mode) => `${m.width}×${m.height}${m.fps_milli ? ` @ ${Math.round(m.fps_milli / 1000)} fps` : ""}`;
 
+  /** Reads the camera's modes from the board (the list and which one it runs at). */
+  async function loadModes(board: string, camera: string) {
+    try {
+      const raw = await call<string>("board.action", { id: board, action: "styx.modes", args: JSON.stringify({ camera }) });
+      const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+      const items: Record<string, unknown>[] = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.modes) ? parsed.modes : [];
+      if (board !== boardId) return;
+      modes = items.map((m) => ({
+        width: Number(m.width ?? 0),
+        height: Number(m.height ?? 0),
+        fps_milli: Number(m.max_fps_milli ?? 0),
+        format: String(m.format ?? ""),
+        current: Boolean(m.current),
+      }));
+    } catch (e) {
+      notice = { tone: "err", text: `The camera's modes: ${words(e)}` };
+    }
+  }
+
   $effect(() => {
     const camera = styxId;
     const board = boardId;
     if (offered !== "yes" || !camera) return;
-    void (async () => {
-      try {
-        const raw = await call<string>("board.action", { id: board, action: "styx.modes", args: JSON.stringify({ camera }) });
-        const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-        const items: Record<string, unknown>[] = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.modes) ? parsed.modes : [];
-        if (board !== boardId) return;
-        modes = items.map((m) => ({
-          width: Number(m.width ?? 0),
-          height: Number(m.height ?? 0),
-          fps_milli: Number(m.max_fps_milli ?? 0),
-          format: String(m.format ?? ""),
-          current: Boolean(m.current),
-        }));
-      } catch (e) {
-        notice = { tone: "err", text: `The camera's modes: ${words(e)}` };
-      }
-    })();
+    void loadModes(board, camera);
   });
 
   // The calibration the board keeps for the size the camera runs at (the session's, else the current mode's).
@@ -800,13 +789,16 @@
     const w = session?.width ?? currentMode?.width;
     const h = session?.height ?? currentMode?.height;
     if (offered !== "yes" || !camera || !w || !h) return;
+    savedKnown = false;
     void (async () => {
       try {
         const answer = await ask<{ calibration?: unknown }>("get", { camera, width: w, height: h });
         savedCalibration = answer.calibration ?? null;
+        savedKnown = true;
       } catch (e) {
         savedCalibration = null;
-        if (!words(e).includes(NOT_SAVED)) notice = { tone: "err", text: words(e) };
+        if (words(e).includes(NOT_SAVED)) savedKnown = true;
+        else notice = { tone: "err", text: words(e) };
       }
     })();
   });
@@ -826,21 +818,30 @@
         action: "styx.switch_mode",
         args: JSON.stringify({ camera: styxId, width: m.width, height: m.height, fps_milli: m.fps_milli || undefined, format: m.format || undefined }),
       });
-      modes = modes.map((x) => ({ ...x, current: modeKey(x) === key }));
-      notice = { tone: "ok", text: `${styxId} now runs at ${modeLabel(m)} for every pipeline on ${boardName}.` };
+      // The mode shown is the one the board reports after the switch.
+      await loadModes(boardId, styxId);
+      const now = modes.find((x) => x.current);
+      notice =
+        now && modeKey(now) === key
+          ? { tone: "ok", text: `${styxId} now runs at ${modeLabel(m)} for every pipeline on ${boardName}.` }
+          : { tone: "err", text: `${styxId} did not switch to ${modeLabel(m)}.` };
     });
 
   // ---- The calibration shown: the last solve, else the one the board keeps ----
   const calib = $derived(readCalibration(result?.calibration) ?? readCalibration(savedCalibration));
   const calibSource = $derived(readCalibration(result?.calibration) ? "solve" : calib ? "saved" : null);
+  /** k1 as the board reported it, or "—". */
+  const k1Text = $derived(calib && calib.k.k1 !== undefined ? calib.k.k1.toFixed(4) : "—");
   const report = $derived(calibSource === "solve" ? (result?.report ?? null) : null);
   $effect(() => {
     const c = calib;
-    if (!c) return;
+    if (!c) {
+      solved = null;
+      return;
+    }
     solved = {
       width: c.width,
       height: c.height,
-      rmsPx: Number((report?.rms_px ?? 0).toFixed(3)),
       fx: c.fx,
       fy: c.fy,
       cx: c.cx,
@@ -956,7 +957,9 @@
     !session
       ? offered === "none"
         ? `${boardName} has no calibration session`
-        : "No session running"
+        : offered === "unknown"
+          ? "—"
+          : "No session running"
       : !liveFrame
         ? "Waiting for the board's first frame"
         : liveFrame.detected
@@ -969,15 +972,15 @@
   // The field of view: the solve's own (Eidos works it out for the lens it fitted); for a kept pinhole calibration,
   // from its focal lengths; a kept fisheye's needs its model, so none is shown.
   const pinholeFov = (size: number, f: number) => Number(((2 * Math.atan(size / (2 * Math.max(1, f))) * 180) / Math.PI).toFixed(1));
-  const fovH = $derived(report?.fov_horizontal_deg ?? (calib?.lens === "pinhole" ? pinholeFov(solved.width, solved.fx) : null));
-  const fovV = $derived(report?.fov_vertical_deg ?? (calib?.lens === "pinhole" ? pinholeFov(solved.height, solved.fy) : null));
+  const fovH = $derived(report?.fov_horizontal_deg ?? (calib?.lens === "pinhole" ? pinholeFov(calib.width, calib.fx) : null));
+  const fovV = $derived(report?.fov_vertical_deg ?? (calib?.lens === "pinhole" ? pinholeFov(calib.height, calib.fy) : null));
   const fovText = $derived(fovH !== null && fovV !== null ? `FOV ${Number(fovH).toFixed(1)}°×${Number(fovV).toFixed(1)}°` : "FOV —");
   const exportFile = $derived(calib ? buildCalibExportPayload(exportFormat) : null);
 
   // ---- Where the camera sits on the robot: the board keeps it (`camera.mount.get` / `camera.mount.set`, as
   // rig_from_camera); the robot's own size (frame, bumpers) is this computer's, for the drawing only.
-  /** What the board said of the mount: asking, none kept, kept, changed here since, or no mount calls. */
-  let mountState = $state<"asking" | "none" | "kept" | "changed" | "absent">("asking");
+  /** What the board said of the mount: asking, none kept, kept, changed here since, no mount calls, or no answer. */
+  let mountState = $state<"asking" | "none" | "kept" | "changed" | "absent" | "unknown">("asking");
   let mountLoaded = "";
   $effect(() => {
     const board = boardId;
@@ -1015,23 +1018,25 @@
         }
         mountState = answer.transform ? "kept" : "none";
       } catch (e) {
-        mountState = words(e).includes(NOT_OFFERED) ? "absent" : "none";
+        mountState = words(e).includes(NOT_OFFERED) ? "absent" : "unknown";
       }
     })();
   });
-  // An edit after the board's answer is not kept until it is saved.
-  $effect(() => {
-    void [mountX, mountY, mountZ, rollDeg, pitchDeg, yawDeg];
-    untrack(() => {
-      if (mountState === "kept" || mountState === "none") mountState = "changed";
-    });
-  });
   const saveMountOnBoard = () =>
     act(async () => {
+      const mount = knownMount();
+      if (!mount) return;
       const answer = await call<{ path?: string; tag_graph?: string }>("board.camera.mount.set", {
         id: boardId,
         camera: styxId,
-        transform: mountTransform({ forward: mountX, left: mountY, up: mountZ, turn: yawDeg, tilt: -pitchDeg, roll: rollDeg }),
+        transform: mountTransform({
+          forward: mount.mountX,
+          left: mount.mountY,
+          up: mount.mountZ,
+          turn: mount.yawDeg,
+          tilt: -mount.pitchDeg,
+          roll: mount.rollDeg,
+        }),
       });
       persistMount();
       upsertRigEntry({
@@ -1040,12 +1045,12 @@
         cameraId: styxId,
         label: `${boardName} · ${styxId}`,
         kind: boardId.toLowerCase().includes("raze") ? "raze" : boardId.toLowerCase().includes("esp32") ? "esp32" : "other",
-        forward: mountX,
-        left: mountY,
-        up: mountZ,
-        turn: yawDeg,
-        tilt: -pitchDeg,
-        roll: rollDeg,
+        forward: mount.mountX,
+        left: mount.mountY,
+        up: mount.mountZ,
+        turn: mount.yawDeg,
+        tilt: -mount.pitchDeg,
+        roll: mount.rollDeg,
         linked: true,
       });
       mountState = "kept";
@@ -1100,6 +1105,7 @@
       });
       const back = await ask<{ calibration?: unknown }>("get", { camera: styxId, width: imported.width, height: imported.height });
       savedCalibration = back.calibration ?? null;
+      savedKnown = true;
       result = null;
       notice = {
         tone: "ok",
@@ -1355,7 +1361,7 @@
   function brownConradyDelta(
     u: number,
     v: number,
-    p: typeof solved,
+    p: Solved,
     amp = 1,
   ): [number, number] {
     if (calib) return shiftPx(calib, u, v, amp);
@@ -1373,15 +1379,17 @@
   // Radial distortion curve points (normalized radius r in [0..1] vs pixel shift Δr)
   const radialCurvePoints = $derived.by(() => {
     const pts: { r: number; dr: number }[] = [];
-    const maxR = Math.hypot(solved.width / 2, solved.height / 2);
-    const f = Math.max(1, (solved.fx + solved.fy) / 2);
+    const s = solved;
+    if (!s) return pts;
+    const maxR = Math.hypot(s.width / 2, s.height / 2);
+    const f = Math.max(1, (s.fx + s.fy) / 2);
     for (let i = 0; i <= 24; i++) {
       const frac = i / 24;
       const rn = (frac * maxR) / f;
       const r2 = rn * rn;
       const r4 = r2 * r2;
       const r6 = r4 * r2;
-      const dr = (solved.k1 * r2 + solved.k2 * r4 + solved.k3 * r6) * rn * f;
+      const dr = (s.k1 * r2 + s.k2 * r4 + s.k3 * r6) * rn * f;
       pts.push({ r: frac, dr });
     }
     return pts;
@@ -1398,15 +1406,14 @@
       .join(" ");
   });
 
+  /** The largest shift on the curve, or null with no calibration. */
   const radialMaxAbs = $derived(
-    Number(Math.max(0.5, ...radialCurvePoints.map((p) => Math.abs(p.dr))).toFixed(1)),
+    solved ? Number(Math.max(0, ...radialCurvePoints.map((p) => Math.abs(p.dr))).toFixed(1)) : null,
   );
 
   // 3D Pose Coverage Metrics
   const poseCoverageStats = $derived.by(() => {
-    if (frames.length === 0) {
-      return { pitchSpan: 0, yawSpan: 0, minDist: 0, maxDist: 0, score: 0 };
-    }
+    if (frames.length === 0) return null;
     const pitches = frames.map((f) => f.pose.rxDeg);
     const yaws = frames.map((f) => f.pose.ryDeg);
     const dists = frames.map((f) => f.pose.tz);
@@ -1429,18 +1436,25 @@
 
   // ----- Step 4A: 2D Distortion Heatmap + Vector Field Canvas -----------------------------
   let distCanvas = $state<HTMLCanvasElement | null>(null);
-  let maxDistPx = $state(0);
+  /** The peak distortion shown, in px; null until there is a calibration. */
+  let maxDistPx = $state<number | null>(null);
+  const peakText = $derived(maxDistPx === null ? "—" : `${maxDistPx} px`);
 
   $effect(() => {
     if (subTab !== "maps" || !distCanvas) return;
     const params = solved;
-    const { width, height, cx, cy } = params;
     const W = verifyCanvasW;
     const H = verifyCanvasH;
     if (distCanvas.width !== W) distCanvas.width = W;
     if (distCanvas.height !== H) distCanvas.height = H;
     const ctx = distCanvas.getContext("2d");
     if (!ctx) return;
+    if (!params) {
+      ctx.clearRect(0, 0, W, H);
+      maxDistPx = null;
+      return;
+    }
+    const { width, height, cx, cy } = params;
 
     const cell = 10;
     const cols = Math.ceil(W / cell);
@@ -1544,12 +1558,13 @@
     if (gridCanvas.height !== H) gridCanvas.height = H;
     const ctx = gridCanvas.getContext("2d");
     if (!ctx) return;
+    ctx.fillStyle = "#0b0f17";
+    ctx.fillRect(0, 0, W, H);
+    // Nothing to compare until there is a calibration.
+    if (!params) return;
     const { width, height, cx, cy } = params;
     const sx = W / Math.max(1, width);
     const sy = H / Math.max(1, height);
-
-    ctx.fillStyle = "#0b0f17";
-    ctx.fillRect(0, 0, W, H);
 
     const nx = 14;
     const ny = Math.max(6, Math.min(14, Math.round(nx / camAspect)));
@@ -1860,7 +1875,15 @@
         };
 
         const rebuildPoseScene = (): boolean => {
-          const sig = `${safeCols}x${safeRows}:${safeSquareMm}:${pattern}:${solved.fx.toFixed(1)}:${solved.fy.toFixed(1)}:${solved.width}x${solved.height}:${selectedFrameId}:${frames.map((f) => `${f.id}:${f.reprojPx}:${f.pose.tz}`).join(",")}`;
+          const cal = solved;
+          // No calibration: no frustum and no views to draw.
+          if (!cal) {
+            clearGroup(frustumGroup);
+            clearGroup(boardsGroup);
+            lastSig = "";
+            return false;
+          }
+          const sig = `${safeCols}x${safeRows}:${safeSquareMm}:${pattern}:${cal.fx.toFixed(1)}:${cal.fy.toFixed(1)}:${cal.width}x${cal.height}:${selectedFrameId}:${frames.map((f) => `${f.id}:${f.reprojPx}:${f.pose.tz}`).join(",")}`;
           if (sig === lastSig) return false;
           lastSig = sig;
 
@@ -1871,8 +1894,8 @@
 
           // Build exact optical frustum pyramid from solved (fx, fy, width, height)
           const depth = Math.max(1.25, ...frames.map((f) => f.pose.tz + 0.22));
-          const hw = (depth * solved.width) / (2 * Math.max(100, solved.fx));
-          const hh = (depth * solved.height) / (2 * Math.max(100, solved.fy));
+          const hw = (depth * cal.width) / (2 * Math.max(100, cal.fx));
+          const hh = (depth * cal.height) / (2 * Math.max(100, cal.fy));
 
           const fPts = [
             new THREE.Vector3(0, 0, 0),
@@ -2094,12 +2117,18 @@
 
   // ----- Step 4D: Detected Marker Overlay & Reprojection Error Vectors Canvas -------------
   let overlayCanvas = $state<HTMLCanvasElement | null>(null);
-  let overlayStats = $state({ meanPx: 0, maxPx: 0, greenCnt: 0, amberCnt: 0, redCnt: 0 });
+  /** The counts of the selected view's overlay; null while no view is drawn. */
+  let overlayStats = $state<{ meanPx: number; maxPx: number; greenCnt: number; amberCnt: number; redCnt: number } | null>(null);
 
   $effect(() => {
-    if (subTab !== "maps" || !overlayCanvas || !selectedFrame) return;
-    const frame = selectedFrame;
+    if (subTab !== "maps" || !overlayCanvas) return;
     const params = solved;
+    if (!selectedFrame || !params) {
+      overlayStats = null;
+      overlayCanvas.getContext("2d")?.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+      return;
+    }
+    const frame = selectedFrame;
     const cols = safeCols;
     const rows = safeRows;
     const sqMm = safeSquareMm;
@@ -2496,6 +2525,7 @@
           yawDeg = Number(m.turn.toFixed(1));
           pitchDeg = Number((-m.tilt).toFixed(1));
           rollDeg = Number(m.roll.toFixed(1));
+          userEdited();
         });
 
         const resize = () => {
@@ -2526,15 +2556,22 @@
             tCtrl.setMode(gizmoMode);
             needsRender = true;
           }
-          if (!isGizmoDragging) {
-            const pSig = `${mountX}:${mountY}:${mountZ}:${rollDeg}:${pitchDeg}:${yawDeg}`;
+          // No camera or gizmo is drawn until the mount is known (from the board or the user).
+          const mount = knownMount();
+          if (camMount.visible !== (mount !== null)) {
+            camMount.visible = mount !== null;
+            tHelper.visible = mount !== null;
+            needsRender = true;
+          }
+          if (mount && !isGizmoDragging) {
+            const pSig = `${mount.mountX}:${mount.mountY}:${mount.mountZ}:${mount.rollDeg}:${mount.pitchDeg}:${mount.yawDeg}`;
             if (pSig !== lastPoseSig) {
               lastPoseSig = pSig;
-              camMount.position.set(mountX, mountZ, -mountY);
+              camMount.position.set(mount.mountX, mount.mountZ, -mount.mountY);
               camMount.rotation.order = "YXZ";
-              camMount.rotation.y = ((yawDeg + 90) * Math.PI) / 180;
-              camMount.rotation.x = (pitchDeg * Math.PI) / 180;
-              camMount.rotation.z = (rollDeg * Math.PI) / 180;
+              camMount.rotation.y = ((mount.yawDeg + 90) * Math.PI) / 180;
+              camMount.rotation.x = (mount.pitchDeg * Math.PI) / 180;
+              camMount.rotation.z = (mount.rollDeg * Math.PI) / 180;
               needsRender = true;
               shadowDirty = true;
             }
@@ -2633,7 +2670,7 @@
     <span class="sp"></span>
     {#if subTab === "mount"}
       <span class="chip {mountState === 'kept' ? 'ok' : mountState === 'changed' ? 'warn' : 'neu'} mono" data-calib-mount={mountState}>
-        {mountState === "kept" ? `Kept on ${boardName}` : mountState === "changed" ? "Changed, not saved" : mountState === "none" ? "No mount kept" : mountState === "absent" ? "No mount on this board" : "Asking the board…"}
+        {mountState === "kept" ? `Kept on ${boardName}` : mountState === "changed" ? "Changed, not saved" : mountState === "none" ? "No mount kept" : mountState === "absent" ? "No mount on this board" : mountState === "unknown" ? "Board did not answer" : "Asking the board…"}
       </span>
       <PrefsControls showUnits={true} compact={true} />
     {/if}
@@ -2683,7 +2720,7 @@
             <span class="faint mono" style="font-size:10px">Drag 3D gizmo arrows or edit exact coordinates</span>
           </div>
           <div class="mount-hud mono">
-            <b>{boardName}</b>{#if teamNumber} · Team {teamNumber}{/if} · Pose ({dispLen(mountX)}, {dispLen(mountY)}, {dispLen(mountZ)}) {prefs.unitLength}
+            <b>{boardName}</b>{#if teamNumber} · Team {teamNumber}{/if} · Pose ({mountText(mountX)}, {mountText(mountY)}, {mountText(mountZ)}) {prefs.unitLength}
           </div>
         {/if}
       </div>
@@ -2698,8 +2735,8 @@
             <div class="nf" style="grid-column:1 / -1">
               <span class="faint">Alliance Bumpers</span>
               <div class="seg">
-                <button type="button" class:on={bumperColor === "red"} onclick={() => (bumperColor = "red")}>Red Alliance</button>
-                <button type="button" class:on={bumperColor === "blue"} onclick={() => (bumperColor = "blue")}>Blue Alliance</button>
+                <button type="button" class:on={bumperColor === "red"} onclick={() => { bumperColor = "red"; userEdited(); }}>Red Alliance</button>
+                <button type="button" class:on={bumperColor === "blue"} onclick={() => { bumperColor = "blue"; userEdited(); }}>Blue Alliance</button>
               </div>
             </div>
             <label class="nf">
@@ -2709,7 +2746,10 @@
                 class="inp mono"
                 step={lenStep}
                 value={dispLen(chassisL)}
-                oninput={(e) => (chassisL = Math.max(0.4, Math.min(1.2, parseLen(Number(e.currentTarget.value)))))}
+                oninput={(e) => {
+                  chassisL = Math.max(0.4, Math.min(1.2, parseLen(Number(e.currentTarget.value))));
+                  userEdited();
+                }}
               />
             </label>
             <label class="nf">
@@ -2719,7 +2759,10 @@
                 class="inp mono"
                 step={lenStep}
                 value={dispLen(chassisW)}
-                oninput={(e) => (chassisW = Math.max(0.4, Math.min(1.2, parseLen(Number(e.currentTarget.value)))))}
+                oninput={(e) => {
+                  chassisW = Math.max(0.4, Math.min(1.2, parseLen(Number(e.currentTarget.value))));
+                  userEdited();
+                }}
               />
             </label>
             <label class="nf">
@@ -2729,7 +2772,10 @@
                 class="inp mono"
                 step={lenStep}
                 value={dispLen(bumperH)}
-                oninput={(e) => (bumperH = Math.max(0.08, Math.min(0.22, parseLen(Number(e.currentTarget.value)))))}
+                oninput={(e) => {
+                  bumperH = Math.max(0.08, Math.min(0.22, parseLen(Number(e.currentTarget.value))));
+                  userEdited();
+                }}
               />
             </label>
             <label class="nf">
@@ -2739,7 +2785,10 @@
                 class="inp mono"
                 step={lenStep}
                 value={dispLen(wheelbase)}
-                oninput={(e) => (wheelbase = Math.max(0.35, Math.min(1.05, parseLen(Number(e.currentTarget.value)))))}
+                oninput={(e) => {
+                  wheelbase = Math.max(0.35, Math.min(1.05, parseLen(Number(e.currentTarget.value))));
+                  userEdited();
+                }}
               />
             </label>
           </div>
@@ -2750,15 +2799,45 @@
           <div class="num-grid3">
             <label class="nf">
               <span class="faint">X (Fwd)</span>
-              <input type="number" class="inp mono" step={lenStep} value={dispLen(mountX)} oninput={(e) => (mountX = parseLen(Number(e.currentTarget.value)))} />
+              <input
+                type="number"
+                class="inp mono"
+                step={lenStep}
+                placeholder="—"
+                value={mountField(mountX)}
+                oninput={(e) => {
+                  mountX = parseLen(Number(e.currentTarget.value));
+                  userEdited();
+                }}
+              />
             </label>
             <label class="nf">
               <span class="faint">Y (Left)</span>
-              <input type="number" class="inp mono" step={lenStep} value={dispLen(mountY)} oninput={(e) => (mountY = parseLen(Number(e.currentTarget.value)))} />
+              <input
+                type="number"
+                class="inp mono"
+                step={lenStep}
+                placeholder="—"
+                value={mountField(mountY)}
+                oninput={(e) => {
+                  mountY = parseLen(Number(e.currentTarget.value));
+                  userEdited();
+                }}
+              />
             </label>
             <label class="nf">
               <span class="faint">Z (Up)</span>
-              <input type="number" class="inp mono" step={lenStep} value={dispLen(mountZ)} oninput={(e) => (mountZ = Math.max(0.06, parseLen(Number(e.currentTarget.value))))} />
+              <input
+                type="number"
+                class="inp mono"
+                step={lenStep}
+                placeholder="—"
+                value={mountField(mountZ)}
+                oninput={(e) => {
+                  mountZ = Math.max(0.06, parseLen(Number(e.currentTarget.value)));
+                  userEdited();
+                }}
+              />
             </label>
           </div>
         </div>
@@ -2768,15 +2847,48 @@
           <div class="num-grid3">
             <label class="nf">
               <span class="faint">Roll</span>
-              <input type="number" class="inp mono" step="0.5" bind:value={rollDeg} />
+              <input
+                type="number"
+                class="inp mono"
+                step="0.5"
+                placeholder="—"
+                value={rollDeg ?? ""}
+                oninput={(e) => {
+                  const v = e.currentTarget.valueAsNumber;
+                  rollDeg = Number.isFinite(v) ? v : null;
+                  userEdited();
+                }}
+              />
             </label>
             <label class="nf">
               <span class="faint">Pitch</span>
-              <input type="number" class="inp mono" step="0.5" bind:value={pitchDeg} />
+              <input
+                type="number"
+                class="inp mono"
+                step="0.5"
+                placeholder="—"
+                value={pitchDeg ?? ""}
+                oninput={(e) => {
+                  const v = e.currentTarget.valueAsNumber;
+                  pitchDeg = Number.isFinite(v) ? v : null;
+                  userEdited();
+                }}
+              />
             </label>
             <label class="nf">
               <span class="faint">Yaw</span>
-              <input type="number" class="inp mono" step="0.5" bind:value={yawDeg} />
+              <input
+                type="number"
+                class="inp mono"
+                step="0.5"
+                placeholder="—"
+                value={yawDeg ?? ""}
+                oninput={(e) => {
+                  const v = e.currentTarget.valueAsNumber;
+                  yawDeg = Number.isFinite(v) ? v : null;
+                  userEdited();
+                }}
+              />
             </label>
           </div>
         </div>
@@ -2785,7 +2897,7 @@
           type="button"
           class="btn pri"
           style="margin-top:auto"
-          disabled={busy || !styxId || mountState === "absent" || mountState === "asking"}
+          disabled={busy || !styxId || !knownMount() || mountState === "absent" || mountState === "asking"}
           onclick={saveMountOnBoard}
           data-calib-mount-save
         >
@@ -2953,9 +3065,9 @@
             {calibSource === "solve" ? (report?.pass ? "Solved · passes its checks" : "Solved · fails its checks") : "Kept on the board"}
           </span>
           {#if report?.rms_px !== undefined}<span class="chip ok mono">RMS {report.rms_px.toFixed(3)} px</span>{/if}
-          <span class="chip neu mono">{solved.width}×{solved.height} · {calib.lens} · {fovText}</span>
-          {#if frames.length}<span class="chip {poseCoverageStats.score >= 70 ? 'ok' : 'warn'} mono">Coverage {poseCoverageStats.score}%</span>{/if}
-          <span class="chip acc mono">Peak {maxDistPx} px</span>
+          <span class="chip neu mono">{sizeText} · {calib.lens} · {fovText}</span>
+          {#if frames.length}<span class="chip {(poseCoverageStats?.score ?? 0) >= 70 ? 'ok' : 'warn'} mono">Coverage {poseCoverageStats ? `${poseCoverageStats.score}%` : "—"}</span>{/if}
+          <span class="chip acc mono">Peak {peakText}</span>
           <span class="sp"></span>
           {#if calibSource === "solve" && session}
             <button type="button" class="btn sm pri" disabled={busy} onclick={saveOnBoard} data-calib-save>
@@ -2965,7 +3077,11 @@
         {:else}
           <span class="chip neu mono" data-calib-source>Waiting for a calibration</span>
           <span class="faint mono" style="font-size:11px">
-            {offered === "none" ? `${boardName} has no calibration session.` : "Solve one in Capture, or import a file: none is kept on the board for this size."}
+            {offered === "none"
+              ? `${boardName} has no calibration session.`
+              : offered === "unknown" || !savedKnown
+                ? "—"
+                : "Solve one in Capture, or import a file: none is kept on the board for this size."}
           </span>
         {/if}
       </div>
@@ -2977,9 +3093,9 @@
             <Icon name="aperture" />
             <b>2D Radial &amp; Tangential Distortion Heatmap</b>
             <HelpTip text="Visualizes Brown-Conrady radial & tangential lens distortion across the sensor. White arrows show pixel displacement direction; lower corner peak means flatter optics." />
-            <span class="chip acc mono">Peak {maxDistPx} px</span>
+            <span class="chip acc mono">Peak {peakText}</span>
             <span class="sp"></span>
-            <span class="faint mono" style="font-size:10px">{solved.width}×{solved.height}</span>
+            <span class="faint mono" style="font-size:10px">{sizeText}</span>
           </div>
           <div class="dist-stage">
             <div class="verify-canvas-frame">
@@ -2988,14 +3104,14 @@
                 width={verifyCanvasW}
                 height={verifyCanvasH}
                 class="dist-canvas verify-canvas-fit"
-                style="--cam-aspect:{solved.width} / {solved.height};--canvas-fit-w:{verifyCanvasWidthPct}%"
+                style="--cam-aspect:{camAspectCss};--canvas-fit-w:{verifyCanvasWidthPct}%"
               ></canvas>
               {#if !calib}<div class="wait-over" data-calib-waiting>Waiting for a calibration</div>{/if}
             </div>
             <div class="heat-legend mono">
               <span>0 px</span>
               <span class="heat-grad"></span>
-              <span>{maxDistPx} px</span>
+              <span>{peakText}</span>
             </div>
           </div>
         </div>
@@ -3022,7 +3138,7 @@
                 width={verifyCanvasW}
                 height={verifyCanvasH}
                 class="dist-canvas verify-canvas-fit"
-                style="--cam-aspect:{solved.width} / {solved.height};--canvas-fit-w:{verifyCanvasWidthPct}%;{gridCompareMode === 'split' ? 'cursor:ew-resize;' : ''}"
+                style="--cam-aspect:{camAspectCss};--canvas-fit-w:{verifyCanvasWidthPct}%;{gridCompareMode === 'split' ? 'cursor:ew-resize;' : ''}"
                 onpointerdown={(e) => {
                   if (gridCompareMode !== "split") return;
                   draggingCurtain = true;
@@ -3047,7 +3163,7 @@
                 <span style="color:#f87171">--- Raw Warped ({gridAmp}×)</span>
                 <span style="color:#34d399">— Undistorted Rectilinear</span>
                 <span class="sp"></span>
-                <span class="faint">k1={solved.k1.toFixed(4)}</span>
+                <span class="faint">k1={k1Text}</span>
               {/if}
             </div>
           </div>
@@ -3058,7 +3174,7 @@
           <div class="map-head">
             <Icon name="cube" />
             <b>3D Board-Pose Coverage Viewer</b>
-            <span class="chip {poseCoverageStats.score >= 70 ? 'ok' : 'warn'} mono">Coverage {poseCoverageStats.score}%</span>
+            <span class="chip {(poseCoverageStats?.score ?? 0) >= 70 ? 'ok' : 'warn'} mono">Coverage {poseCoverageStats ? `${poseCoverageStats.score}%` : "—"}</span>
             <span class="sp"></span>
             <span class="faint mono" style="font-size:10px">{frames.length} poses · drag to orbit</span>
           </div>
@@ -3070,11 +3186,11 @@
             {/if}
             {#if !frames.length}<div class="wait-over" data-calib-waiting>{calib ? "The target's poses come with a solve on the board" : "Waiting for a solve"}</div>{/if}
             <div class="pose-hud mono">
-              <span>Pitch Δ{poseCoverageStats.pitchSpan}°</span>
-              <span>Yaw Δ{poseCoverageStats.yawSpan}°</span>
-              <span>Depth {poseCoverageStats.minDist}–{poseCoverageStats.maxDist}m</span>
+              <span>Pitch Δ{poseCoverageStats ? `${poseCoverageStats.pitchSpan}°` : "—"}</span>
+              <span>Yaw Δ{poseCoverageStats ? `${poseCoverageStats.yawSpan}°` : "—"}</span>
+              <span>Depth {poseCoverageStats ? `${poseCoverageStats.minDist}–${poseCoverageStats.maxDist}m` : "—"}</span>
               <span class="sp"></span>
-              <span>Active #{selectedFrameId}</span>
+              <span>{selectedFrame ? `Active #${selectedFrame.id}` : "Active —"}</span>
             </div>
           </div>
         </div>
@@ -3103,16 +3219,16 @@
                 width={verifyCanvasW}
                 height={verifyCanvasH}
                 class="dist-canvas verify-canvas-fit"
-                style="--cam-aspect:{solved.width} / {solved.height};--canvas-fit-w:{verifyCanvasWidthPct}%"
+                style="--cam-aspect:{camAspectCss};--canvas-fit-w:{verifyCanvasWidthPct}%"
               ></canvas>
               {#if !selectedFrame}<div class="wait-over" data-calib-waiting>{calib ? "Each view's corners come with a solve on the board" : "Waiting for a solve"}</div>{/if}
             </div>
             <div class="vec-legend mono" style="font-size:9.5px;line-height:1.35">
-              <span><i class="dot dot-ok"></i>&lt;0.25px ({overlayStats.greenCnt})</span>
-              <span><i class="dot dot-warn"></i>0.25–0.40 ({overlayStats.amberCnt})</span>
-              <span><i class="dot dot-err"></i>&gt;0.40px ({overlayStats.redCnt})</span>
+              <span><i class="dot dot-ok"></i>&lt;0.25px ({overlayStats?.greenCnt ?? "—"})</span>
+              <span><i class="dot dot-warn"></i>0.25–0.40 ({overlayStats?.amberCnt ?? "—"})</span>
+              <span><i class="dot dot-err"></i>&gt;0.40px ({overlayStats?.redCnt ?? "—"})</span>
               <span class="sp"></span>
-              <span>Max {overlayStats.maxPx}px · {selectedFrame?.cornerErrors?.length ?? 0} corners</span>
+              <span>Max {overlayStats ? `${overlayStats.maxPx}px` : "—"} · {selectedFrame && viewOf(selectedFrame.id) ? (selectedFrame.cornerErrors?.length ?? 0) : "—"} corners</span>
             </div>
           </div>
         </div>
@@ -3153,7 +3269,7 @@
           <div class="map-head">
             <Icon name="sliders" />
             <b>Camera Matrix &amp; Distortion Summary</b>
-            <span class="chip neu mono">±{radialMaxAbs} px</span>
+            <span class="chip neu mono">±{radialMaxAbs ?? "—"} px</span>
             <span class="sp"></span>
             <span class="faint mono" style="font-size:10px">{boardSpecCode}</span>
           </div>
@@ -3162,9 +3278,9 @@
             <line x1="30" y1="78" x2="310" y2="78" stroke="#475569" stroke-dasharray="3 3" />
             <line x1="170" y1="10" x2="170" y2="146" stroke="#1e293b" stroke-dasharray="3 3" />
             <path d={radialCurvePath} fill="none" stroke="#f87171" stroke-width="2.6" stroke-linecap="round" />
-            <text x="26" y="22" text-anchor="end" fill="#e2e8f0" font-size="9.5" font-family="monospace">+{radialMaxAbs}</text>
+            <text x="26" y="22" text-anchor="end" fill="#e2e8f0" font-size="9.5" font-family="monospace">+{radialMaxAbs ?? "—"}</text>
             <text x="26" y="81" text-anchor="end" fill="#cbd5e1" font-size="9.5" font-family="monospace">0</text>
-            <text x="26" y="143" text-anchor="end" fill="#e2e8f0" font-size="9.5" font-family="monospace">-{radialMaxAbs}</text>
+            <text x="26" y="143" text-anchor="end" fill="#e2e8f0" font-size="9.5" font-family="monospace">-{radialMaxAbs ?? "—"}</text>
             <text x="34" y="160" fill="#cbd5e1" font-size="9.5" font-family="monospace">Center (r=0)</text>
             <text x="170" y="160" text-anchor="middle" fill="#94a3b8" font-size="9" font-family="monospace">r=0.5</text>
             <text x="308" y="160" text-anchor="end" fill="#cbd5e1" font-size="9.5" font-family="monospace">Corner (r=1.0)</text>

@@ -37,7 +37,7 @@
       <div class="right">{@render actions?.()}</div>
     </header>
   {/if}
-  {#if app.unreachable && !app.ready}
+  {#if app.unreachable}
     <div class="body" style="grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr);">
       <section class="panel" data-panel="unreachable">
         <div class="ph">

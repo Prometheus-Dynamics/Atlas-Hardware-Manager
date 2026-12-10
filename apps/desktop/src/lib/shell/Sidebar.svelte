@@ -87,13 +87,13 @@
   async function locateDevice(e: MouseEvent, d: Device) {
     e.preventDefault();
     e.stopPropagation();
-    locatingId = d.id;
     breadcrumb(`sidebar: locate ${d.id}`);
     try {
       await call("board.locate", { id: d.id });
     } catch {
-      // Quietly ignore if the board does not offer locate.
+      return; // The board does not offer locate.
     }
+    locatingId = d.id;
     setTimeout(() => {
       if (locatingId === d.id) locatingId = null;
     }, 2500);
@@ -101,7 +101,7 @@
 
   function singleVersionOf(dev: Device): string {
     const prod = (dev.identity.versions["product"] ?? "").trim();
-    const os = (dev.identity.versions["os"] ?? dev.default_version ?? dev.identity.versions["firmware"] ?? "").trim();
+    const os = (dev.identity.versions["os"] ?? dev.identity.versions["firmware"] ?? "").trim();
     if (!prod && !os) return "";
     if (!prod) return os;
     if (!os) return prod;

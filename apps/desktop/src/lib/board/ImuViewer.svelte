@@ -28,10 +28,11 @@
 
   let {
     boardId = "",
-    isRaze = true,
+    isRaze = false,
     model,
     hardware = [],
-    hasImu = true,
+    hasImu = false,
+    stale = false,
     onCalibrate,
     calibrating = false,
     active = true,
@@ -41,6 +42,8 @@
     model?: "raze" | "systemcore" | "board";
     hardware?: BoardDevice[];
     hasImu?: boolean;
+    /** The board's link is stale: its last hardware snapshot is not a reading now. */
+    stale?: boolean;
     onCalibrate?: () => void;
     calibrating?: boolean;
     active?: boolean;
@@ -49,7 +52,12 @@
   let webglFailed = $state(false);
   let hasLiveSignal = $state(false);
   let rateHz = $state(0);
-  let sourceKind = $state<"fused" | "euler" | "mahony" | "standby">("standby");
+  let sourceKind = $state<"fused" | "euler" | "mahony" | "tilt" | "standby">("standby");
+  /** The board gives a heading (a quaternion or Euler angles); gravity and gyro alone give none. */
+  let headingKnown = false;
+  /** When the newest frame arrived (`performance.now()`, ms), counted even when it repeats the last sample. */
+  let frameArrivedAt = 0;
+  const LIVE_WINDOW_MS = 2000;
 
   let hostEl = $state<HTMLDivElement | null>(null);
   let fallbackCanvas = $state<HTMLCanvasElement | null>(null);
@@ -121,6 +129,8 @@
 
   function ingestImu(imu: FastTelemetry["imu"], tsMs: number) {
     let next: Quat | null = null;
+    frameArrivedAt = performance.now();
+    headingKnown = imu.quat !== null || imu.euler !== null;
     if (imu.quat) {
       // Priority 1: Lemnos `orientation/1` fused quaternion (IMU frame -> world z-up).
       next = normalize(imu.quat);
@@ -149,7 +159,7 @@
       sourceKind = "mahony";
     } else if (imu.accel) {
       next = fromGravity(imu.accel[0], imu.accel[1], imu.accel[2]);
-      sourceKind = "mahony";
+      sourceKind = "tilt";
     }
     if (!next) return;
 
@@ -211,7 +221,7 @@
   // Fallback feed from 1 Hz `hardware` prop — ONLY used until `board_fast:<id>` arrives so 1 Hz
   // updates never interfere with or clobber the 30 Hz live stream.
   $effect(() => {
-    if (fastStreamActive) return;
+    if (fastStreamActive || stale) return;
     const flat: Record<string, { v: number; unit: string }> = {};
     for (const dev of hardware) {
       for (const r of dev.readings) {
@@ -235,7 +245,7 @@
     const ax = pick("acceleration.x", "accel_x", "accel.x", "ax");
     const ay = pick("acceleration.y", "accel_y", "accel.y", "ay");
     const az = pick("acceleration.z", "accel_z", "accel.z", "az");
-    const a = ax || ay || az ? ([ax?.v ?? 0, ay?.v ?? 0, az?.v ?? 9.81] as [number, number, number]) : null;
+    const a = ax && ay && az ? ([ax.v, ay.v, az.v] as [number, number, number]) : null;
 
     const gx = pick("angular_rate.x", "gyro_x", "gyro.x", "gx");
     const gy = pick("angular_rate.y", "gyro_y", "gyro.y", "gy");
@@ -247,10 +257,10 @@
     const p = pick("pitch", "pitch_rad", "pitch_deg", "orientation.pitch");
     const y = pick("yaw", "yaw_rad", "yaw_deg", "heading", "orientation.yaw");
     let e: [number, number, number] | null = null;
-    if (r || p || y) {
-      const rad = (r?.unit.includes("rad") || p?.unit.includes("rad") || y?.unit.includes("rad")) ?? false;
+    if (r && p && y) {
+      const rad = r.unit.includes("rad") || p.unit.includes("rad") || y.unit.includes("rad");
       const k = rad ? 180 / Math.PI : 1;
-      e = [(r?.v ?? 0) * k, (p?.v ?? 0) * k, (y?.v ?? 0) * k];
+      e = [r.v * k, p.v * k, y.v * k];
     }
     if (q || a || e) {
       ingestImu({ quat: q, accel: a, gyro: g, mag: null, euler: e }, Date.now());
@@ -269,6 +279,7 @@
     arrivalTimes = [];
     cachedGlidePeriod = 0.033;
     return subscribeFast(boardId, (frame) => {
+      if (!frame.live) return;
       if (frame.imu.quat || frame.imu.euler || frame.imu.accel) {
         fastStreamActive = true;
       }
@@ -312,6 +323,13 @@
   onMount(() => {
     let lastHudAt = -1;
     const hudTimer = window.setInterval(() => {
+      // No frame for a while: the view is no longer live, and its angles say so.
+      if (hasLiveSignal && performance.now() - frameArrivedAt > LIVE_WINDOW_MS) {
+        hasLiveSignal = false;
+        rateHz = 0;
+        sourceKind = "standby";
+        lastHudAt = -1;
+      }
       if (!active) return;
       if (frameAt === lastHudAt && lastHudAt >= 0) return;
       lastHudAt = frameAt;
@@ -323,7 +341,7 @@
         rollEl.dataset.samples = String(samplesIn);
       }
       if (pitchEl) pitchEl.textContent = hasLiveSignal ? `${ang.pitch.toFixed(1)}°` : "—";
-      if (yawEl) yawEl.textContent = hasLiveSignal ? `${ang.yaw.toFixed(1)}°` : "—";
+      if (yawEl) yawEl.textContent = hasLiveSignal && headingKnown ? `${ang.yaw.toFixed(1)}°` : "—";
     }, 80);
 
     return () => {
@@ -707,7 +725,7 @@
     <span class="chip {hasLiveSignal ? 'ok' : 'neu'}">
       {#if hasLiveSignal}
         <span class="dot ok pulse"></span>
-        {sourceKind === "fused" ? "Fused" : sourceKind === "mahony" ? "Mahony" : "Euler"}{rateHz > 0 ? ` · ${rateHz} Hz` : ""}
+        {sourceKind === "fused" ? "Fused" : sourceKind === "mahony" ? "Mahony" : sourceKind === "tilt" ? "Tilt" : "Euler"}{rateHz > 0 ? ` · ${rateHz} Hz` : ""}
       {:else}
         Standby
       {/if}
@@ -723,10 +741,9 @@
   </div>
 
   <div class="imu-stage">
-    {#if !hasImu && !hasLiveSignal}
+    {#if !hasLiveSignal}
       <div class="imu-unavailable" data-imu-unavailable>
-        <div class="imu-unavail-title">No IMU / Gyro reported</div>
-        <div class="faint">This board does not advertise orientation, accelerometer, or gyroscope telemetry over Orion.</div>
+        <div class="imu-unavail-title">No IMU reading</div>
       </div>
     {:else if webglFailed}
       <canvas bind:this={fallbackCanvas} width="320" height="260" class="fallback-canvas"></canvas>

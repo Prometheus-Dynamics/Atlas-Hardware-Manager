@@ -23,6 +23,8 @@
   let termFrom = $state(0);
   let termText = $state("");
   let termEnded = $state("");
+  /** Polls that failed in a row: the board is not answering the terminal. */
+  let pollFails = $state(0);
   let termWords = $state("");
   let opening = $state(false);
   let typed = $state("");
@@ -55,6 +57,7 @@
     opening = true;
     termWords = "";
     termEnded = "";
+    pollFails = 0;
     termText = "";
     termFrom = 0;
     breadcrumb(`open terminal on ${id}`);
@@ -149,11 +152,13 @@
           from: termFrom,
         });
         if (!alive || tid !== cur) return;
+        pollFails = 0;
         if (res.data) termText = (termText + res.data).slice(-131072);
         termFrom = res.next;
         if (res.ended) termEnded = res.ended;
       } catch {
         // Closed or transiently unreachable.
+        if (alive && tid === cur) pollFails += 1;
       }
     };
     void poll();
@@ -219,8 +224,8 @@
     </div>
   {:else}
     <div class="term-bar" data-term="open">
-      <span class="dot {termEnded ? 'warn' : 'ok pulse'}"></span>
-      <span class="mono ell">root@{boardName} · {termEnded ? "session ended" : "connected"}</span>
+      <span class="dot {termEnded || pollFails > 0 || !online ? 'warn' : 'ok pulse'}"></span>
+      <span class="mono ell">{boardName} · {termEnded ? "session ended" : !online || pollFails > 0 ? "Not answering" : "connected"}</span>
       <span class="sp"></span>
       <button type="button" class="btn sm quiet" onclick={() => sendRaw("\x03")} disabled={!!termEnded}>Ctrl+C</button>
       <button type="button" class="btn sm quiet" onclick={() => (termText = "")}>Clear</button>

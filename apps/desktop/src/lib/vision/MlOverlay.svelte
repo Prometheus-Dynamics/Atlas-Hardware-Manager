@@ -157,12 +157,14 @@
     return candidate;
   });
 
-  const frameW = $derived(activeMl?.width && activeMl.width > 0 ? activeMl.width : 1280);
-  const frameH = $derived(activeMl?.height && activeMl.height > 0 ? activeMl.height : 800);
+  // No frame size reported means the boxes have no known place on the video: draw none.
+  const frameW = $derived(activeMl?.width && activeMl.width > 0 ? activeMl.width : 0);
+  const frameH = $derived(activeMl?.height && activeMl.height > 0 ? activeMl.height : 0);
 
   const boxes = $derived.by(() => {
     const raw = activeMl?.detections;
     if (!Array.isArray(raw) || raw.length === 0) return [];
+    if (frameW <= 0 || frameH <= 0) return [];
     return raw
       .map((d, idx) => {
         const bb = d.bbox;
@@ -183,7 +185,7 @@
         const w = Math.max(2, Math.abs(x2 - x1));
         const h = Math.max(2, Math.abs(y2 - y1));
         const conf = typeof d.confidence === "number" ? Math.round(d.confidence * 100) : null;
-        const label = d.label || `class ${d.class_id ?? idx}`;
+        const label = d.label || (typeof d.class_id === "number" ? `class ${d.class_id}` : "—");
         return {
           key: `${idx}-${d.class_id ?? label}`,
           x,

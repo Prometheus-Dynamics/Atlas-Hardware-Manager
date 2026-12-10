@@ -21,7 +21,7 @@
   import Icon from "../ui/Icon.svelte";
   import Notice from "../ui/Notice.svelte";
   import PrefsControls from "../ui/PrefsControls.svelte";
-  import { inventory, subscribeFast } from "../stores/app.svelte";
+  import { inventory } from "../stores/app.svelte";
   import { nameOf } from "../devices/state";
   import { prefs, setPref, type Quality3D } from "../stores/prefs.svelte";
   import {
@@ -66,10 +66,11 @@
     type ProjectedLabel,
   } from "../3d/measure3d";
   import {
-    OPTICAL_TO_ROBOT_Q,
     extractQuat,
     extractVec3,
     makeTagKey,
+    asMountedRigCam,
+    OPTICAL_TO_ROBOT_Q,
     matchRigCamera,
     normalizeTagFamily,
     rotateVecByQuat,
@@ -77,6 +78,7 @@
     solveDetectionSample,
     tagSpaceGroundY,
     wpiQuatToRpyDeg,
+    type MountedRigCam,
     type SolvedDetectionRow,
     type SolverRigCam,
     type TagFamily,
@@ -175,6 +177,8 @@
   let focusedTagKey = $state<TagKey>("36h11:20");
   let newTagFamily = $state<TagFamily>("36h11");
   let detections = $state<DetectionRow[]>([]);
+  /** A board gave a result to read detections from, empty or not. */
+  let detectionsRead = $state(false);
   let webglFailed = $state(false);
   let hostEl = $state<HTMLDivElement | null>(null);
   let notice = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
@@ -189,9 +193,10 @@
   let poseInlierTags = $state<number | null>(null);
   let poseRmsPx = $state<number | null>(null);
   let activeGraphName = $state<string | null>(null);
-  let pose = $state({ x: 0, y: 0, headingDeg: 0, visibleTags: [] as TagKey[] });
-  let robotInTagPose = $state({ x: 0, y: 0, z: 0, distM: 0 });
-  let liveImuYaw: number | null = null;
+  // Null until the pose is known; a value is shown only while the live pose is.
+  let pose = $state({ x: 0, y: 0, headingDeg: null as number | null, visibleTags: [] as TagKey[] });
+  let robotInTagPose = $state<{ x: number; y: number; z: number; distM: number } | null>(null);
+  const liveRobotInTag = $derived(hasLivePose ? robotInTagPose : null);
 
   // Live 3D Mapping & Stereo Depth layer toggles and stats (zero fake points!).
   let showFieldLayer = $state(true);
@@ -203,7 +208,7 @@
   let mapPointCount = $state(0);
   let depthPointCount = $state(0);
   let trajPointCount = $state(0);
-  let depthRangeM = $state<[number, number]>([0.2, 6.0]);
+  let depthRangeM = $state<[number, number] | null>(null);
   let depthPreviewSrc = $state<string | null>(null);
   let hasDepthGrid = $state(false);
   let depthCanvasEl = $state<HTMLCanvasElement | null>(null);
@@ -272,18 +277,19 @@
   const MAX_DEPTH_PTS = 65536;
   const MAX_TRAJ_PTS = 2048;
 
+  // headingDeg is null when the pose has no heading; field-space points need a pose and a heading.
   let liveState: {
     hasPose: boolean;
     x: number;
     y: number;
-    headingDeg: number;
+    headingDeg: number | null;
     detections: DetectionRow[];
     rxAtMs: number;
   } = {
     hasPose: false,
     x: 0,
     y: 0,
-    headingDeg: 0,
+    headingDeg: null,
     detections: [],
     rxAtMs: 0,
   };
@@ -514,15 +520,16 @@
             e.cameraId.replace(/\.(isp\d+|preview|main|sub)$/i, "") === baseSid),
       );
       const m = savedMounts[cam.id] ?? savedMounts[sid];
-      const x = rigHit ? rigHit.forward : (m?.x ?? 0.34);
-      const y = rigHit ? rigHit.left : (m?.y ?? 0);
-      const z = rigHit ? rigHit.up : (m?.z ?? 0.36);
-      const yawDeg = rigHit ? rigHit.turn : (m?.yawDeg ?? 0);
-      const pitchDeg = rigHit ? rigHit.tilt : (m?.pitchDeg ?? 0);
-      const rollDeg = rigHit ? rigHit.roll : (m?.rollDeg ?? 0);
+      // A camera with no saved or reported mount keeps null here: it gets no pose and no drawn mount.
+      const x = rigHit ? rigHit.forward : (m?.x ?? null);
+      const y = rigHit ? rigHit.left : (m?.y ?? null);
+      const z = rigHit ? rigHit.up : (m?.z ?? null);
+      const yawDeg = rigHit ? rigHit.turn : (m?.yawDeg ?? null);
+      const pitchDeg = rigHit ? rigHit.tilt : (m?.pitchDeg ?? null);
+      const rollDeg = rigHit ? rigHit.roll : (m?.rollDeg ?? null);
       const q = rigHit
         ? (() => {
-            const tr = mountTransform({ forward: x, left: y, up: z, turn: yawDeg, tilt: pitchDeg, roll: rollDeg }).rotation;
+            const tr = mountTransform({ forward: rigHit.forward, left: rigHit.left, up: rigHit.up, turn: rigHit.turn, tilt: rigHit.tilt, roll: rigHit.roll }).rotation;
             return [tr.w, tr.x, tr.y, tr.z] as [number, number, number, number];
           })()
         : (m?.quat ?? null);
@@ -618,33 +625,30 @@
     return Math.abs(d);
   }
 
-  function hasNonZeroMount(c: RigCam): boolean {
-    return (
-      Math.abs(c.yawDeg) > 0.2 ||
-      Math.abs(c.pitchDeg) > 0.2 ||
-      Math.abs(c.rollDeg) > 0.2 ||
-      Math.abs(c.x - 0.34) > 0.005 ||
-      Math.abs(c.y) > 0.005 ||
-      Math.abs(c.z - 0.36) > 0.005
-    );
+  // Formats a value the board may not have reported: "—" when unknown.
+  function fmtOr(v: number | null | undefined, digits: number, suffix = ""): string {
+    return v === null || v === undefined ? "—" : `${v.toFixed(digits)}${suffix}`;
   }
 
+  // Unsynced means a mount is known here and the board's own saved mount differs from it (or the board holds none).
   function isCameraUnsynced(c: RigCam): boolean {
     if (c.id.startsWith("rig:")) return false;
     const bm = boardSyncedMounts[c.id] ?? boardSyncedMounts[c.styxId];
-    if (bm === undefined) return false; // Still querying board.
-    if (bm === null) return hasNonZeroMount(c);
+    if (bm === undefined) return false; // Still querying board, or the board could not be asked.
+    const mounted = asMountedRigCam(c);
+    if (!mounted) return false;
+    if (bm === null) return true;
     return (
-      Math.hypot(c.x - bm.x, c.y - bm.y, c.z - bm.z) > 0.01 ||
-      angleDiffDeg(c.yawDeg, bm.yawDeg) > 1.0 ||
-      angleDiffDeg(c.pitchDeg, bm.pitchDeg) > 1.0 ||
-      angleDiffDeg(c.rollDeg, bm.rollDeg) > 1.0
+      Math.hypot(mounted.x - bm.x, mounted.y - bm.y, mounted.z - bm.z) > 0.01 ||
+      angleDiffDeg(mounted.yawDeg, bm.yawDeg) > 1.0 ||
+      angleDiffDeg(mounted.pitchDeg, bm.pitchDeg) > 1.0 ||
+      angleDiffDeg(mounted.rollDeg, bm.rollDeg) > 1.0
     );
   }
 
   const activeMountChip = $derived.by(() => {
-    const primary = rigCams.find((c) => !c.id.startsWith("rig:")) ?? rigCams[0];
-    if (!primary || !hasNonZeroMount(primary)) return null;
+    const primary = asMountedRigCam(rigCams.find((c) => !c.id.startsWith("rig:")) ?? rigCams[0] ?? null);
+    if (!primary) return null;
     const unsynced = isCameraUnsynced(primary);
     const hasAngles =
       Math.abs(primary.yawDeg) > 0.2 || Math.abs(primary.pitchDeg) > 0.2 || Math.abs(primary.rollDeg) > 0.2;
@@ -657,7 +661,7 @@
     return { cam: primary, text, unsynced };
   });
 
-  async function syncCamToBoard(rc: RigCam) {
+  async function syncCamToBoard(rc: MountedRigCam) {
     const existing = fleetRig.entries.find(
       (e) =>
         `rig:${e.key}` === rc.id ||
@@ -684,7 +688,7 @@
     try {
       const res = await syncRigEntryToBoard(entry);
       rigNote = res.message;
-      if (res.ok && entry.boardId === boardId) {
+      if (res.sent && entry.boardId === boardId) {
         const synced = decodeMountTransform(
           mountTransform({
             forward: entry.forward,
@@ -702,7 +706,7 @@
     }
   }
 
-  function resetCamMountAngles(rc: RigCam) {
+  function resetCamMountAngles(rc: MountedRigCam) {
     const existing = fleetRig.entries.find(
       (e) =>
         `rig:${e.key}` === rc.id ||
@@ -731,20 +735,6 @@
       mountTransform({ forward: rc.x, left: rc.y, up: rc.z, turn: 0, tilt: 0, roll: 0 }),
     );
     savedMounts = { ...savedMounts, [rc.id]: zeroed, [rc.styxId]: zeroed };
-    // Also clear any stale rotation angles in Calibration Studio's local storage for this board.
-    if (!rc.id.startsWith("rig:") && boardId) {
-      try {
-        const lsKey = `atlas.calib.mount.v2:${boardId}`;
-        const raw = localStorage.getItem(lsKey);
-        const prev = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
-        localStorage.setItem(
-          lsKey,
-          JSON.stringify({ ...prev, mountX: rc.x, mountY: rc.y, mountZ: rc.z, yawDeg: 0, pitchDeg: 0, rollDeg: 0 }),
-        );
-      } catch {
-        // Ignore storage errors
-      }
-    }
     rigNote = `Reset ${rc.label} mount angles to 0° / 0° / 0°.`;
     markDirtyFn?.(true);
   }
@@ -752,16 +742,22 @@
   async function syncAllRig() {
     rigBusyKey = "__all__";
     try {
-      const targets = fleetRig.entries.filter((e) => e.linked);
-      if (targets.length === 0) {
+      const linked = fleetRig.entries.filter((e) => e.linked);
+      if (linked.length === 0) {
         rigNote = "No linked cameras in the shared rig yet.";
+        return;
+      }
+      // Only entries on a board are sent; PhotonVision and boardless entries stay in the rig.
+      const targets = linked.filter((e) => e.boardId && e.kind !== "photonvision");
+      if (targets.length === 0) {
+        rigNote = "No linked camera has a board to sync to.";
         return;
       }
       let okCount = 0;
       const syncedPatch: Record<string, DecodedMount | null> = {};
       for (const e of targets) {
         const r = await syncRigEntryToBoard(e);
-        if (r.ok) {
+        if (r.sent) {
           okCount++;
           if (e.boardId === boardId) {
             const synced = decodeMountTransform(
@@ -825,12 +821,14 @@
           if (c && !c.startsWith("topic:") && !candidates.includes(c)) candidates.push(c);
         }
         let boardDecoded: DecodedMount | null = null;
+        let boardAnswered = false;
         for (const candidate of candidates) {
           try {
             const res = await call<{ transform?: Transform | null }>("board.camera.mount.get", {
               id: bid,
               camera: candidate,
             });
+            boardAnswered = true;
             if (res?.transform?.translation && res?.transform?.rotation) {
               boardDecoded = decodeMountTransform(res.transform);
               break;
@@ -839,14 +837,18 @@
             // Board may not offer camera.mount.get or no mount saved yet for this id.
           }
         }
-        nextBoard[cam.id] = boardDecoded;
-        if (sid !== cam.id) nextBoard[sid] = boardDecoded;
+        // A failed read stays unknown (no entry), so it is not reported as "no mount kept".
+        if (boardAnswered) {
+          nextBoard[cam.id] = boardDecoded;
+          if (sid !== cam.id) nextBoard[sid] = boardDecoded;
+        }
 
+        // The local (Calibration) mount is a user-saved fallback for the first camera; the board's mount wins.
         const decoded = boardDecoded ?? (i === 0 ? localFallback : null);
         if (decoded) {
           next[cam.id] = decoded;
           if (sid !== cam.id) next[sid] = decoded;
-          // Seed shared fleet rig when board has a saved mount not yet recorded in local rig state.
+          // Seed the shared fleet rig only from a mount the board reported, never from the local fallback.
           const hasRig = untrack(() =>
             fleetRig.entries.some(
               (e) =>
@@ -856,7 +858,7 @@
                   e.cameraId.replace(/\.(isp\d+|preview|main|sub)$/i, "") === baseSid),
             ),
           );
-          if (!hasRig) {
+          if (boardDecoded && !hasRig) {
             const lo = bid.toLowerCase();
             untrack(() =>
               upsertRigEntry({
@@ -962,22 +964,31 @@
     uploadTrajPointsFn?.(stageTrajPos, trailCoords.length);
   }
 
+  // A cloud a camera measured is drawn where its mount puts it. With no mount known it is drawn from the camera
+  // itself, in the World view only: neither the robot nor the field says where that camera is.
+  const FROM_THE_CAMERA = { x: 0, y: 0, z: 0, mountQuat: OPTICAL_TO_ROBOT_Q };
+  let mapMounted = true;
+  let depthMounted = true;
+
   /** Ingest live 3D map payload (`eidos:export.map_json`): sparse map points, keyframes, and SLAM pose. */
   function ingestMapSample(raw: unknown) {
     if (!raw || typeof raw !== "object") return;
     const m = raw as Record<string, unknown>;
     mapRxAtMs = performance.now();
-    mapStateLabel = typeof m.state === "string" && m.state ? m.state : "tracking";
+    mapStateLabel = typeof m.state === "string" && m.state ? m.state : null;
 
     // Sparse 3D map points: [[x, y, z], ...] or [[x, y, z, r, g, b], ...]
     const detectedFrame = detectPayloadFrame(m, "optical");
-    const mapCamName = typeof m.camera === "string" && m.camera ? m.camera : rigCams[0]?.id ?? "cam0";
-    const mapCam = matchRigCamera(mapCamName, rigCams);
-    const mapMountQ = mapCam.mountQuat ?? OPTICAL_TO_ROBOT_Q;
+    const mapCamName = typeof m.camera === "string" ? m.camera : "";
+    const knownMapMount = asMountedRigCam(matchRigCamera(mapCamName, rigCams));
+    const mapMount = knownMapMount ?? FROM_THE_CAMERA;
     const isMapOptical = detectedFrame === "optical";
+    mapMounted = !isMapOptical || knownMapMount !== null;
     const mapFrameStr = typeof m.frame === "string" ? m.frame.toLowerCase() : "";
-    const isMapRobotLocal = mapFrameStr === "robot" || isMapOptical || !liveState.hasPose;
-    const hRad = (liveState.headingDeg * Math.PI) / 180;
+    // Field placement needs a pose and a heading; without them points stay in robot space.
+    const poseKnown = liveState.hasPose && liveState.headingDeg !== null;
+    const isMapRobotLocal = mapFrameStr === "robot" || isMapOptical || !poseKnown;
+    const hRad = ((liveState.headingDeg ?? 0) * Math.PI) / 180;
     const cosH = Math.cos(hRad);
     const sinH = Math.sin(hRad);
 
@@ -992,19 +1003,19 @@
       let fx = x, fy = y, fz = z;
       let rx = x, ry = y, rz = z;
       if (isMapOptical) {
-        const rt = rotateVecByQuat(mapMountQ, x, y, z);
-        rx = rt[0] + mapCam.x;
-        ry = rt[1] + mapCam.y;
-        rz = rt[2] + mapCam.z;
-        fx = liveState.hasPose ? liveState.x + rx * cosH - ry * sinH : rx;
-        fy = liveState.hasPose ? liveState.y + rx * sinH + ry * cosH : FIELD_W * 0.5 + ry;
+        const rt = rotateVecByQuat(mapMount.mountQuat, x, y, z);
+        rx = rt[0] + mapMount.x;
+        ry = rt[1] + mapMount.y;
+        rz = rt[2] + mapMount.z;
+        fx = poseKnown ? liveState.x + rx * cosH - ry * sinH : rx;
+        fy = poseKnown ? liveState.y + rx * sinH + ry * cosH : FIELD_W * 0.5 + ry;
         fz = rz;
       } else if (isMapRobotLocal) {
         rx = x;
         ry = y;
         rz = z;
-        fx = liveState.hasPose ? liveState.x + rx * cosH - ry * sinH : rx;
-        fy = liveState.hasPose ? liveState.y + rx * sinH + ry * cosH : FIELD_W * 0.5 + ry;
+        fx = poseKnown ? liveState.x + rx * cosH - ry * sinH : rx;
+        fy = poseKnown ? liveState.y + rx * sinH + ry * cosH : FIELD_W * 0.5 + ry;
         fz = rz;
       } else {
         // Field-space map points -> also project into Robot Space relative to live robot pose!
@@ -1060,9 +1071,8 @@
       const tr = extractVec3(mp.translation ?? mp);
       if (tr) {
         const rq = extractQuat(mp.quat ?? mp.rotation ?? mp);
-        const headingDeg = rq
-          ? Math.round(wpiQuatToRpyDeg(rq[0], rq[1], rq[2], rq[3]).yaw)
-          : Math.round(liveImuYaw ?? liveState.headingDeg);
+        // Heading only from the pose's own quaternion; the raw IMU yaw is not a field heading.
+        const headingDeg = rq ? Math.round(wpiQuatToRpyDeg(rq[0], rq[1], rq[2], rq[3]).yaw) : null;
         if (kfs.length === 0) pushTrailPoint(tr[0], tr[1], Math.max(0.06, tr[2]));
         if (!liveState.hasPose || performance.now() - liveState.rxAtMs > 500) {
           liveState = { ...liveState, hasPose: true, x: tr[0], y: tr[1], headingDeg, rxAtMs: performance.now() };
@@ -1081,9 +1091,11 @@
     depthRxAtMs = performance.now();
     hasDepthStream = true;
 
-    const minM = typeof d.min_m === "number" && Number.isFinite(d.min_m) ? d.min_m : 0.2;
-    const maxM = typeof d.max_m === "number" && Number.isFinite(d.max_m) && d.max_m > minM ? d.max_m : 6.0;
-    depthRangeM = [round2(minM), round2(maxM)];
+    // The range is the board's own; without it no distance is decoded.
+    const minM = typeof d.min_m === "number" && Number.isFinite(d.min_m) ? d.min_m : Number.NaN;
+    const maxM = typeof d.max_m === "number" && Number.isFinite(d.max_m) && d.max_m > minM ? d.max_m : Number.NaN;
+    const hasRange = Number.isFinite(minM) && Number.isFinite(maxM);
+    depthRangeM = hasRange ? [round2(minM), round2(maxM)] : null;
 
     // 1. Direct inverse-depth u8 grid (`grid_b64`, `grid_w`, `grid_h`, e.g. 200x150) -> zero-alloc decode + preview
     const gridW = typeof d.grid_w === "number" && d.grid_w > 0 ? Math.floor(d.grid_w) : 0;
@@ -1115,15 +1127,24 @@
 
     const detectedDepthFrame = detectPayloadFrame(d, "optical");
     const depthFrameStr = typeof d.frame === "string" ? d.frame.toLowerCase() : "";
-    const depthCamName = typeof d.camera === "string" && d.camera ? d.camera : rigCams[0]?.id ?? "cam0";
-    const depthCam = matchRigCamera(depthCamName, rigCams);
-    const depthMountQ = depthCam.mountQuat ?? OPTICAL_TO_ROBOT_Q;
+    const depthCamName = typeof d.camera === "string" ? d.camera : "";
+    const knownDepthMount = asMountedRigCam(matchRigCamera(depthCamName, rigCams));
+    const depthMount = knownDepthMount ?? FROM_THE_CAMERA;
     const isDepthOptical = detectedDepthFrame === "optical";
-    const isDepthField = depthFrameStr === "field" || (detectedDepthFrame === "flu" && liveState.hasPose);
-    const hRad = (liveState.headingDeg * Math.PI) / 180;
+    depthMounted = knownDepthMount !== null || (Array.isArray(d.points) && !isDepthOptical);
+    const poseKnown = liveState.hasPose && liveState.headingDeg !== null;
+    const isDepthField = depthFrameStr === "field" || (detectedDepthFrame === "flu" && poseKnown);
+    const hRad = ((liveState.headingDeg ?? 0) * Math.PI) / 180;
     const cosH = Math.cos(hRad);
     const sinH = Math.sin(hRad);
 
+    // No range means no distances: the preview stays, but no points are decoded.
+    if (!hasRange) {
+      depthPointCount = 0;
+      uploadDepthPointsFn?.(stageDepthPos, stageRobotDepthPos, stageDepthCol, 0);
+      markDirtyFn?.(false);
+      return;
+    }
     const span = Math.max(0.1, maxM - minM);
     const invSpan = 1 / span;
     const turboLut = getColormapFloatLut("turbo");
@@ -1144,7 +1165,7 @@
       const farInv = 1 / maxM;
       const nearInv = 1 / minM;
       const invStep = (nearInv - farInv) / 254;
-      const mqW = depthMountQ[0], mqX = depthMountQ[1], mqY = depthMountQ[2], mqZ = depthMountQ[3];
+      const [mqW, mqX, mqY, mqZ] = depthMount.mountQuat;
       let pxIdx = 0;
       for (let gy = 0; gy < gridH && count < MAX_DEPTH_PTS; gy++) {
         const vNorm = ((gy + 0.5) * scaleY - cyCam) * invFy;
@@ -1163,12 +1184,12 @@
           const tx0 = 2 * (mqY * zc - mqZ * yc);
           const ty0 = 2 * (mqZ * xc - mqX * zc);
           const tz0 = 2 * (mqX * yc - mqY * xc);
-          const rx = xc + mqW * tx0 + (mqY * tz0 - mqZ * ty0) + depthCam.x;
-          const ry = yc + mqW * ty0 + (mqZ * tx0 - mqX * tz0) + depthCam.y;
-          const rz = zc + mqW * tz0 + (mqX * ty0 - mqY * tx0) + depthCam.z;
+          const rx = xc + mqW * tx0 + (mqY * tz0 - mqZ * ty0) + depthMount.x;
+          const ry = yc + mqW * ty0 + (mqZ * tx0 - mqX * tz0) + depthMount.y;
+          const rz = zc + mqW * tz0 + (mqX * ty0 - mqY * tx0) + depthMount.z;
 
-          const fx = liveState.hasPose ? liveState.x + rx * cosH - ry * sinH : rx;
-          const fy = liveState.hasPose ? liveState.y + rx * sinH + ry * cosH : FIELD_W * 0.5 + ry;
+          const fx = poseKnown ? liveState.x + rx * cosH - ry * sinH : rx;
+          const fy = poseKnown ? liveState.y + rx * sinH + ry * cosH : FIELD_W * 0.5 + ry;
           const fz = rz;
 
           const b = count * 3;
@@ -1212,12 +1233,12 @@
         let fx = x, fy = y, fz = z;
         let rx = x, ry = y, rz = z;
         if (isDepthOptical) {
-          const rt = rotateVecByQuat(depthMountQ, x, y, z);
-          rx = rt[0] + depthCam.x;
-          ry = rt[1] + depthCam.y;
-          rz = rt[2] + depthCam.z;
-          fx = liveState.hasPose ? liveState.x + rx * cosH - ry * sinH : rx;
-          fy = liveState.hasPose ? liveState.y + rx * sinH + ry * cosH : FIELD_W * 0.5 + ry;
+          const rt = rotateVecByQuat(depthMount.mountQuat, x, y, z);
+          rx = rt[0] + depthMount.x;
+          ry = rt[1] + depthMount.y;
+          rz = rt[2] + depthMount.z;
+          fx = poseKnown ? liveState.x + rx * cosH - ry * sinH : rx;
+          fy = poseKnown ? liveState.y + rx * sinH + ry * cosH : FIELD_W * 0.5 + ry;
           fz = rz;
         } else if (isDepthField) {
           const dx = x - liveState.x;
@@ -1230,8 +1251,8 @@
           rx = x;
           ry = y;
           rz = z;
-          fx = liveState.hasPose ? liveState.x + rx * cosH - ry * sinH : rx;
-          fy = liveState.hasPose ? liveState.y + rx * sinH + ry * cosH : FIELD_W * 0.5 + ry;
+          fx = poseKnown ? liveState.x + rx * cosH - ry * sinH : rx;
+          fy = poseKnown ? liveState.y + rx * sinH + ry * cosH : FIELD_W * 0.5 + ry;
           fz = rz;
         }
         stageDepthPos[b] = fx;
@@ -1294,16 +1315,17 @@
 
   function clearLiveTracking() {
     const hadAnything = liveState.hasPose || liveState.detections.length > 0 || hasLivePose || detections.length > 0;
-    liveState = { hasPose: false, x: 0, y: 0, headingDeg: 0, detections: [], rxAtMs: 0 };
+    liveState = { hasPose: false, x: 0, y: 0, headingDeg: null, detections: [], rxAtMs: 0 };
     hasLivePose = false;
     poseRateHz = null;
     poseSource = null;
     poseImuFused = null;
     poseInlierTags = null;
     poseRmsPx = null;
-    pose = { x: 0, y: 0, headingDeg: 0, visibleTags: [] };
-    robotInTagPose = { x: 0, y: 0, z: 0, distM: 0 };
+    pose = { x: 0, y: 0, headingDeg: null, visibleTags: [] };
+    robotInTagPose = null;
     detections = [];
+    detectionsRead = false;
     if (hadAnything) markDirtyFn?.(true);
   }
 
@@ -1318,12 +1340,7 @@
     activeGraphName = typeof sample.graph === "string" && sample.graph ? sample.graph : null;
     poseRateHz = typeof sample.rate_hz === "number" && Number.isFinite(sample.rate_hz) ? sample.rate_hz : null;
 
-    const camName = typeof sample.camera === "string" && sample.camera ? sample.camera : rigCams[0]?.id ?? "cam0";
-    const matchedCam = matchRigCamera(camName, rigCams);
-    const preferClientMountSolve = isCameraUnsynced(matchedCam);
-    const solved = solveDetectionSample(sample, rigCams, tags, liveState, liveImuYaw, {
-      preferClientMountSolve,
-    });
+    const solved = solveDetectionSample(sample, rigCams, tags, liveState);
     const nextRows = solved.detections;
 
     if (coordSpace === "tag" && nextRows.length > 0 && !nextRows.some((r) => r.tagKey === focusedTagKey)) {
@@ -1362,7 +1379,9 @@
       headingDeg: solved.headingDeg,
       visibleTags: nextRows.map((d) => d.tagKey).sort((a, b) => a.localeCompare(b)),
     };
-    detections = [...nextRows].sort((a, b) => a.distM - b.distM);
+    // Rows with no distance sort last.
+    detectionsRead = true;
+    detections = [...nextRows].sort((a, b) => (a.distM ?? Number.POSITIVE_INFINITY) - (b.distM ?? Number.POSITIVE_INFINITY));
 
     // Also consume optional `map` and `depth` payloads forwarded inside `detections` by HeliOS (`Eidos b4fc12c5`).
     if (sample.map && typeof sample.map === "object") ingestMapSample(sample.map);
@@ -1562,28 +1581,11 @@
     markDirtyFn?.(true);
   }
 
-  const povCamOptions = $derived.by(() => {
-    if (rigCams.length > 0) return rigCams;
-    return [
-      {
-        id: "__default__",
-        styxId: "cam0",
-        label: `${boardName || "Camera"} · Default Mount`,
-        colorHex: "#e5484d",
-        colorInt: 0xe5484d,
-        x: 0.34,
-        y: 0,
-        z: 0.36,
-        yawDeg: 0,
-        pitchDeg: 0,
-        rollDeg: 0,
-        mountQuat: null,
-      },
-    ];
-  });
+  // Only real cameras (board or saved rig) are offered; with none there is no POV source.
+  const povCamOptions = $derived(rigCams);
 
   const activePovCam = $derived.by(() => {
-    return povCamOptions.find((c) => c.id === povCamId) ?? povCamOptions[0]!;
+    return povCamOptions.find((c) => c.id === povCamId) ?? null;
   });
 
   const activePovBoardCam = $derived.by(() => {
@@ -1600,9 +1602,10 @@
     );
   });
 
-  const activePovFovDeg = $derived.by(() => {
+  // null until the camera's calibration is read; the POV overlay needs it.
+  const activePovFovDeg = $derived.by((): number | null => {
     const id = activePovCam?.id ?? "";
-    return camFovs[id] ?? 68;
+    return camFovs[id] ?? null;
   });
 
   $effect(() => {
@@ -1631,13 +1634,14 @@
             calibration?: { fy?: number } | null;
           } | null>("board.calibration.get", { id: bid, camera: sid, width: 0, height: 0 });
           const fy = cal?.calibration?.fy;
-          const h = cal?.height || 800;
-          const fov = verticalFovDegFromIntrinsics(h, fy, 68);
-          nextFovs[cam.id] = fov;
-          nextFovs[sid] = fov;
+          const h = cal?.height;
+          const fov = verticalFovDegFromIntrinsics(h, fy, Number.NaN);
+          if (Number.isFinite(fov)) {
+            nextFovs[cam.id] = fov;
+            nextFovs[sid] = fov;
+          }
         } catch {
-          nextFovs[cam.id] = 68;
-          nextFovs[sid] = 68;
+          // No calibration: no field of view for this camera.
         }
       }
       if (alive) camFovs = nextFovs;
@@ -2079,7 +2083,6 @@
 
   $effect(() => {
     const bid = boardId;
-    liveImuYaw = null;
     untrack(() => {
       clearLiveTracking();
       clearMapState();
@@ -2087,11 +2090,6 @@
       clearTrail();
     });
     if (!bid) return;
-    const offFast = subscribeFast(bid, (frame) => {
-      if (frame.imu.euler) {
-        liveImuYaw = frame.imu.euler[2];
-      }
-    });
     const offDet = followBoardTopic<unknown>(bid, "detections", (sample) => {
       ingestDetectionsSample(sample);
     });
@@ -2118,7 +2116,6 @@
       offDepth();
       offMap();
       offDet();
-      offFast();
     };
   });
 
@@ -3177,12 +3174,15 @@
             camPickables.length = 0;
 
             for (const c of camsList) {
+              // A camera with no known mount is not drawn at a guessed place.
+              const mc = asMountedRigCam(c);
+              if (!mc) continue;
               const mount = new THREE.Group();
-              mount.position.set(c.x, c.z, -c.y);
+              mount.position.set(mc.x, mc.z, -mc.y);
               mount.rotation.order = "YXZ";
-              mount.rotation.y = ((c.yawDeg + 90) * Math.PI) / 180;
-              mount.rotation.x = (-c.pitchDeg * Math.PI) / 180;
-              mount.rotation.z = (c.rollDeg * Math.PI) / 180;
+              mount.rotation.y = ((mc.yawDeg + 90) * Math.PI) / 180;
+              mount.rotation.x = (-mc.pitchDeg * Math.PI) / 180;
+              mount.rotation.z = (mc.rollDeg * Math.PI) / 180;
 
               const camModel = await loadRazeCameraMesh({
                 includeLensAssembly: false,
@@ -3780,7 +3780,7 @@
             robot.quaternion.set(qx, qz, -qy, qw);
           } else if (liveState.hasPose) {
             robot.position.set(liveState.x, 0, FIELD_W - liveState.y);
-            robot.rotation.set(0, (liveState.headingDeg * Math.PI) / 180, 0);
+            if (liveState.headingDeg !== null) robot.rotation.set(0, (liveState.headingDeg * Math.PI) / 180, 0);
           } else {
             robot.position.set(0, 0, FIELD_W * 0.5);
             robot.rotation.set(0, 0, 0);
@@ -3790,7 +3790,8 @@
           const inFieldLive = workspaceMode === "live" && effectiveSpace === "field";
           const inRobotLive = workspaceMode === "live" && effectiveSpace === "robot";
           const inTagLive = workspaceMode === "live" && effectiveSpace === "tag";
-          const transparentOverlay = inPovLive && povVideoMode === "overlay" && povLiveSrc !== null;
+          const transparentOverlay =
+            inPovLive && povVideoMode === "overlay" && povLiveSrc !== null && activePovFovDeg !== null;
           if (transparentOverlay) {
             scene.background = null;
             renderer.setClearAlpha(0);
@@ -3807,10 +3808,12 @@
           emptySpaceRings.visible = envKind === "open-grid" && !showField && !transparentOverlay;
           // Field-Space map, depth cloud, and field trackline render in Field Space; Robot-Space map/depth
           // clouds render directly in front of the robot in Robot Space even with zero AprilTags visible!
-          mapPointsObj.visible = (inFieldLive || (inPovLive && liveState.hasPose)) && showMapLayer && gpuMapCount > 0;
-          depthPointsObj.visible = (inFieldLive || (inPovLive && liveState.hasPose)) && showDepthLayer && gpuDepthCount > 0;
-          robotMapPointsObj.visible = (inRobotLive || povLocalMode) && showMapLayer && gpuMapCount > 0;
-          robotDepthPointsObj.visible = (inRobotLive || povLocalMode) && showDepthLayer && gpuDepthCount > 0;
+          const inWorld = envKind !== "frc2026";
+          const fieldPlaced = liveState.hasPose && liveState.headingDeg !== null;
+          mapPointsObj.visible = (inFieldLive || inPovLive) && (inWorld || (fieldPlaced && mapMounted)) && showMapLayer && gpuMapCount > 0;
+          depthPointsObj.visible = (inFieldLive || inPovLive) && (inWorld || (fieldPlaced && depthMounted)) && showDepthLayer && gpuDepthCount > 0;
+          robotMapPointsObj.visible = (inRobotLive || povLocalMode) && mapMounted && showMapLayer && gpuMapCount > 0;
+          robotDepthPointsObj.visible = (inRobotLive || povLocalMode) && depthMounted && showDepthLayer && gpuDepthCount > 0;
           trajLineObj.visible = inFieldLive && showTrajLayer && gpuTrajCount >= 2;
           kfPointsObj.visible = inFieldLive && showTrajLayer && gpuTrajCount > 0;
           // Tag-Space dedicated robot trail renders ONLY in Tag Space (Robot Space has NO robot trackline!).
@@ -4153,8 +4156,9 @@
 
           if (lockedCamId) {
             const anchor = camAnchors.get(lockedCamId) ?? camAnchors.values().next().value;
-            const targetFov = inPovLive ? (camFovs[lockedCamId] ?? 68) : 56;
-            if (Math.abs(camera.fov - targetFov) > 0.1) {
+            // A camera with no calibration keeps the current view angle instead of a guessed one.
+            const targetFov = inPovLive ? (camFovs[lockedCamId] ?? null) : 56;
+            if (targetFov !== null && Math.abs(camera.fov - targetFov) > 0.1) {
               camera.fov = targetFov;
               camera.updateProjectionMatrix();
             }
@@ -4261,6 +4265,7 @@
             const nextZ = round2(tmpRobotWorld.y);
             const nextD = round2(tmpRobotWorld.length());
             if (
+              robotInTagPose === null ||
               robotInTagPose.x !== nextX ||
               robotInTagPose.y !== nextY ||
               robotInTagPose.z !== nextZ ||
@@ -4268,6 +4273,8 @@
             ) {
               robotInTagPose = { x: nextX, y: nextY, z: nextZ, distM: nextD };
             }
+          } else if (robotInTagPose !== null) {
+            robotInTagPose = null;
           }
           const stillActive =
             needsRender ||
@@ -4384,13 +4391,13 @@
   <div class="ph field-ph">
     {#if hasLivePose}
       <span class="chip ok mono" data-loc-status="live">
-        X {pose.x.toFixed(2)}m · Y {pose.y.toFixed(2)}m · {pose.headingDeg}°
+        X {pose.x.toFixed(2)}m · Y {pose.y.toFixed(2)}m · {fmtOr(pose.headingDeg, 0, "°")}
       </span>
       {#if poseSource}
         <span
           class="chip {poseSource === 'vision+imu' ? 'ok' : poseSource === 'imu_coast' ? 'warn' : 'neu'} mono"
           data-pose-source={poseSource}
-          title={poseImuFused ? "Vision pose fused with live Lemnos IMU" : "Vision-only pose"}
+          title={poseImuFused === null ? undefined : poseImuFused ? "Vision pose fused with live Lemnos IMU" : "Vision-only pose"}
         >
           {poseSource === "vision+imu" ? "Vision + IMU" : poseSource === "imu_coast" ? "IMU Coast" : "Vision"}
         </span>
@@ -4773,11 +4780,11 @@
               <span class="faint">· Origin (0,0,0) facing +X · {pose.visibleTags.length} live tag{pose.visibleTags.length === 1 ? "" : "s"}</span>
             {:else if coordSpace === "pov"}
               <b>CAMERA POV · {activePovCam?.label ?? "Camera"}</b>
-              <span class="faint">· VFOV {activePovFovDeg.toFixed(0)}° · {povVideoMode === "overlay" ? "3D Overlay" : povVideoMode === "split" ? "Split Video" : "3D Only"}</span>
+              <span class="faint">· VFOV {fmtOr(activePovFovDeg, 0, "°")} · {povVideoMode === "overlay" ? "3D Overlay" : povVideoMode === "split" ? "Split Video" : "3D Only"}</span>
             {:else}
               <b>TAG #{focusedTag?.id ?? 1}{focusedTag && focusedTag.family !== "36h11" ? ` (${tagFamilyLabel(focusedTag.family)})` : ""} FRAME</b>
               {#if hasLivePose}
-                <span class="faint">· Tag fixed at (0,0,0) +X · Robot Δ({robotInTagPose.x.toFixed(2)}, {robotInTagPose.y.toFixed(2)}, {robotInTagPose.z.toFixed(2)}m)</span>
+                <span class="faint">· Tag fixed at (0,0,0) +X · Robot Δ({fmtOr(liveRobotInTag?.x, 2)}, {fmtOr(liveRobotInTag?.y, 2)}, {fmtOr(liveRobotInTag?.z, 2, "m")})</span>
               {:else}
                 <span class="faint">· Tag fixed at (0,0,0) +X · Waiting for live pose</span>
               {/if}
@@ -4900,7 +4907,7 @@
             <div class="fd-head">
               <b>Camera Perspective (POV)</b>
               <span class="sp"></span>
-              <span class="chip acc mono" data-pov-fov>VFOV {activePovFovDeg.toFixed(0)}°</span>
+              <span class="chip acc mono" data-pov-fov>VFOV {fmtOr(activePovFovDeg, 0, "°")}</span>
             </div>
             <select
               class="sel mono"
@@ -4913,7 +4920,8 @@
               }}
             >
               {#each povCamOptions as c (c.id)}
-                <option value={c.id}>{c.label} ({c.x.toFixed(2)}, {c.y.toFixed(2)}, {c.z.toFixed(2)}m)</option>
+                {@const mc = asMountedRigCam(c)}
+                <option value={c.id}>{c.label}{mc ? ` (${mc.x.toFixed(2)}, ${mc.y.toFixed(2)}, ${mc.z.toFixed(2)}m)` : ""}</option>
               {/each}
             </select>
             <div class="dock-seg-row" role="radiogroup" aria-label="Camera POV live video mode" data-pov-video-mode>
@@ -4961,10 +4969,10 @@
               {/each}
             </select>
             <div class="frame-kv mono">
-              <span>Robot ΔX: <b>{robotInTagPose.x.toFixed(2)}m</b></span>
-              <span>ΔY: <b>{robotInTagPose.y.toFixed(2)}m</b></span>
-              <span>ΔZ: <b>{robotInTagPose.z.toFixed(2)}m</b></span>
-              <span>Range: <b>{robotInTagPose.distM.toFixed(2)}m</b></span>
+              <span>Robot ΔX: <b>{fmtOr(liveRobotInTag?.x, 2, "m")}</b></span>
+              <span>ΔY: <b>{fmtOr(liveRobotInTag?.y, 2, "m")}</b></span>
+              <span>ΔZ: <b>{fmtOr(liveRobotInTag?.z, 2, "m")}</b></span>
+              <span>Range: <b>{fmtOr(liveRobotInTag?.distM, 2, "m")}</b></span>
             </div>
           </div>
         {/if}
@@ -4985,33 +4993,33 @@
             {/if}
           </div>
           <div class="map-kv mono">
-            <span>Map pts: <b data-map-pts>{mapPointCount}</b></span>
-            <span>Depth pts: <b data-depth-pts>{depthPointCount}</b></span>
-            <span>Trail: <b data-traj-pts>{trajPointCount}</b></span>
+            <span>Map pts: <b data-map-pts>{mapPointCount || "—"}</b></span>
+            <span>Depth pts: <b data-depth-pts>{hasDepthStream ? depthPointCount : "—"}</b></span>
+            <span>Trail: <b data-traj-pts>{trajPointCount || "—"}</b></span>
             {#if trajPointCount > 0}
               <button type="button" class="btn sm quiet" style="justify-self:end;height:18px;padding:0 6px" onclick={clearTrail}>
                 Clear
               </button>
             {:else}
-              <span class="faint" style="justify-self:end">{depthRangeM[0]}–{depthRangeM[1]}m</span>
+              <span class="faint" style="justify-self:end">{depthRangeM ? `${depthRangeM[0]}–${depthRangeM[1]}m` : "—"}</span>
             {/if}
           </div>
           {#if depthPreviewSrc}
             <div class="depth-preview-box" data-depth-preview>
               <img class="depth-img" src={depthPreviewSrc} alt="Live stereo depth map" />
               <div class="depth-scale mono">
-                <span>{depthRangeM[0]}m</span>
+                <span>{depthRangeM ? `${depthRangeM[0]}m` : "—"}</span>
                 <span class="depth-bar"></span>
-                <span>{depthRangeM[1]}m</span>
+                <span>{depthRangeM ? `${depthRangeM[1]}m` : "—"}</span>
               </div>
             </div>
           {:else if hasDepthStream && (hasDepthGrid || depthPointCount > 0)}
             <div class="depth-preview-box" data-depth-preview>
               <canvas bind:this={depthCanvasEl} class="depth-img" width="320" height="200"></canvas>
               <div class="depth-scale mono">
-                <span>{depthRangeM[0]}m</span>
+                <span>{depthRangeM ? `${depthRangeM[0]}m` : "—"}</span>
                 <span class="depth-bar"></span>
-                <span>{depthRangeM[1]}m</span>
+                <span>{depthRangeM ? `${depthRangeM[1]}m` : "—"}</span>
               </div>
             </div>
           {:else}
@@ -5030,7 +5038,7 @@
         <div class="fd-sec" data-rig-panel bind:this={rigPanelEl}>
           <div class="fd-head">
             <b>Camera Rig &amp; Fleet</b>
-            <span class="chip neu mono">{rigCams.length}</span>
+            <span class="chip neu mono">{rigCams.length || "—"}</span>
             <span class="sp"></span>
             <button type="button" class="btn sm quiet" style="height:20px;padding:0 6px" onclick={() => (rigAddOpen = !rigAddOpen)}>
               <Icon name="plus" />Link
@@ -5088,13 +5096,16 @@
                 {@const rigEntry = fleetRig.entries.find((e) => `rig:${e.key}` === rc.id || (e.boardId === boardId && (e.cameraId === rc.styxId || e.cameraId === rc.id)))}
                 {@const entryKey = rigEntry?.key ?? `${boardId}:${rc.styxId}`}
                 {@const camUnsynced = isCameraUnsynced(rc)}
-                {@const hasRot = Math.abs(rc.yawDeg) > 0.2 || Math.abs(rc.pitchDeg) > 0.2 || Math.abs(rc.rollDeg) > 0.2}
+                {@const mc = asMountedRigCam(rc)}
+                {@const hasRot = mc !== null && (Math.abs(mc.yawDeg) > 0.2 || Math.abs(mc.pitchDeg) > 0.2 || Math.abs(mc.rollDeg) > 0.2)}
                 <div class="rig-row">
                   <div class="rig-top">
                     <span class="rig-dot" style="background:{rc.colorHex}"></span>
                     <b class="ell">{rc.label}</b>
                     {#if rigEntry?.kind === "photonvision"}
                       <span class="chip info" style="font-size:9px;padding:0 4px">PV</span>
+                    {:else if rc.id.startsWith("rig:")}
+                      <span class="chip neu" style="font-size:9px;padding:0 4px">saved, not connected</span>
                     {:else if camUnsynced}
                       <span class="chip warn" style="font-size:9px;padding:0 4px" title="Local mount differs from board's saved mount">Unsynced</span>
                     {/if}
@@ -5103,20 +5114,21 @@
                       type="button"
                       class="btn sm quiet"
                       style="height:18px;padding:0 5px;font-size:10px"
+                      disabled={!rigEntry && mc === null}
                       onclick={() => {
-                        if (!rigEntry) {
+                        if (!rigEntry && mc) {
                           upsertRigEntry({
                             boardId,
                             boardName,
                             cameraId: rc.styxId,
                             label: rc.label,
                             kind: boardId.toLowerCase().includes("raze") ? "raze" : boardId.toLowerCase().includes("esp32") ? "esp32" : "other",
-                            forward: rc.x,
-                            left: rc.y,
-                            up: rc.z,
-                            turn: rc.yawDeg,
-                            tilt: rc.pitchDeg,
-                            roll: rc.rollDeg,
+                            forward: mc.x,
+                            left: mc.y,
+                            up: mc.z,
+                            turn: mc.yawDeg,
+                            tilt: mc.pitchDeg,
+                            roll: mc.rollDeg,
                             linked: true,
                             colorHex: rc.colorHex,
                           });
@@ -5139,16 +5151,16 @@
                     {/if}
                   </div>
                   <div class="faint mono" style="font-size:10px">
-                    X {rc.x.toFixed(2)} · Y {rc.y.toFixed(2)} · Z {rc.z.toFixed(2)}m · YPR {rc.yawDeg.toFixed(0)}°/{rc.pitchDeg.toFixed(0)}°/{rc.rollDeg.toFixed(0)}°
+                    X {fmtOr(rc.x, 2)} · Y {fmtOr(rc.y, 2)} · Z {fmtOr(rc.z, 2, "m")} · YPR {fmtOr(rc.yawDeg, 0)}°/{fmtOr(rc.pitchDeg, 0)}°/{fmtOr(rc.rollDeg, 0)}°
                   </div>
-                  {#if camUnsynced || hasRot}
+                  {#if mc && (camUnsynced || hasRot)}
                     <div class="rig-quick-acts">
                       <button
                         type="button"
                         class="btn sm {camUnsynced ? 'pri' : 'quiet'}"
                         style="height:19px;padding:0 6px;font-size:10px"
                         disabled={rigBusyKey !== null}
-                        onclick={() => void syncCamToBoard(rc)}
+                        onclick={() => void syncCamToBoard(mc)}
                         data-rig-sync-board
                       >
                         Sync to board
@@ -5158,7 +5170,7 @@
                           type="button"
                           class="btn sm quiet"
                           style="height:19px;padding:0 6px;font-size:10px"
-                          onclick={() => resetCamMountAngles(rc)}
+                          onclick={() => resetCamMountAngles(mc)}
                           data-rig-reset-angles
                         >
                           Reset angles (0°)
@@ -5214,11 +5226,12 @@
                 <span class="cam-ring" style="border-color:{c.colorHex}"></span>
                 <span class="ell">{c.label}</span>
                 <span class="sp"></span>
-                <span class="faint mono">{isIso ? "Isolated" : `${c.yawDeg > 0 ? "+" : ""}${c.yawDeg}°`}</span>
+                <span class="faint mono">{isIso ? "Isolated" : c.yawDeg === null ? "—" : `${c.yawDeg > 0 ? "+" : ""}${c.yawDeg}°`}</span>
               </button>
-            {:else}
-              <div class="faint" style="font-size:11px;padding:4px 2px">No cameras reported on this board.</div>
             {/each}
+            {#if realCameras.length === 0}
+              <div class="faint" style="font-size:11px;padding:4px 2px">No cameras reported on this board.</div>
+            {/if}
           </div>
         </div>
 
@@ -5226,7 +5239,7 @@
         <div class="fd-sec fd-grow" data-detections-table>
           <div class="fd-head">
             <b>Live Detections</b>
-            <span class="chip {detections.length > 0 ? 'ok' : 'neu'} mono" data-det-count>{detections.length}</span>
+            <span class="chip {detections.length > 0 ? 'ok' : 'neu'} mono" data-det-count>{detectionsRead ? detections.length : "—"}</span>
             <span class="sp"></span>
             <button type="button" class="btn sm quiet" onclick={() => setWorkspaceMode("editor")}>
               <Icon name="edit" />Edit Map
@@ -5249,9 +5262,9 @@
               >
                 <b title="{tagFamilyLabel(d.family)} #{d.tagId}">#{d.tagId}</b>
                 <span class="det-cam"><span class="cam-swatch" style="background:{d.camColor}"></span>{d.camId}</span>
-                <span>{d.distM.toFixed(2)}m</span>
-                <span>{d.x.toFixed(1)},{d.y.toFixed(1)},{d.z.toFixed(1)}</span>
-                <span>{d.yawDeg.toFixed(0)}°/{d.pitchDeg.toFixed(0)}°</span>
+                <span>{fmtOr(d.distM, 2, "m")}</span>
+                <span>{d.x === null || d.y === null || d.z === null ? "—" : `${d.x.toFixed(1)},${d.y.toFixed(1)},${d.z.toFixed(1)}`}</span>
+                <span>{d.yawDeg === null || d.pitchDeg === null ? "—" : `${d.yawDeg.toFixed(0)}°/${d.pitchDeg.toFixed(0)}°`}</span>
               </button>
             {:else}
               <div class="faint" style="padding:10px 4px;font-size:10.5px">No live detections from board.</div>

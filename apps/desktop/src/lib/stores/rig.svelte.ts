@@ -155,11 +155,15 @@ export function toggleRigLink(key: string) {
   persist();
 }
 
-/** Pushes a rig entry's robot-to-camera mount to its board via `board.camera.mount.set`. */
-export async function syncRigEntryToBoard(entry: RigEntry): Promise<{ ok: boolean; message: string }> {
+/**
+ * Pushes a rig entry's robot-to-camera mount to its board via `board.camera.mount.set`.
+ * `sent` is true only when that call was made and succeeded; entries with no board stay local (`sent: false`).
+ */
+export async function syncRigEntryToBoard(entry: RigEntry): Promise<{ ok: boolean; sent: boolean; message: string }> {
   if (!entry.boardId || entry.kind === "photonvision") {
     return {
       ok: true,
+      sent: false,
       message: `${entry.label} saved in Atlas shared robot rig (PhotonVision mounts stay synced here).`,
     };
   }
@@ -178,11 +182,13 @@ export async function syncRigEntryToBoard(entry: RigEntry): Promise<{ ok: boolea
     });
     return {
       ok: true,
+      sent: true,
       message: `Synced ${entry.label} to ${entry.boardName}${res?.path ? ` (${res.path})` : ""}.`,
     };
   } catch (e) {
     return {
       ok: false,
+      sent: false,
       message: `${entry.label}: ${e instanceof Error ? e.message : String(e)}`,
     };
   }

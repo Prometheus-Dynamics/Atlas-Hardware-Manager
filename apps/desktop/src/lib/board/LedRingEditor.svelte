@@ -25,7 +25,7 @@
   let {
     boardId = "",
     resource = "",
-    pixelCount = 16,
+    pixelCount = null,
     livePixels = null,
     liveBrightness = null,
     liveLayer = null,
@@ -39,7 +39,8 @@
   }: {
     boardId?: string;
     resource?: string;
-    pixelCount?: number;
+    /** The ring's LED count as the board reports it; null when it reports none. */
+    pixelCount?: number | null;
     livePixels?: RgbaPixel[] | null;
     liveBrightness?: number | null;
     liveLayer?: string | null;
@@ -54,7 +55,8 @@
     onNotice?: (tone: "ok" | "err" | "info", text: string) => void;
   } = $props();
 
-  const count = $derived(Math.max(4, Math.min(64, pixelCount || 16)));
+  /** Frame size for editing (16 until the board says); shown only when the board reports a count. */
+  const count = $derived(pixelCount === null ? 16 : Math.max(4, Math.min(64, pixelCount)));
   let overrideOwner = $state(false);
   const holderName = $derived(ringHolder ? ringHolder.title || ringHolder.name : "");
   const canWriteRing = $derived(online && (!ringHolder || overrideOwner));
@@ -111,15 +113,19 @@
 
   let kfSeq = 4;
   let keyframes = $state<Keyframe[]>([
-    { id: 1, name: "Crimson Glow", durationMs: 500, transition: "fade", pixels: solidFrame(16, [229, 46, 56, 0]) },
-    { id: 2, name: "Chase Peak", durationMs: 450, transition: "fade", pixels: makeChase(16, 4, [56, 189, 248, 20]) },
-    { id: 3, name: "Warm White", durationMs: 500, transition: "fade", pixels: solidFrame(16, [255, 224, 196, 110]) },
+    { id: 1, name: "Crimson Glow", durationMs: 500, transition: "fade", pixels: blankFrame(16) },
+    { id: 2, name: "Chase Peak", durationMs: 450, transition: "fade", pixels: blankFrame(16) },
+    { id: 3, name: "Warm White", durationMs: 500, transition: "fade", pixels: blankFrame(16) },
   ]);
   let activeKfIdx = $state(0);
   let brush = $state<RgbaPixel>([229, 72, 77, 0]);
   let brushSecondary = $state<RgbaPixel>([56, 189, 248, 0]);
   let masterBrightness = $state(100);
   let syncedBadge = $state<"lemnos" | "synced" | "local">("local");
+  // The brightness the board reports (0..255) is the starting point, not a guess.
+  $effect(() => {
+    if (liveBrightness !== null) masterBrightness = Math.round((liveBrightness / 255) * 100);
+  });
   let readingRing = $state(false);
   let painting = $state(false);
   let sending = $state(false);
@@ -143,6 +149,8 @@
     } else if (stateSource === "not_reported" && syncedBadge !== "synced") {
       syncedBadge = "local";
     }
+    // Painting or a lost link: what is shown is no longer what the board last reported or was sent.
+    if (painting || !online) syncedBadge = "local";
   });
 
   function scaleByBrightness(frame: RgbaPixel[]): RgbaPixel[] {
@@ -167,7 +175,7 @@
         syncedBadge = res.state_source === "lemnos" ? "lemnos" : "synced";
         onNotice?.("ok", `Synced ${normalized.length} LEDs from board.`);
       } else {
-        onNotice?.("info", "Board ring is live; Lemnos pixels/1 has no prior pixel buffer pushed in this session.");
+        onNotice?.("info", "The board reported no pixels.");
       }
     } catch (e) {
       onNotice?.("err", `Read ring: ${e instanceof Error ? e.message : String(e)}`);
@@ -479,9 +487,9 @@
 <section class="led-studio" class:compact data-panel="led-ring">
   <div class="ph led-ph">
     <h2>{compact ? "LED Ring" : "LED Ring Keyframe Studio"}</h2>
-    <span class="chip neu mono">{count} RGBW LEDs</span>
+    <span class="chip neu mono">{pixelCount === null ? "—" : count} RGBW LEDs</span>
     <span class="chip {syncedBadge === 'local' ? 'neu' : 'ok'}" data-ring-sync={syncedBadge}>
-      {syncedBadge === "lemnos" ? "Live Lemnos sync" : syncedBadge === "synced" ? "Synced with board" : "Local studio"}
+      {syncedBadge === "lemnos" ? "Live Lemnos sync" : syncedBadge === "synced" ? "Last sent from Atlas" : "Local studio"}
     </span>
     {#if liveLayer}
       <span class="chip info mono" title="Active Lemnos indicator layer">layer: {liveLayer}{livePattern ? ` · ${livePattern}` : ""}</span>

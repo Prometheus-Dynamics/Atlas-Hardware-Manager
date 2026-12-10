@@ -198,9 +198,8 @@ impl Nt4Config {
         }
     }
 
-    /// What Atlas shows for a board whose NT4 settings it has not read: no server. No team's address is built in
-    /// (it was 10.63.90.2, one team's); the person sets the server, or the team it is derived from.
-    fn defaults_for(board_name: &str, supported: bool) -> Self {
+    /// A simulated board's NT4 settings until they are set: no server.
+    fn sim(board_name: &str) -> Self {
         Self {
             mode: "off".to_owned(),
             server: None,
@@ -216,12 +215,8 @@ impl Nt4Config {
             taken: 0,
             expired: 0,
             refused: 0,
-            status: if supported {
-                "no NT4 server set".to_owned()
-            } else {
-                "Board does not report Orion protocol level 12 NT4 hot-reload.".to_owned()
-            },
-            supported,
+            status: "no NT4 server set".to_owned(),
+            supported: true,
         }
     }
 }
@@ -387,7 +382,6 @@ pub(crate) struct Target {
     address: String,
     link: LinkId,
     family: String,
-    product: String,
     capabilities: CapabilitySet,
     /// The resource of a device a host serves (a microcontroller on the app's local server): the page reads
     /// that resource, never the host node ([`atlas_board::hosted`]).
@@ -401,13 +395,6 @@ pub(crate) fn target(core: &Core, id: &str) -> Result<Target, CallError> {
         let record = inventory
             .get(&key)
             .ok_or_else(|| CallError(format!("no device {id}")))?;
-        let product = record
-            .identity
-            .versions
-            .get("product")
-            .or_else(|| record.identity.versions.get("slot"))
-            .cloned()
-            .unwrap_or_default();
         Ok(Target {
             id: id.to_owned(),
             key: record.key.clone(),
@@ -419,7 +406,6 @@ pub(crate) fn target(core: &Core, id: &str) -> Result<Target, CallError> {
                 .family()
                 .map(|family| family.as_str().to_owned())
                 .unwrap_or_default(),
-            product,
             capabilities: record.capabilities.clone(),
             hosted: record
                 .identity
@@ -567,6 +553,15 @@ fn reported<T: Clone + Into<Value>>(value: &Reported<T>) -> Value {
 /// Matches Lemnos `orientation/1` (`quaternion.{w,x,y,z}`, `roll`/`pitch`/`yaw` in rad or deg),
 /// `imu` (`acceleration.{x,y,z}`, `angular_rate.{x,y,z}`), and `magnetometer` (`magnetic_field.{x,y,z}`).
 fn fast_json(snapshot: &Snapshot) -> Value {
+    if snapshot.connection != Connection::Live {
+        // What a lost link last read is not what the board reads now.
+        return json!({
+            "ts_ms": now_ms(),
+            "live": false,
+            "imu": { "quat": null, "accel": null, "gyro": null, "mag": null, "euler": null, "euler_fused": false },
+            "scalars": {},
+        });
+    }
     let mut quat: Option<[f64; 4]> = None;
     let mut accel: Option<[f64; 3]> = None;
     let mut gyro: Option<[f64; 3]> = None;
@@ -742,22 +737,20 @@ fn fast_json(snapshot: &Snapshot) -> Value {
     {
         mag = Some([x, y, z]);
     }
-    if euler_deg.is_none() && (roll.is_some() || pitch.is_some() || yaw.is_some()) {
+    if euler_deg.is_none()
+        && let (Some(roll), Some(pitch), Some(yaw)) = (roll, pitch, yaw)
+    {
         let scale = if euler_is_rad {
             180.0 / std::f64::consts::PI
         } else {
             1.0
         };
-        euler_deg = Some([
-            roll.unwrap_or(0.0) * scale,
-            pitch.unwrap_or(0.0) * scale,
-            yaw.unwrap_or(0.0) * scale,
-        ]);
+        euler_deg = Some([roll * scale, pitch * scale, yaw * scale]);
     }
 
     json!({
         "ts_ms": now_ms(),
-        "live": snapshot.connection == Connection::Live,
+        "live": true,
         "imu": {
             "quat": quat,
             "accel": accel,
@@ -980,11 +973,6 @@ fn health_json(snapshot: &Snapshot) -> Value {
                         "health": "retrying",
                         "reason": device.state_reason.get().cloned(),
                     }));
-                } else if matches!(device.state.get(), Some(atlas_topics::DeviceState::Running)) {
-                    ok_count += 1;
-                    if worst == "unknown" {
-                        worst = "ok";
-                    }
                 }
             }
         }
@@ -1060,7 +1048,6 @@ fn cameras_json(snapshot: &Snapshot) -> Value {
                     "name": dev_name,
                     "kind": "http",
                     "url": text,
-                    "live": true,
                 }));
             }
         }
@@ -1083,7 +1070,7 @@ async fn probe_pv_mjpeg_streams(address: &str) -> Vec<Value> {
         return Vec::new();
     }
     let mut found = Vec::new();
-    for (idx, port) in [1181_u16, 1182, 1183, 1184].into_iter().enumerate() {
+    for port in [1181_u16, 1182, 1183, 1184] {
         let sock_addr = format!("{host}:{port}");
         let ok = tokio::task::spawn_blocking(move || {
             use std::net::{SocketAddr, TcpStream};
@@ -1095,50 +1082,15 @@ async fn probe_pv_mjpeg_streams(address: &str) -> Vec<Value> {
         .await
         .unwrap_or(false);
         if ok {
-            let label = if idx % 2 == 0 {
-                format!("PV Camera {} (Input)", idx / 2 + 1)
-            } else {
-                format!("PV Camera {} (Processed)", idx / 2 + 1)
-            };
             found.push(json!({
                 "id": format!("http:pv:{port}"),
-                "name": label,
+                "name": format!("Stream :{port}"),
                 "kind": "http",
                 "url": format!("http://{host}:{port}/stream.mjpg"),
-                "live": true,
             }));
         }
     }
     found
-}
-
-/// Computes the capability-based list of service units actually present on this board
-/// (strictly derived from live Orion devices, topics, and product identity — never guessed).
-fn board_units_json(snapshot: &Snapshot, product: &str) -> Value {
-    let mut units: Vec<&'static str> = vec!["systemd", "kernel", "orion-comm"];
-    if !snapshot.devices.is_empty() {
-        units.push("lemnosd");
-    }
-    let prod_lo = product.to_ascii_lowercase();
-    // Styx runs where its listing names a camera (`styx.cameras`).
-    let has_styx = snapshot.camera_topics.iter().any(|t| t.styx.is_some());
-    let has_daedalus = snapshot.devices.iter().any(|d| {
-        let lo = d.name.to_ascii_lowercase();
-        lo.contains("daedalus") || lo.contains("eidos")
-    }) || prod_lo.contains("helios");
-    if has_styx {
-        units.push("styx-service");
-    }
-    if has_daedalus {
-        units.push("daedalusd");
-    }
-    if prod_lo.contains("helios") {
-        units.push("helios-api");
-    }
-    if prod_lo.contains("photonvision") || prod_lo.contains("pv20") {
-        units.push("photonvision");
-    }
-    Value::Array(units.into_iter().map(|u| json!(u)).collect())
 }
 
 /// Parses a hex RGBW pixel buffer string (8 hex chars per pixel) into `[[r,g,b,w], ...]`.
@@ -1180,22 +1132,18 @@ fn ring_json(
         let Some(tag) = contract else {
             continue;
         };
-        let pixel_count = device
-            .readings
-            .iter()
-            .find_map(|r| {
-                let lo = r.name.to_ascii_lowercase();
-                if matches!(lo.as_str(), "pixels" | "pixel_count" | "count" | "leds")
-                    && let Some(Scalar::Number(v)) = r.value
-                    && v.is_finite()
-                    && v >= 1.0
-                {
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    return Some((v.round() as usize).clamp(1, 256));
-                }
-                None
-            })
-            .unwrap_or(16);
+        let pixel_count = device.readings.iter().find_map(|r| {
+            let lo = r.name.to_ascii_lowercase();
+            if matches!(lo.as_str(), "pixels" | "pixel_count" | "count" | "leds")
+                && let Some(Scalar::Number(v)) = r.value
+                && v.is_finite()
+                && v >= 1.0
+            {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                return Some((v.round() as usize).clamp(1, 256));
+            }
+            None
+        });
         let brightness = device.readings.iter().find_map(|r| {
             if r.name.eq_ignore_ascii_case("brightness")
                 && let Some(Scalar::Number(v)) = r.value
@@ -1257,7 +1205,7 @@ fn ring_json(
         return json!({
             "resource": device.name,
             "contract": tag,
-            "pixel_count": pixel_count,
+            "pixel_count": pixel_count.or_else(|| pixels_val.as_array().map(Vec::len)),
             "pixels": pixels_val,
             "brightness": brightness,
             "locating": locating,
@@ -1915,7 +1863,6 @@ async fn read(core: Core, first: Target) {
                 arr.extend(extra.iter().cloned());
             }
             view["cameras"] = cams;
-            view["units"] = board_units_json(&snapshot, &target.product);
             let ring_resource = snapshot.devices.iter().find_map(|d| {
                 (d.listed
                     && d.contracts
@@ -2149,9 +2096,9 @@ async fn hosted_view(
 ) {
     let found = matches!(handle.presence(), Presence::Found(_));
     let offers = if found {
-        crate::helios::offers(handle, id).await.unwrap_or_default()
+        crate::helios::offers(handle, id).await
     } else {
-        Vec::new()
+        Ok(Vec::new())
     };
     let port = core.device_ports().port_of(resource);
     let fault = core
@@ -2160,11 +2107,14 @@ async fn hosted_view(
         .into_iter()
         .find(|seen| port.as_ref().is_some_and(|port| port.path == seen.path))
         .and_then(|port| port.last_fault);
-    view["connection"] = if offers.is_empty() {
-        json!({ "live": false, "reason": "the board is not served on its port now" })
-    } else {
-        json!({ "live": true })
+    view["connection"] = match &offers {
+        Ok(offers) if offers.is_empty() => {
+            json!({ "live": false, "reason": "the board is not served on its port now" })
+        }
+        Ok(_) => json!({ "live": true }),
+        Err(reason) => json!({ "live": false, "reason": reason }),
     };
+    let offers = offers.unwrap_or_default();
     view["can_locate"] = json!(offers.iter().any(|call| call == "board.locate"));
 
     let (fast_raw, settings, board_entry) = if found {
@@ -2218,12 +2168,9 @@ async fn hosted_view(
     if let Some(cameras) = board_cameras {
         view["cameras"] = Value::Array(cameras.clone());
     } else if offers.iter().any(|call| call == "board.camera.frame") {
-        let cam_name = shown_name
-            .map(|name| format!("{name} Camera"))
-            .unwrap_or_else(|| "Onboard Camera".to_owned());
         view["cameras"] = json!([{
             "id": "camera",
-            "name": cam_name,
+            "name": format!("{resource}.camera"),
             "kind": "topic",
             "topic": format!("{resource}.camera"),
             "field": "frame",
@@ -2249,7 +2196,9 @@ async fn hosted_view(
         .map(|board| &board["slots"])
         .filter(|value| value.is_object())
         .cloned()
-        .unwrap_or_else(|| json!({ "state": "none" }));
+        .unwrap_or_else(
+            || json!({ "state": if board_entry.is_some() { "none" } else { "not-reported" } }),
+        );
     view["actions"] = board_entry
         .as_ref()
         .and_then(|board| board["actions"].as_array())
@@ -2339,29 +2288,34 @@ fn hosted_fast_frame(bytes: &[u8], resource: &str) -> Option<Value> {
     }))
 }
 
+/// The unit a reading's own name ends in.
 fn infer_scalar_unit(name: &str) -> Option<&'static str> {
     let lo = name.to_ascii_lowercase();
-    if lo.ends_with("_c") || lo.contains("temp") {
+    if lo.ends_with("_c") {
         Some("°C")
     } else if lo.ends_with("_ms") {
         Some("ms")
     } else if lo.ends_with("_us") {
         Some("µs")
-    } else if lo.ends_with("_kb") || lo.ends_with("_kib") {
+    } else if lo.ends_with("_kb") {
         Some("KB")
-    } else if lo.ends_with("_mb") || lo.ends_with("_mib") {
+    } else if lo.ends_with("_kib") {
+        Some("KiB")
+    } else if lo.ends_with("_mb") {
         Some("MB")
+    } else if lo.ends_with("_mib") {
+        Some("MiB")
     } else if lo == "fps" || lo.ends_with("_fps") {
         Some("fps")
     } else if lo.ends_with("_hz") {
         Some("Hz")
-    } else if lo.ends_with("_v") || lo.contains("voltage") {
+    } else if lo.ends_with("_v") {
         Some("V")
-    } else if lo.ends_with("_a") || lo.contains("current") {
+    } else if lo.ends_with("_a") {
         Some("A")
-    } else if lo.ends_with("_w") || lo.contains("power") {
+    } else if lo.ends_with("_w") {
         Some("W")
-    } else if lo.ends_with("_pct") || lo.contains("percent") {
+    } else if lo.ends_with("_pct") || lo.ends_with("_percent") {
         Some("%")
     } else {
         None
@@ -2487,7 +2441,7 @@ fn hosted_hardware_json(
                     "shown": shown,
                     "bus": obj.get("bus").cloned().unwrap_or(Value::Null),
                     "kind": kind,
-                    "state": obj.get("state").cloned().unwrap_or_else(|| json!("running")),
+                    "state": obj.get("state").cloned().unwrap_or(Value::Null),
                     "reason": obj.get("reason").cloned().unwrap_or(Value::Null),
                     "health": health,
                     "health_reason": health_reason,
@@ -2533,9 +2487,9 @@ fn hosted_hardware_json(
         "shown": shown_name.unwrap_or("Board Telemetry"),
         "bus": "usb",
         "kind": "mcu",
-        "state": "running",
+        "state": Value::Null,
         "reason": Value::Null,
-        "health": "ok",
+        "health": Value::Null,
         "health_reason": Value::Null,
         "contracts": [],
         "listed": true,
@@ -3141,9 +3095,10 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                                 "timestamp_ns": header.timestamp_ns,
                                 "sequence": header.sequence,
                                 "dropped": header.dropped,
-                                "fps_milli": header.fps_milli,
-                                "exposure_us": header.exposure_us,
-                                "gain_milli": header.gain_milli,
+                                // Styx writes 0 for what it does not know.
+                                "fps_milli": (header.fps_milli != 0).then_some(header.fps_milli),
+                                "exposure_us": (header.exposure_us != 0).then_some(header.exposure_us),
+                                "gain_milli": (header.gain_milli != 0).then_some(header.gain_milli),
                                 "capture_wall_ns": header.capture_wall_ns,
                                 "latency_ms": latency_ms,
                                 "latency_unknown": latency_unknown,
@@ -3196,8 +3151,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 .await
                 .ok()
                 .and_then(|b| String::from_utf8_lossy(&b).trim().parse::<usize>().ok())
-                .unwrap_or(16)
-                .clamp(1, 256);
+                .map(|n| n.clamp(1, 256));
             let synced = lock(&core.boards().ring_pixels).get(&id).cloned();
             Ok(json!({
                 "resource": res,
@@ -3313,18 +3267,20 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             }
             let is_sim = *core.mode() == Mode::Sim;
             let board_name = board_display_name(core, &target);
-            if !is_sim && let Ok(handle) = connected(core, &target) {
-                let live = handle.with_bridge(|orion| orion.nt4_config()).await;
-                if let Ok(now) = live {
-                    let cfg = Nt4Config::from_orion(now);
-                    lock(&core.boards().nt4).insert(id.clone(), cfg.clone());
-                    return serde_json::to_value(cfg).map_err(|e| CallError(e.to_string()));
-                }
+            if !is_sim {
+                let now = connected(core, &target)?
+                    .with_bridge(|orion| orion.nt4_config())
+                    .await
+                    .map_err(|e| {
+                        CallError(format!("the board's NT4 settings were not read: {e}"))
+                    })?;
+                return serde_json::to_value(Nt4Config::from_orion(now))
+                    .map_err(|e| CallError(e.to_string()));
             }
             let cfg = {
                 let mut map = lock(&core.boards().nt4);
                 map.entry(id.clone())
-                    .or_insert_with(|| Nt4Config::defaults_for(&board_name, is_sim))
+                    .or_insert_with(|| Nt4Config::sim(&board_name))
                     .clone()
             };
             serde_json::to_value(cfg).map_err(|e| CallError(e.to_string()))
@@ -3358,9 +3314,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                     .map_err(|e| {
                         CallError(format!("the board did not take the NT4 change: {e}"))
                     })?;
-                let cfg = Nt4Config::from_orion(now);
-                lock(&core.boards().nt4).insert(id, cfg.clone());
-                return serde_json::to_value(cfg).map_err(|e| CallError(e.to_string()));
+                return serde_json::to_value(Nt4Config::from_orion(now)).map_err(|e| CallError(e.to_string()));
             }
             // The simulated node's comm core keeps no NT4 link: Orion's meaning is kept here.
             let board_name = board_display_name(core, &target);
@@ -3368,7 +3322,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 let mut map = lock(&core.boards().nt4);
                 let entry = map
                     .entry(whole.id.clone())
-                    .or_insert_with(|| Nt4Config::defaults_for(&board_name, true));
+                    .or_insert_with(|| Nt4Config::sim(&board_name));
                 let server = whole.server().map(str::to_owned);
                 entry.mode = if server.is_some() { "client" } else { "off" }.to_owned();
                 entry.connected = server.is_some();
@@ -3405,11 +3359,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                     .with_bridge(|orion| orion.reset_nt4_config())
                     .await
                     .map_err(|e| CallError(format!("could not reset board NT4 config: {e}")))?;
-                let cfg = Nt4Config::from_orion(live);
-                lock(&core.boards().nt4).insert(id, cfg.clone());
-                return serde_json::to_value(cfg).map_err(|e| CallError(e.to_string()));
+                return serde_json::to_value(Nt4Config::from_orion(live)).map_err(|e| CallError(e.to_string()));
             }
-            let cfg = Nt4Config::defaults_for(&board_name, true);
+            let cfg = Nt4Config::sim(&board_name);
             lock(&core.boards().nt4).insert(id, cfg.clone());
             serde_json::to_value(cfg).map_err(|e| CallError(e.to_string()))
         }
@@ -3446,8 +3398,8 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                     "supported": true,
                 })),
                 Err(_) => Ok(json!({
-                    "hostname": default_name,
-                    "default_hostname": default_name,
+                    "hostname": null,
+                    "default_hostname": null,
                     "supported": false,
                 })),
             }
@@ -3854,7 +3806,8 @@ async fn run_locate(handle: Handle) -> Result<String, String> {
         .await
         .ok()
         .and_then(|bytes| String::from_utf8_lossy(&bytes).trim().parse::<usize>().ok())
-        .map_or(16, |n| n.clamp(1, 256));
+        .map(|n| n.clamp(1, 256))
+        .ok_or("this board's LED ring does not say how many LEDs it has")?;
     let crimson = vec![[255_u8, 16, 16, 40]; count];
     let bright = vec![[255_u8, 255, 255, 220]; count];
     let off = vec![[0_u8, 0, 0, 0]; count];
@@ -4330,6 +4283,29 @@ mod tests {
             serde_json::json!(41.5)
         );
         assert_eq!(norm_arr[0]["readings"][0]["unit"], serde_json::json!("°C"));
+    }
+
+    /// What the board does not say is null, never a value: no state or health for a device record without them, no
+    /// unit its reading's name does not end in.
+    #[test]
+    fn a_hosted_device_that_says_nothing_shows_nothing() {
+        let mut hist = super::History::default();
+        let raw = [
+            serde_json::json!({ "name": "mcu.x", "readings": [{ "name": "power", "value": 3.0 }, { "name": "temperature" }] }),
+        ];
+        let shown = super::hosted_hardware_json(&raw, "mcu", None, None, &mut hist);
+        for key in ["state", "health", "kind", "bus"] {
+            assert!(shown[0][key].is_null(), "{key}: {shown}");
+        }
+        assert!(shown[0]["readings"][0]["unit"].is_null(), "{shown}");
+        assert!(shown[0]["readings"][1]["number"].is_null(), "{shown}");
+
+        let scalars = serde_json::json!({ "fps": 72.6 });
+        let shown = super::hosted_hardware_json(&[], "mcu", None, scalars.as_object(), &mut hist);
+        assert!(
+            shown[0]["state"].is_null() && shown[0]["health"].is_null(),
+            "{shown}"
+        );
     }
 
     #[test]

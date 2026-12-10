@@ -56,7 +56,6 @@
     computeSoftDepthCap,
     computeStereoEyeCrop,
     decodeDepthGridB64Into,
-    detectPayloadFrame,
     fluQuatToDepthThree,
     fluToDepthThree,
     getColormapFloatLut,
@@ -64,6 +63,7 @@
     inverseDepthByteToMeters,
     opticalQuatToThree,
     opticalToThree,
+    reportedPayloadFrame,
     serializePointCloudPly,
     unprojectDepthGridInto,
     type ColorMode,
@@ -108,6 +108,9 @@
   const MAX_MAP_PTS = 65_536;
   const MAX_KF_PTS = 2048;
 
+  type IntrinsicsPx = { fx: number; fy: number; cx: number; cy: number; width: number; height: number };
+  const numOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
   // View & Controls state
   let viewMode = $state<DepthViewMode>("overlay");
   let activePreset = $state<string | null>(null);
@@ -123,7 +126,9 @@
   let overlayColormap = $state<DepthColormap>("turbo");
   let overlayOpacityPct = $state<number>(55);
   let frameOverride = $state<"auto" | DepthCoordFrame>("auto");
-  let detectedFrame = $state<DepthCoordFrame>("optical");
+  // Coordinate frame the board reported for its payloads; null until one says.
+  let detectedFrame = $state<DepthCoordFrame | null>(null);
+  const shownFrame = $derived<DepthCoordFrame | null>(frameOverride === "auto" ? detectedFrame : frameOverride);
   let paused = $state(false);
 
   // Layer toggles
@@ -140,7 +145,7 @@
   let keyframeCount = $state(0);
   let slamState = $state<string | null>(null);
   let cloudFps = $state<number>(0);
-  let observedRangeM = $state<[number, number]>([0.2, 6.0]);
+  let observedRangeM = $state<[number, number] | null>(null);
   let hasDepthStream = $state(false);
   let hasMapStream = $state(false);
   let hasGridStream = $state(false);
@@ -152,7 +157,7 @@
   let overlayImgEl = $state<HTMLImageElement | null>(null);
   let stereoEyeMode = $state<StereoEyeMode>("auto");
   let imgNaturalSize = $state<{ w: number; h: number } | null>(null);
-  let cursorReadout = $state<{ xPct: number; yPct: number; distM: number | null } | null>(null);
+  let cursorReadout = $state<{ xPct: number; yPct: number; distM: number } | null>(null);
 
   const stereoCrop = $derived.by(() => {
     const nat = imgNaturalSize;
@@ -426,12 +431,18 @@
 
     const u = Math.max(0, Math.min(1, (ev.clientX - stageRect.left - offX) / Math.max(1, drawW)));
     const v = Math.max(0, Math.min(1, (ev.clientY - stageRect.top - offY) / Math.max(1, drawH)));
-    let distM: number | null = null;
-    if (depthCameraMatches && latestGrid && latestGrid.w > 0 && latestGrid.h > 0) {
-      const gx = Math.min(latestGrid.w - 1, Math.floor(u * latestGrid.w));
-      const gy = Math.min(latestGrid.h - 1, Math.floor(v * latestGrid.h));
-      const byte = latestGrid.bytes[gy * latestGrid.w + gx] ?? 0;
-      distM = inverseDepthByteToMeters(byte, latestGrid.minM, latestGrid.maxM);
+    // No grid for this camera, or an invalid pixel: no metric to show, so no probe.
+    if (!depthCameraMatches || !latestGrid || latestGrid.w <= 0 || latestGrid.h <= 0) {
+      cursorReadout = null;
+      return;
+    }
+    const gx = Math.min(latestGrid.w - 1, Math.floor(u * latestGrid.w));
+    const gy = Math.min(latestGrid.h - 1, Math.floor(v * latestGrid.h));
+    const byte = latestGrid.bytes[gy * latestGrid.w + gx] ?? 0;
+    const distM = inverseDepthByteToMeters(byte, latestGrid.minM, latestGrid.maxM);
+    if (distM === null) {
+      cursorReadout = null;
+      return;
     }
     cursorReadout = {
       xPct: ((offX + u * drawW) / stageRect.width) * 100,
@@ -445,19 +456,16 @@
     coords: Float32Array,
     dists: Float32Array,
     count: number,
-    minM: number,
-    maxM: number,
-  ): DepthGridState | null {
-    if (count === 0) return null;
+    range: { minM: number; maxM: number },
+    intr: IntrinsicsPx,
+  ): DepthGridState {
+    const { minM, maxM } = range;
     const gw = 64;
     const gh = 40;
     const bytes = new Uint8Array(gw * gh);
     const far = 1 / Math.max(0.2, maxM);
     const near = 1 / Math.max(0.05, minM);
     const span = Math.max(1e-5, near - far);
-    // Approximate pinhole FOV (~90 deg horiz, ~64 deg vert) for fallback splatting
-    const tanX = 0.92;
-    const tanY = 0.62;
     for (let i = 0; i < count; i++) {
       const b = i * 3;
       const tx = coords[b]!;
@@ -465,8 +473,9 @@
       const tz = coords[b + 2]!; // forward is -Z
       const zFwd = -tz;
       if (zFwd < minM || zFwd > maxM) continue;
-      const u = 0.5 + tx / (2 * zFwd * tanX);
-      const v = 0.5 - ty / (2 * zFwd * tanY);
+      // Project with the board's own intrinsics (the inverse of the grid unprojection).
+      const u = (intr.cx + (intr.fx * tx) / zFwd) / intr.width;
+      const v = (intr.cy - (intr.fy * ty) / zFwd) / intr.height;
       if (u < 0 || u >= 1 || v < 0 || v >= 1) continue;
       const gx = Math.floor(u * gw);
       const gy = Math.floor(v * gh);
@@ -492,8 +501,6 @@
   type RingSlice = {
     start: number;
     count: number;
-    minM: number;
-    maxM: number;
   };
   const ringPos = new Float32Array(MAX_CLOUD_PTS * 3);
   const ringRgb = new Float32Array(MAX_CLOUD_PTS * 3);
@@ -509,6 +516,10 @@
   const softCapSample = new Float32Array(300);
 
   let rxTimestamps: number[] = [];
+  // Last sample time per topic (not reactive): a stale timer clears a topic that stops.
+  const LIVE_STALE_MS = 2500;
+  let depthRxAtMs = 0;
+  let mapRxAtMs = 0;
 
   // Pre-allocated GPU backing buffers (shared directly with Three.js BufferAttributes + PLY export)
   const stageCloudPos = new Float32Array(MAX_CLOUD_PTS * 3);
@@ -581,7 +592,7 @@
   let uploadCloudFn: ((count: number) => void) | null = null;
   let uploadMapFn: ((count: number) => void) | null = null;
   let uploadTrajFn: ((count: number) => void) | null = null;
-  let updateSensorPoseFn: ((pos: [number, number, number], quat: [number, number, number, number]) => void) | null = null;
+  let updateSensorPoseFn: ((pose: { pos: [number, number, number]; quat: [number, number, number, number] } | null) => void) | null = null;
   let resetViewFn: (() => void) | null = null;
   let resizeThreeFn: (() => void) | null = null;
   let markDirtyFn: (() => void) | null = null;
@@ -606,7 +617,7 @@
     return Math.min(maxClipM, Math.max(0.8, p95 * 1.15));
   }
 
-  function pushFrameToRing(count: number, minM: number, maxM: number) {
+  function pushFrameToRing(count: number) {
     const take = Math.min(count, MAX_CLOUD_PTS);
     if (take <= 0) return;
 
@@ -614,7 +625,7 @@
       ringPos.set(scratchFramePos.subarray(0, take * 3), 0);
       ringRgb.set(scratchFrameCol.subarray(0, take * 3), 0);
       ringDist.set(scratchFrameDist.subarray(0, take), 0);
-      ringSlices = [{ start: 0, count: take, minM, maxM }];
+      ringSlices = [{ start: 0, count: take }];
       ringWriteCursor = take % MAX_CLOUD_PTS;
       ringTotalPts = take;
       return;
@@ -639,7 +650,7 @@
       ringDist.set(scratchFrameDist.subarray(firstPart, take), 0);
     }
 
-    ringSlices.push({ start: ringWriteCursor, count: take, minM, maxM });
+    ringSlices.push({ start: ringWriteCursor, count: take });
     ringWriteCursor = (ringWriteCursor + take) % MAX_CLOUD_PTS;
     ringTotalPts += take;
   }
@@ -806,8 +817,10 @@
   }
 
   function ingestDepthSample(raw: unknown) {
-    if (paused || !raw || typeof raw !== "object") return;
+    if (!raw || typeof raw !== "object") return;
     const d = raw as Record<string, unknown>;
+    depthRxAtMs = performance.now();
+    if (paused) return;
     hasDepthStream = true;
     if (typeof d.camera === "string" && d.camera.trim()) {
       depthSourceCamera = d.camera.trim();
@@ -821,8 +834,22 @@
       cloudFps = dt > 0.05 ? Math.round(((rxTimestamps.length - 1) / dt) * 10) / 10 : cloudFps;
     }
 
-    const minM = typeof d.min_m === "number" && Number.isFinite(d.min_m) ? d.min_m : 0.2;
-    const maxM = typeof d.max_m === "number" && Number.isFinite(d.max_m) && d.max_m > minM ? d.max_m : 6.0;
+    // The metric range the u8 grid is encoded in. Not reported: the grid cannot be decoded.
+    const minN = numOrNull(d.min_m);
+    const maxN = numOrNull(d.max_m);
+    const range = minN !== null && maxN !== null && minN > 0 && maxN > minN ? { minM: minN, maxM: maxN } : null;
+    // Pinhole intrinsics: all of them, or nothing is placed in the image.
+    const fxN = numOrNull(d.fx);
+    const fyN = numOrNull(d.fy);
+    const cxN = numOrNull(d.cx);
+    const cyN = numOrNull(d.cy);
+    const wN = numOrNull(d.width);
+    const hN = numOrNull(d.height);
+    const intr: IntrinsicsPx | null =
+      fxN !== null && fyN !== null && cxN !== null && cyN !== null && wN !== null && hN !== null &&
+      fxN > 0 && fyN > 0 && wN > 0 && hN > 0
+        ? { fx: fxN, fy: fyN, cx: cxN, cy: cyN, width: wN, height: hN }
+        : null;
 
     // 1. Decode inverse-depth u8 grid (`grid_b64`, `grid_w`, `grid_h`, e.g. 200×150 = 30,000 px) once into
     //    reusable scratch buffer (zero per-frame allocations) for BOTH 2D Depth Overlay and dense 3D Cloud.
@@ -830,13 +857,13 @@
     const gridH = typeof d.grid_h === "number" && d.grid_h > 0 ? Math.floor(d.grid_h) : 0;
     const gridNeed = gridW * gridH;
     let decodedGridLen = 0;
-    if (typeof d.grid_b64 === "string" && d.grid_b64.length > 0 && gridNeed > 0) {
+    if (range && typeof d.grid_b64 === "string" && d.grid_b64.length > 0 && gridNeed > 0) {
       if (scratchGridBytes.length < gridNeed) {
         scratchGridBytes = new Uint8Array(gridNeed);
       }
       decodedGridLen = decodeDepthGridB64Into(d.grid_b64, scratchGridBytes, gridNeed);
       if (decodedGridLen >= gridNeed) {
-        latestGrid = { bytes: scratchGridBytes, w: gridW, h: gridH, minM, maxM };
+        latestGrid = { bytes: scratchGridBytes, w: gridW, h: gridH, minM: range.minM, maxM: range.maxM };
         hasGridStream = true;
         if (active && viewMode !== "cloud") {
           renderDepthOverlayCanvas();
@@ -859,39 +886,31 @@
       depthPreviewSrc = null;
     }
 
-    const frameKind: DepthCoordFrame =
-      frameOverride === "auto" ? detectPayloadFrame(d, detectedFrame) : frameOverride;
-    detectedFrame = frameKind;
+    const frameKind = frameForPayload(d, detectedFrame ?? "optical");
 
-    // 2. Prefer dense `grid_b64` unprojection whenever `grid_b64`, `grid_w > 0`, `grid_h > 0`, `fx > 0`, `fy > 0`
-    //    are present (up to 30,000 points/frame with zero heap allocations!).
-    const fx = typeof d.fx === "number" && Number.isFinite(d.fx) && d.fx > 0 ? d.fx : 0;
-    const fy = typeof d.fy === "number" && Number.isFinite(d.fy) && d.fy > 0 ? d.fy : 0;
-    const widthPx = typeof d.width === "number" && Number.isFinite(d.width) && d.width > 0 ? d.width : gridW;
-    const heightPx = typeof d.height === "number" && Number.isFinite(d.height) && d.height > 0 ? d.height : gridH;
-    const cx = typeof d.cx === "number" && Number.isFinite(d.cx) ? d.cx : widthPx * 0.5;
-    const cy = typeof d.cy === "number" && Number.isFinite(d.cy) ? d.cy : heightPx * 0.5;
+    // 2. Prefer dense `grid_b64` unprojection whenever the grid, its metric range and the intrinsics are present
+    //    (up to 30,000 points/frame with zero heap allocations!).
     const worldFromCam =
       Array.isArray(d.world_from_cam) && d.world_from_cam.length >= 12
         ? (d.world_from_cam as number[])
         : null;
 
     let count = 0;
-    if (decodedGridLen >= gridNeed && gridNeed > 0 && fx > 0 && fy > 0) {
-      updateFrustumIntrinsicsFn?.(widthPx, heightPx, fx, fy, cx, cy);
+    if (decodedGridLen >= gridNeed && gridNeed > 0 && range && intr) {
+      updateFrustumIntrinsicsFn?.(intr.width, intr.height, intr.fx, intr.fy, intr.cx, intr.cy);
       count = unprojectDepthGridInto(
         {
           gridBytes: scratchGridBytes,
           gridW,
           gridH,
-          width: widthPx,
-          height: heightPx,
-          fx,
-          fy,
-          cx,
-          cy,
-          minM,
-          maxM,
+          width: intr.width,
+          height: intr.height,
+          fx: intr.fx,
+          fy: intr.fy,
+          cx: intr.cx,
+          cy: intr.cy,
+          minM: range.minM,
+          maxM: range.maxM,
           worldFromCam,
           coordFrame: frameKind,
           minClipM: nearClipM,
@@ -909,14 +928,14 @@
             gridBytes: scratchGridBytes,
             gridW,
             gridH,
-            width: widthPx,
-            height: heightPx,
-            fx,
-            fy,
-            cx,
-            cy,
-            minM,
-            maxM,
+            width: intr.width,
+            height: intr.height,
+            fx: intr.fx,
+            fy: intr.fy,
+            cx: intr.cx,
+            cy: intr.cy,
+            minM: range.minM,
+            maxM: range.maxM,
             nearClipM,
             farClipM,
             coordFrame: frameKind,
@@ -1005,27 +1024,28 @@
 
     lastFramePoints = count;
     if (count > 0) {
-      if (!hasGridStream) {
-        latestGrid = synthesizeGridFromPoints(scratchFramePos, scratchFrameDist, count, minM, maxM);
+      // A heatmap from points needs the range it is coded in and the intrinsics that place them.
+      if (!hasGridStream && range && intr) {
+        latestGrid = synthesizeGridFromPoints(scratchFramePos, scratchFrameDist, count, range, intr);
         if (active) renderDepthOverlayCanvas();
       }
       if (voxelGrowMode) {
         voxelAcc.ingest(scratchFramePos, scratchFrameCol, scratchFrameDist, count, nearClipM, farClipM);
       }
-      pushFrameToRing(count, minM, maxM);
+      pushFrameToRing(count);
       rebuildAccumulatedCloud();
     }
   }
 
   function ingestMapSample(raw: unknown) {
-    if (paused || !raw || typeof raw !== "object") return;
+    if (!raw || typeof raw !== "object") return;
     const m = raw as Record<string, unknown>;
+    mapRxAtMs = performance.now();
+    if (paused) return;
     hasMapStream = true;
-    slamState = typeof m.state === "string" && m.state ? m.state : "tracking";
+    slamState = typeof m.state === "string" && m.state ? m.state : null;
 
-    const frameKind: DepthCoordFrame =
-      frameOverride === "auto" ? detectPayloadFrame(m, "optical") : frameOverride;
-    detectedFrame = frameKind;
+    const frameKind = frameForPayload(m, "optical");
 
     const pts = Array.isArray(m.points) ? (m.points as unknown[]) : [];
     const take = Math.min(pts.length, MAX_MAP_PTS);
@@ -1080,26 +1100,26 @@
 
     const mp = m.pose as Record<string, unknown> | undefined;
     if (mp && typeof mp === "object" && mp.valid !== false) {
+      // A pose needs both its position and its rotation; without both there is no sensor to draw.
       const tr = extractVec3(mp.translation ?? mp);
       const rq = extractQuat(mp.quat ?? mp.rotation ?? mp);
-      if (tr) {
+      if (tr && rq) {
         const pos =
           frameKind === "flu" ? fluToDepthThree(tr[0], tr[1], tr[2]) : opticalToThree(tr[0], tr[1], tr[2]);
-        const quat: [number, number, number, number] = rq
-          ? frameKind === "flu"
+        const quat: [number, number, number, number] =
+          frameKind === "flu"
             ? fluQuatToDepthThree(rq[0], rq[1], rq[2], rq[3])
-            : opticalQuatToThree(rq[0], rq[1], rq[2], rq[3])
-          : [0, 0, 0, 1];
+            : opticalQuatToThree(rq[0], rq[1], rq[2], rq[3]);
         lastSensorPose = { pos, quat };
-        updateSensorPoseFn?.(pos, quat);
+        updateSensorPoseFn?.(lastSensorPose);
       }
     }
 
-    // Build active SLAM feature sightlines from current camera pose to tracked 3D landmarks
-    const camOrigin = lastSensorPose?.pos ?? [0, 0, 0];
+    // Build active SLAM feature sightlines from the current camera pose to tracked 3D landmarks (none without a pose)
+    const camOrigin = lastSensorPose?.pos ?? null;
     const rayStep = count > MAX_FEATURE_RAYS ? Math.ceil(count / MAX_FEATURE_RAYS) : 1;
     let rOut = 0;
-    for (let i = 0; i < count && rOut < MAX_FEATURE_RAYS; i += rayStep) {
+    for (let i = 0; camOrigin && i < count && rOut < MAX_FEATURE_RAYS; i += rayStep) {
       const sb = i * 3;
       const rb = rOut * 6;
       stageRayPos[rb] = camOrigin[0];
@@ -1133,14 +1153,59 @@
     cloudFps = 0;
     lastSensorPose = null;
     cursorReadout = null;
+    observedRangeM = null;
+    depthRxAtMs = 0;
+    mapRxAtMs = 0;
     renderDepthOverlayCanvas();
     uploadCloudFn?.(0);
     uploadMapFn?.(0);
     uploadTrajFn?.(0);
     uploadMeshFn?.(0);
     uploadFeatureRaysFn?.(0);
-    updateSensorPoseFn?.([0, 0, 0], [0, 0, 0, 1]);
+    updateSensorPoseFn?.(null);
     markDirtyFn?.();
+  }
+
+  // The depth topic went quiet: drop its frames, grid and rate. A persistent `Grow` map stays, as designed.
+  function clearDepthStream() {
+    depthRxAtMs = 0;
+    hasDepthStream = false;
+    ringSlices = [];
+    ringWriteCursor = 0;
+    ringTotalPts = 0;
+    bufferFrameCount = 0;
+    latestGrid = null;
+    hasGridStream = false;
+    rxTimestamps = [];
+    cloudFps = 0;
+    lastFramePoints = 0;
+    cursorReadout = null;
+    if (!voxelGrowMode) observedRangeM = null;
+    rebuildAccumulatedCloud();
+    renderDepthOverlayCanvas();
+    markDirtyFn?.();
+  }
+
+  // The map topic went quiet: drop its landmarks, keyframes, SLAM state and pose.
+  function clearMapStream() {
+    mapRxAtMs = 0;
+    hasMapStream = false;
+    slamState = null;
+    rawMapCount = 0;
+    rebuildMapColors();
+    keyframeCount = 0;
+    uploadTrajFn?.(0);
+    uploadFeatureRaysFn?.(0);
+    lastSensorPose = null;
+    updateSensorPoseFn?.(null);
+    markDirtyFn?.();
+  }
+
+  // The board's frame for this payload: its own statement, else the stream's last one. A fixed override wins.
+  function frameForPayload(raw: Record<string, unknown>, fallback: DepthCoordFrame): DepthCoordFrame {
+    const reported = reportedPayloadFrame(raw);
+    if (reported) detectedFrame = reported;
+    return frameOverride === "auto" ? (reported ?? fallback) : frameOverride;
   }
 
   async function activatePreset(presetId: DepthPresetId) {
@@ -1287,18 +1352,21 @@
           : obj.active && typeof obj.active === "object"
             ? [obj.active]
             : [];
+      // The preset highlight follows the running list: none running means none highlighted.
+      let running: string | null = null;
       for (const item of runsList) {
         if (!item || typeof item !== "object") continue;
         const r = item as Record<string, unknown>;
         const g = typeof r.graph === "string" ? r.graph : typeof r.name === "string" ? r.name : "";
         if (/(?:depth|stereo|mapping|slam)/i.test(g)) {
-          activePreset = g;
+          running = g;
           if (typeof r.camera === "string" && r.camera.trim() && !depthSourceCamera) {
             depthSourceCamera = r.camera.trim();
           }
           break;
         }
       }
+      activePreset = running;
       if (typeof obj.active === "string") activePreset = obj.active;
     };
 
@@ -1324,11 +1392,9 @@
           const dr = (s.runs as Record<string, unknown>[]).find(
             (r) => typeof r?.graph === "string" && /(?:depth|stereo|mapping|slam)/i.test(r.graph),
           );
-          if (dr) {
-            if (typeof dr.graph === "string") activePreset = dr.graph;
-            if (typeof dr.camera === "string" && dr.camera.trim()) {
-              depthSourceCamera = dr.camera.trim();
-            }
+          activePreset = dr && typeof dr.graph === "string" ? dr.graph : null;
+          if (dr && typeof dr.camera === "string" && dr.camera.trim()) {
+            depthSourceCamera = dr.camera.trim();
           }
         }
         if (s.depth && typeof s.depth === "object") ingestDepthSample(s.depth);
@@ -1336,7 +1402,15 @@
       }
     });
 
+    // A topic that stops sending for LIVE_STALE_MS is cleared, not left showing its last values.
+    const staleTimer = setInterval(() => {
+      const now = performance.now();
+      if (depthRxAtMs > 0 && now - depthRxAtMs > LIVE_STALE_MS) clearDepthStream();
+      if (mapRxAtMs > 0 && now - mapRxAtMs > LIVE_STALE_MS) clearMapStream();
+    }, 500);
+
     return () => {
+      clearInterval(staleTimer);
       window.removeEventListener("atlas:pipelines-changed", onChanged);
       offDet();
       offMap();
@@ -1417,6 +1491,9 @@
 
         // Live sensor camera wireframe frustum (points cleanly along -Z forward; updates from live fx/fy/cx/cy)
         const sensorGroup = new THREE.Group();
+        // The sensor is drawn only once it has a reported pose and intrinsics (no invented origin or shape).
+        let sensorPosed = false;
+        let sensorShaped = false;
         const fz = -0.45;
         const frustumVerts = new Float32Array(16 * 3);
         const setFrustumShape = (fxL: number, fxR: number, fyB: number, fyT: number) => {
@@ -1446,6 +1523,7 @@
 
         updateFrustumIntrinsicsFn = (wPx, hPx, fxVal, fyVal, cxVal, cyVal) => {
           if (wPx <= 0 || hPx <= 0 || fxVal <= 0 || fyVal <= 0) return;
+          sensorShaped = true;
           const d = Math.abs(fz);
           const xL = ((0 - cxVal) / fxVal) * d;
           const xR = ((wPx - cxVal) / fxVal) * d;
@@ -1583,7 +1661,7 @@
             // Priority 1: Snap to Camera Optical Origin / live sensor pose (<= 22 px)
             tmpWorld.copy(sensorGroup.position);
             tmpProj.copy(tmpWorld).project(camera);
-            if (tmpProj.z >= -1 && tmpProj.z <= 1) {
+            if (sensorPosed && tmpProj.z >= -1 && tmpProj.z <= 1) {
               const ox = (tmpProj.x * 0.5 + 0.5) * rect.width;
               const oy = (-tmpProj.y * 0.5 + 0.5) * rect.height;
               if (Math.hypot(ox - sx, oy - sy) <= 22) {
@@ -1833,9 +1911,12 @@
           invalidate();
         };
 
-        updateSensorPoseFn = (pos, quat) => {
-          sensorGroup.position.set(pos[0], pos[1], pos[2]);
-          sensorGroup.quaternion.set(quat[0], quat[1], quat[2], quat[3]);
+        updateSensorPoseFn = (pose) => {
+          sensorPosed = pose !== null;
+          if (pose) {
+            sensorGroup.position.set(pose.pos[0], pose.pos[1], pose.pos[2]);
+            sensorGroup.quaternion.set(pose.quat[0], pose.quat[1], pose.quat[2], pose.quat[3]);
+          }
           invalidate();
         };
 
@@ -1845,7 +1926,7 @@
           invalidate();
         };
 
-        if (lastSensorPose) updateSensorPoseFn(lastSensorPose.pos, lastSensorPose.quat);
+        updateSensorPoseFn(lastSensorPose);
         rebuildAccumulatedCloud();
         rebuildMapColors();
 
@@ -1889,7 +1970,7 @@
           featureRaysObj.visible = showMapLandmarks && showCamFrustum && gpuRayCount > 0;
           meshSolidObj.visible = meshMode === "solid" && gpuMeshTris > 0;
           meshWireObj.visible = meshMode === "wire" && gpuMeshTris > 0;
-          sensorGroup.visible = showCamFrustum;
+          sensorGroup.visible = showCamFrustum && sensorPosed && sensorShaped;
           trajLine.visible = showTrajectory && gpuTrajCount >= 2;
           kfDots.visible = showTrajectory && gpuTrajCount > 0;
 
@@ -2152,7 +2233,7 @@
             >
               <span class="cross-ring"></span>
               <span class="cross-pill">
-                {cursorReadout.distM !== null ? `${cursorReadout.distM.toFixed(2)} m` : "—"}
+                {cursorReadout.distM.toFixed(2)} m
               </span>
             </div>
           {/if}
@@ -2330,7 +2411,7 @@
 
           <div class="depth-hud mono" data-depth-hud>
             <div>
-              <b>{boardName}</b> · 3D CLOUD · Frame: <b>{detectedFrame.toUpperCase()}</b>{paused ? " · PAUSED" : ""}
+              <b>{boardName}</b> · 3D CLOUD · Frame: <b>{shownFrame ? shownFrame.toUpperCase() : "—"}</b>{paused ? " · PAUSED" : ""}
             </div>
             <div class="faint">
               Mesh: {meshTriCount.toLocaleString()} tris · Map: {depthPointCount.toLocaleString()} pts ({voxelGrowMode ? "Grow 150k" : `${bufferFrameCount}f`}) · Features: {mapLandmarkCount.toLocaleString()} · KFs: {keyframeCount}
@@ -2442,7 +2523,7 @@
         <div class="dd-field">
           <div class="dd-row">
             <span>Surface Mesh</span>
-            <span class="mono">{meshMode === "off" ? "Off" : `${meshMode} · ${meshTriCount.toLocaleString()} tris`}</span>
+            <span class="mono">{meshMode === "off" ? "Off" : hasDepthStream || hasMapStream || meshTriCount > 0 ? `${meshMode} · ${meshTriCount.toLocaleString()} tris` : meshMode}</span>
           </div>
           <div class="seg" role="radiogroup" aria-label="Progressive surface mesh mode" data-depth-mesh-mode>
             <button type="button" class:on={meshMode === "solid"} onclick={() => { meshMode = "solid"; markDirtyFn?.(); }}>Solid</button>
@@ -2487,7 +2568,7 @@
         <div class="dd-field">
           <div class="dd-row">
             <span>Input Frame</span>
-            <span class="mono">{frameOverride === "auto" ? `Auto (${detectedFrame})` : frameOverride}</span>
+            <span class="mono">{frameOverride === "auto" ? `Auto (${detectedFrame ?? "—"})` : frameOverride}</span>
           </div>
           <div class="seg" role="radiogroup" aria-label="Coordinate frame convention" data-depth-frame-mode>
             <button type="button" class:on={frameOverride === "auto"} onclick={() => (frameOverride = "auto")}>Auto</button>
@@ -2510,17 +2591,17 @@
           <b>Live Telemetry</b>
           <span class="sp"></span>
           <span class="chip {hasDepthStream || hasMapStream ? 'ok' : 'neu'} mono">
-            {hasDepthStream || hasMapStream ? "Streaming" : "Idle"}
+            {hasDepthStream || hasMapStream ? "Streaming" : "—"}
           </span>
         </div>
         <div class="dd-kv mono">
-          <span>Surface Mesh</span><b data-depth-stat-mesh>{meshTriCount.toLocaleString()} tris</b>
-          <span>Depth Cloud</span><b data-depth-stat-pts>{depthPointCount.toLocaleString()}</b>
-          <span>Last Frame</span><b>{lastFramePoints.toLocaleString()}</b>
-          <span>Map Landmarks</span><b data-depth-stat-map>{mapLandmarkCount.toLocaleString()}</b>
-          <span>Keyframes</span><b data-depth-stat-kfs>{keyframeCount.toLocaleString()}</b>
+          <span>Surface Mesh</span><b data-depth-stat-mesh>{hasDepthStream || hasMapStream || meshTriCount > 0 ? `${meshTriCount.toLocaleString()} tris` : "—"}</b>
+          <span>Depth Cloud</span><b data-depth-stat-pts>{hasDepthStream || hasMapStream || depthPointCount > 0 ? depthPointCount.toLocaleString() : "—"}</b>
+          <span>Last Frame</span><b>{hasDepthStream || hasMapStream || lastFramePoints > 0 ? lastFramePoints.toLocaleString() : "—"}</b>
+          <span>Map Landmarks</span><b data-depth-stat-map>{hasMapStream || mapLandmarkCount > 0 ? mapLandmarkCount.toLocaleString() : "—"}</b>
+          <span>Keyframes</span><b data-depth-stat-kfs>{hasMapStream || keyframeCount > 0 ? keyframeCount.toLocaleString() : "—"}</b>
           <span>Cloud Rate</span><b>{cloudFps > 0 ? `${cloudFps.toFixed(1)} Hz` : "—"}</b>
-          <span>Depth Span</span><b>{observedRangeM[0].toFixed(2)}–{observedRangeM[1].toFixed(2)} m</b>
+          <span>Depth Span</span><b>{observedRangeM ? `${observedRangeM[0].toFixed(2)}–${observedRangeM[1].toFixed(2)} m` : "—"}</b>
         </div>
       </div>
     </aside>

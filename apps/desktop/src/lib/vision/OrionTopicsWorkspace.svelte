@@ -6,7 +6,7 @@
   import Notice from "../ui/Notice.svelte";
   import ElasticDashboard from "../dashboard/ElasticDashboard.svelte";
   import { call } from "../api/client";
-  import { prefs, setPref } from "../stores/prefs.svelte";
+  import { setPref } from "../stores/prefs.svelte";
   import {
     getBoardNt4,
     joinRules,
@@ -43,13 +43,14 @@
   let pinnedPaths = $state<string[]>([]);
   let collapsedSubs = $state<Record<string, boolean>>({});
 
-  let nt4Team = $state<number | null>(prefs.defaultTeam);
-  let nt4Server = $state(prefs.defaultTeam !== null ? teamToServer(prefs.defaultTeam) : "");
+  // The NT4 form shows the board's configuration only once the board has given it (`nt4State`); until then it is blank.
+  let nt4Team = $state<number | null>(null);
+  let nt4Server = $state("");
   let nt4Off = $state(false);
   let nt4Name = $state("");
-  let nt4PeriodMs = $state(20);
-  let nt4PublishText = $state("lemnos.*, styx.*");
-  let nt4AcceptText = $state("robot.*");
+  let nt4PeriodMs = $state<number | null>(null);
+  let nt4PublishText = $state("");
+  let nt4AcceptText = $state("");
   let nt4State = $state<Nt4Config | null>(null);
   let nt4Saving = $state(false);
   let nt4Note = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
@@ -62,15 +63,27 @@
     const parsed = parseTeamFromServer(cfg.server);
     if (parsed !== null) nt4Team = parsed;
     nt4Name = cfg.name ?? "";
-    nt4PeriodMs = cfg.period_ms ?? 20;
+    nt4PeriodMs = cfg.period_ms;
     nt4PublishText = joinRules(cfg.publish);
     nt4AcceptText = joinRules(cfg.accept);
+  }
+
+  function clearNt4() {
+    nt4State = null;
+    nt4Off = false;
+    nt4Team = null;
+    nt4Server = "";
+    nt4Name = "";
+    nt4PeriodMs = null;
+    nt4PublishText = "";
+    nt4AcceptText = "";
   }
 
   $effect(() => {
     const bid = boardId;
     if (!bid || !online || nt4LoadedFor === bid) return;
     nt4LoadedFor = bid;
+    clearNt4();
     void getBoardNt4(bid)
       .then((cfg) => applyNt4(cfg))
       .catch(() => {});
@@ -85,7 +98,7 @@
       server: nt4Server,
       team: nt4Team,
       name: nt4Name,
-      periodMs: nt4PeriodMs,
+      periodMs: nt4PeriodMs ?? 0,
       publishText: nt4PublishText,
       acceptText: nt4AcceptText,
     });
@@ -232,7 +245,7 @@
         return {
           id: dev.name,
           title,
-          health: dev.health ?? dev.state ?? "online",
+          health: dev.health ?? dev.state ?? null,
           contracts: dev.contracts,
           items,
         };
@@ -299,8 +312,8 @@
   <section class="panel fill" style="min-height:0">
     <div class="ph">
       <h2>Subsystems &amp; Watchlist</h2>
-      <span class="chip ok mono">{deviceCards.length} subsystems</span>
-      <span class="chip neu mono">{allItems.length} topics</span>
+      <span class="chip neu mono">{hardware.length > 0 ? deviceCards.length : "—"} subsystems</span>
+      <span class="chip neu mono">{hardware.length > 0 ? allItems.length : "—"} topics</span>
       <span class="sp"></span>
       <input
         class="inp"
@@ -356,7 +369,7 @@
           >
             <span class="faint mono" style="width:10px">{collapsed ? "▸" : "▾"}</span>
             <b>{card.title}</b>
-            <span class="chip {card.health === 'ok' || card.health === 'running' ? 'ok' : card.health === 'degraded' ? 'warn' : 'neu'}">{card.health}</span>
+            <span class="chip {card.health === 'ok' || card.health === 'running' ? 'ok' : card.health === 'degraded' ? 'warn' : 'neu'}">{card.health ?? "—"}</span>
             <span class="chip neu mono">{card.items.length}</span>
             <span class="sp"></span>
             <span class="faint mono" style="font-size:10px">{card.contracts.slice(0, 2).join(" · ")}</span>
@@ -425,7 +438,7 @@
     <section class="panel" data-panel="orion-runner">
       <div class="ph">
         <h2>Action Invocation</h2>
-        <span class="chip neu mono">{actions.length} offered</span>
+        <span class="chip neu mono">{actions.length || "—"} offered</span>
       </div>
       <div class="pb" style="gap:8px">
         {#if actions.length === 0}
@@ -497,8 +510,8 @@
         <div class="ctrl">
           <span>NT4 Client</span>
           <div class="seg" role="radiogroup" aria-label="NT4 client mode">
-            <button type="button" role="radio" aria-checked={!nt4Off} class:on={!nt4Off} disabled={!nt4State} onclick={() => (nt4Off = false)}>On</button>
-            <button type="button" role="radio" aria-checked={nt4Off} class:on={nt4Off} disabled={!nt4State} onclick={() => (nt4Off = true)}>Off</button>
+            <button type="button" role="radio" aria-checked={nt4State !== null && !nt4Off} class:on={nt4State !== null && !nt4Off} disabled={!nt4State} onclick={() => (nt4Off = false)}>On</button>
+            <button type="button" role="radio" aria-checked={nt4State !== null && nt4Off} class:on={nt4State !== null && nt4Off} disabled={!nt4State} onclick={() => (nt4Off = true)}>Off</button>
           </div>
         </div>
 
@@ -508,6 +521,7 @@
             <input
               type="number"
               class="inp mono"
+              placeholder="—"
               bind:value={nt4Team}
               oninput={() => {
                 // A team or server typed is the client on.
@@ -530,7 +544,7 @@
           </div>
           <div class="ctrl">
             <span>Period (ms)</span>
-            <input type="number" class="inp mono" min="5" max="5000" step="5" bind:value={nt4PeriodMs} />
+            <input type="number" class="inp mono" placeholder="—" min="5" max="5000" step="5" bind:value={nt4PeriodMs} />
           </div>
         </div>
 

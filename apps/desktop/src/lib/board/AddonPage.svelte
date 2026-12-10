@@ -336,17 +336,21 @@
     {/if}
   {:else if p.kind === "number"}
     <span class="ap-num" data-addon-part="number">
-      <StudioControl
-        label={String(p["label"] ?? "")}
-        value={typeof value === "number" ? value : Number(p["min"] ?? 0)}
-        min={Number(p["min"] ?? 0)}
-        max={Number(p["max"] ?? 100)}
-        step={Number(p["step"] ?? 1)}
-        unit={typeof p["unit"] === "string" ? p["unit"] : ""}
-        decimals={Number(p["decimals"] ?? 0)}
-        disabled={off || readOnly}
-        onchange={(v) => pick(key, p, v, row)}
-      />
+      {#if typeof value === "number"}
+        <StudioControl
+          label={String(p["label"] ?? "")}
+          value={value}
+          min={Number(p["min"] ?? 0)}
+          max={Number(p["max"] ?? 100)}
+          step={Number(p["step"] ?? 1)}
+          unit={typeof p["unit"] === "string" ? p["unit"] : ""}
+          decimals={Number(p["decimals"] ?? 0)}
+          disabled={off || readOnly}
+          onchange={(v) => pick(key, p, v, row)}
+        />
+      {:else}
+        <span class="faint mono">—</span>
+      {/if}
     </span>
   {:else if p.kind === "select"}
     {@const options = optionsOf(p, row)}

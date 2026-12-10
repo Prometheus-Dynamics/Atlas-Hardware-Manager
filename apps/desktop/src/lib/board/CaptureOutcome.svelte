@@ -22,13 +22,13 @@
       case "capturing":
         return "Capturing on the board…";
       case "fetching":
-        return `Fetching ${bytes(s.got ?? 0)} of ${bytes(s.size ?? 0)}`;
+        return `Fetching ${s.got == null ? "" : bytes(s.got)}${s.size == null ? "" : `${s.got == null ? "" : " "}of ${bytes(s.size)}`}`.trim();
       case "checking":
         return "Checking every file against the manifest…";
       case "choosing":
         return "Choose where to save the capture";
       case "saved":
-        return `Saved ${bytes(s.size ?? 0)}, ${s.files ?? 0} files checked: ${s.path ?? ""}`;
+        return `Saved ${s.size == null ? "" : `${bytes(s.size)}, `}${s.files == null ? "" : `${s.files} files checked: `}${s.path ?? ""}`;
       case "not-saved":
         return "Not saved: no file was chosen";
       case "refused":

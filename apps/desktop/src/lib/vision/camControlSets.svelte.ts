@@ -31,7 +31,8 @@ export function flagAsOption(options: string[], v: unknown): unknown {
   return (v ? (pick("on") ?? pick("auto")) : pick("off")) ?? v;
 }
 
-export type Confirmed = { value: number | boolean | string; auto: boolean };
+/** What the camera confirmed; `value` is undefined when the board reported none (the page shows "—"). */
+export type Confirmed = { value: number | boolean | string | undefined; auto: boolean };
 
 /**
  * One page's camera-control sets: what the camera last confirmed for each control (a name, or `dev:<id>` for a
@@ -86,7 +87,7 @@ export class CamSets {
   failed(key: string, label: string, e: unknown): Confirmed | undefined {
     const was = this.#confirmed.get(key);
     const why = e instanceof Error ? e.message : String(e);
-    const shown = was ? (was.auto ? "Auto" : String(was.value)) : undefined;
+    const shown = was?.auto ? "Auto" : was?.value === undefined ? undefined : String(was.value);
     this.say(key, `${label}: ${why}${shown !== undefined ? ` (showing ${shown}, what the camera last confirmed)` : ""}`);
     return was;
   }

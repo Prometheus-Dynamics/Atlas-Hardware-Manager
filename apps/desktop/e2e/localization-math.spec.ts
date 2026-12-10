@@ -73,7 +73,6 @@ test("verbatim Raze payload with robot_pose.valid=false and Eidos quat solves Fi
     [RAZE_CAM],
     [TAG_1],
     { x: 0, y: 0, headingDeg: 0 },
-    null,
   );
 
   // 1. Field Space: Tag Map fallback solves a real robot pose even when robot_pose.valid === false.
@@ -115,7 +114,6 @@ test("straight-ahead tag (identity Eidos quat) faces back at robot upright and p
     [RAZE_CAM],
     [TAG_1],
     { x: 0, y: 0, headingDeg: 0 },
-    null,
   );
 
   expect(res.hasPose).toBe(true);
@@ -151,7 +149,6 @@ test("all 6 physical DOF motions map accurately in Robot, Tag, and Three.js fram
       [RAZE_CAM],
       [TAG_1],
       { x: 0, y: 0, headingDeg: 0 },
-      null,
     );
     return res.detections[0]!;
   };
@@ -203,7 +200,7 @@ test("all 6 physical DOF motions map accurately in Robot, Tag, and Three.js fram
   expect(threeUp[2]).toBeCloseTo(-rollCwUp[1], 4);
 });
 
-test("180-deg rolled mount with preferClientMountSolve stays consistent across Field, Robot, and Tag spaces", () => {
+test("a 180-deg rolled mount turns Robot and Tag space, and Field space is where the board says it is", () => {
   const rolledMount = mountTransform({ forward: 0.38, left: 0, up: 0.36, turn: 0, tilt: 0, roll: 180 });
   const rolledCam: SolverRigCam = {
     ...RAZE_CAM,
@@ -240,8 +237,6 @@ test("180-deg rolled mount with preferClientMountSolve stays consistent across F
     [rolledCam],
     [TAG_1],
     { x: 0, y: 0, headingDeg: 0 },
-    null,
-    { preferClientMountSolve: true },
   );
 
   // Robot Space: rolled mount flips camera +X (0.2) to robot +Y (+0.2) and cancels the upside-down tag rotation -> tag is upright!
@@ -251,10 +246,10 @@ test("180-deg rolled mount with preferClientMountSolve stays consistent across F
   const tagUp = rotateVecByQuat(det.robotQuat!, 0, 0, 1);
   expect(tagUp[2]).toBeCloseTo(1, 3);
 
-  // Field Space matches the client mount solve (Tag #1 at (16, 4), yaw=180; tag is at robot (+1.88, +0.2) -> robot is at (14.12, 3.80)!)
+  // Field Space is the board's own pose, not one worked out from a mount only Atlas holds.
   expect(consistent.hasPose).toBe(true);
-  expect(consistent.x).toBeCloseTo(14.12, 2);
-  expect(consistent.y).toBeCloseTo(3.8, 2);
+  expect(consistent.x).toBeCloseTo(14.5, 2);
+  expect(consistent.y).toBeCloseTo(4.2, 2);
   expect(consistent.headingDeg).toBe(0);
 
   // Tag Space: Tag #1's +X faces robot at +1.88, Tag #1's +Y (left of tag = right of robot) sees robot at +0.2.
@@ -296,7 +291,6 @@ test("Tag Space ground reference Y stays strictly invariant at 0 across vertical
       [RAZE_CAM],
       [TAG_1],
       { x: 0, y: 0, headingDeg: 0 },
-      null,
     );
     const det = res.detections[0]!;
     expect(det.tagToRobotPos).not.toBeNull();

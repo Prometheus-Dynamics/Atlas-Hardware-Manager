@@ -18,8 +18,8 @@ export type Calib = {
   cy: number;
   width: number;
   height: number;
-  /** The coefficients by name, 0 where the calibration has none. */
-  k: Record<string, number>;
+  /** The coefficients the board reported, by name; a name it did not report is absent. */
+  k: Partial<Record<string, number>>;
   /** The calibration as the board gave it. */
   raw: Record<string, unknown>;
 };
@@ -33,36 +33,44 @@ export function readCalibration(raw: unknown): Calib | null {
   const lens = r.lens === "fisheye" ? "fisheye" : r.lens === "pinhole" ? "pinhole" : null;
   const [fx, fy, cx, cy, width, height] = ["fx", "fy", "cx", "cy", "width", "height"].map((key) => num(r[key]));
   if (!lens || !fx || !fy || cx == null || cy == null || !width || !height) return null;
-  const k: Record<string, number> = {};
-  for (const name of COEFFICIENTS[lens]) k[name] = num(r[name]) ?? 0;
+  const k: Partial<Record<string, number>> = {};
+  for (const name of COEFFICIENTS[lens]) {
+    const v = num(r[name]);
+    if (v !== null) k[name] = v;
+  }
   return { lens, fx, fy, cx, cy, width, height, k, raw: r };
 }
 
-/** The coefficients in the model's order, trailing zeros of the rational terms left off (5 for plain Brown-Conrady). */
-export function coefficientList(c: Calib): { name: string; value: number }[] {
+/** The model's coefficients in its order, trailing zeros of the rational terms left off (5 for plain Brown-Conrady).
+ *  A coefficient the board did not report is 0 here: the lens model's own zero, as a file needs every slot. */
+function modelCoefficients(c: Calib): { name: string; value: number }[] {
   const names = COEFFICIENTS[c.lens];
   const rational = c.lens === "pinhole" && (c.k.k4 || c.k.k5 || c.k.k6);
   const used = c.lens === "pinhole" && !rational ? names.slice(0, 5) : names;
   return used.map((name) => ({ name, value: c.k[name] ?? 0 }));
 }
 
+/** The coefficients the board reported, in the model's order (a name it did not report is left out). */
+export function coefficientList(c: Calib): { name: string; value: number }[] {
+  return modelCoefficients(c).filter((x) => c.k[x.name] !== undefined);
+}
+
 /** A normalised image point through the lens: where an ideal point (x, y) lands (OpenCV's models, as Eidos fits). */
 export function distort(c: Calib, x: number, y: number): [number, number] {
-  const k = c.k;
+  const k = (name: string) => c.k[name] ?? 0;
   if (c.lens === "fisheye") {
     const r = Math.hypot(x, y);
     if (r < 1e-12) return [x, y];
     const t = Math.atan(r);
     const t2 = t * t;
-    const td = t * (1 + t2 * (k.k1! + t2 * (k.k2! + t2 * (k.k3! + t2 * k.k4!))));
+    const td = t * (1 + t2 * (k("k1") + t2 * (k("k2") + t2 * (k("k3") + t2 * k("k4")))));
     return [(x * td) / r, (y * td) / r];
   }
   const r2 = x * x + y * y;
-  const radial = (1 + r2 * (k.k1! + r2 * (k.k2! + r2 * k.k3!))) / (1 + r2 * (k.k4! + r2 * (k.k5! + r2 * k.k6!)));
-  return [
-    x * radial + 2 * k.p1! * x * y + k.p2! * (r2 + 2 * x * x),
-    y * radial + k.p1! * (r2 + 2 * y * y) + 2 * k.p2! * x * y,
-  ];
+  const radial = (1 + r2 * (k("k1") + r2 * (k("k2") + r2 * k("k3")))) / (1 + r2 * (k("k4") + r2 * (k("k5") + r2 * k("k6"))));
+  const p1 = k("p1");
+  const p2 = k("p2");
+  return [x * radial + 2 * p1 * x * y + p2 * (r2 + 2 * x * x), y * radial + p1 * (r2 + 2 * y * y) + 2 * p2 * x * y];
 }
 
 /** How far the lens moves the ideal pixel (u, v), in pixels, the shift multiplied by `amp`. */
@@ -120,7 +128,7 @@ export function exportCalibration(
   const slug = (meta.camera || "camera").replace(/[^a-z0-9._-]+/gi, "_");
   const size = `${c.width}x${c.height}`;
   const camera = [c.fx, num(c.raw.skew) ?? 0, c.cx, 0, c.fy, c.cy, 0, 0, 1];
-  const coeffs = coefficientList(c).map((x) => x.value);
+  const coeffs = modelCoefficients(c).map((x) => x.value);
   if (fmt === "eidos") {
     return { content: JSON.stringify(c.raw, null, 2), filename: `${slug}-${size}.eidos.json` };
   }

@@ -677,8 +677,11 @@ async fn with_no_update_source_nothing_is_asked_and_a_signed_newer_release_is_fo
     })
     .await;
     assert_eq!(update(&core)["phase"], "downloading");
-    let jobs = core.topics()["jobs"].to_string();
-    assert!(jobs.contains("app-update"), "{jobs}");
+    // The job list is the event follower's to publish, after the download has begun to say how far it is.
+    until(&core, |core| {
+        core.topics()["jobs"].to_string().contains("app-update")
+    })
+    .await;
     // Cancelled and started again: it goes on from what it has.
     ask(&core, "update.cancel", Value::Null).await;
     until(&core, |core| update(core)["phase"] == "available").await;
@@ -861,7 +864,8 @@ async fn a_served_microcontroller_is_a_device_reached_through_its_resource() {
     let page = board(&core, MCU);
     assert_eq!(page["can_locate"], true, "{page}");
     assert_eq!(page["hardware"], json!([]), "{page}");
-    assert_eq!(page["slots"]["state"], "none", "{page}");
+    // The simulated chip publishes no `board` topic, so whether it has slots is not said.
+    assert_eq!(page["slots"]["state"], "not-reported", "{page}");
     assert_eq!(
         page["hosted"]["resource"], "helios-bench-c5-0a1b2c3d4e00",
         "{page}"

@@ -31,7 +31,6 @@
   const flash = $derived(topic<FlashView>("flash"));
   const image = $derived(flash?.image ?? null);
   const run = $derived(flash?.run ?? null);
-  const flow = $derived(run?.flow ?? null);
 
   const allDevices = $derived(inventory().devices);
   const roms = $derived(allDevices.filter((d) => d.presence === "online" && d.identity.state === "boot-rom"));
@@ -51,6 +50,9 @@
   const targetId = $derived(
     pickedTargetId || (id ? rowOf(id) : "") || run?.device || targets[0]?.id || espPorts[0]?.device || "",
   );
+  // Another board's flash is not this one's.
+  const ownRun = $derived(run && (run.device === targetId || !targets.some((d) => d.id === targetId)) ? run : null);
+  const flow = $derived(ownRun?.flow ?? null);
   const espTarget = $derived(espPorts.find((p) => p.device === targetId));
   const espHosted = $derived(espTarget?.hosted ? allDevices.find((d) => d.id === espTarget.hosted) : undefined);
   const espName = $derived(
@@ -119,10 +121,15 @@
     }
   });
 
-  const currentVersion = $derived(targetDevice?.default_version ?? targetDevice?.identity.versions["os"] ?? "");
+  // The version it runs: its own, or its running slot's.
+  const currentVersion = $derived(
+    targetDevice?.identity.versions["os"] ??
+      (otaBoard?.slots?.state === "ok" ? otaBoard.slots.list.slots.find((s) => s.running)?.version : undefined) ??
+      "",
+  );
   const latestRelease = $derived(releases[0]);
   const updateAvailable = $derived(
-    Boolean(latestRelease && (!currentVersion || !latestRelease.tag.includes(currentVersion))),
+    Boolean(latestRelease && currentVersion && !latestRelease.tag.includes(currentVersion)),
   );
 
   // Staged 4-phase progress model: Transfer -> Verify -> Reboot -> Reconnect
@@ -132,8 +139,8 @@
       // espflash writes and verifies in one run, then resets the chip; a served device is back once its port
       // serves it again.
       const s = espOp?.kind === "probe" ? undefined : espOp?.status;
-      const back = !espTarget.hosted || espOp?.status !== "done" ? s === "done" : true;
-      const phase = (cur: PhaseState, done: boolean): PhaseState => (s === "done" ? (done ? "done" : "cur") : cur);
+      const back = Boolean(espTarget.hosted);
+      const phase = (cur: PhaseState, done: boolean): PhaseState => (s === "done" && done ? "done" : cur);
       const failed = s === "failed" || s === "unknown" || s === "cancelled" || s === "interrupted";
       return [
         { key: "transfer", label: "Transfer", state: failed ? "fail" : s === "queued" || s === "running" || s === "retrying" ? "cur" : phase("pend", true) },
@@ -148,13 +155,15 @@
         return [
           { key: "transfer", label: "Transfer", state: "done" },
           { key: "verify", label: "Verify", state: "done" },
-          { key: "reboot", label: "Reboot", state: "done" },
-          { key: "reconnect", label: "Reconnect", state: "done" },
+          // An install ends with the slot written: it neither restarts the board nor sees it back.
+          { key: "reboot", label: "Reboot", state: "pend" },
+          { key: "reconnect", label: "Reconnect", state: "pend" },
         ];
+      const sent = otaInstall.sent !== null && otaInstall.total !== null && otaInstall.total > 0 && otaInstall.sent >= otaInstall.total;
       if (s === "failed" || s === "cancelled")
         return [
-          { key: "transfer", label: "Transfer", state: "fail" },
-          { key: "verify", label: "Verify", state: "pend" },
+          { key: "transfer", label: "Transfer", state: sent ? "done" : "fail" },
+          { key: "verify", label: "Verify", state: sent ? "fail" : "pend" },
           { key: "reboot", label: "Reboot", state: "pend" },
           { key: "reconnect", label: "Reconnect", state: "pend" },
         ];
@@ -195,10 +204,10 @@
 
   // Boot-ROM actions
   const active = $derived(run !== null && ["queued", "running"].includes(run.status));
-  const booted = $derived(run?.status === "booted");
+  const booted = $derived(ownRun?.status === "booted");
   const readyToFlash = $derived(!isOta && image?.state === "ready" && romBoard !== undefined && rom !== undefined && !active);
   const waiting = $derived(active ? flow?.steps.find((s) => s.state === "retrying" || s.state === "stopped" || s.state === "refused") : undefined);
-  const ended = $derived(run !== null && ["refused", "failed", "unknown", "interrupted"].includes(run.status));
+  const ended = $derived(ownRun !== null && ["refused", "failed", "unknown", "interrupted"].includes(ownRun.status));
 
   let busy = $state(false);
   async function ask(name: string, args?: unknown) {
@@ -301,7 +310,7 @@
         </span>
       {:else if targetDevice}
         {@const st = stateOf(targetDevice)}
-        <span class="chip {st.tone}"><span class="dot {st.dot}"></span>{nameOf(targetDevice)} · {isOta ? "OTA slot update" : "USB Boot ROM"}</span>
+        <span class="chip {st.tone}"><span class="dot {st.dot}"></span>{nameOf(targetDevice)}{isOta ? " · OTA slot update" : targetDevice.identity.state === "boot-rom" ? " · USB Boot ROM" : ""}</span>
       {:else}
         <span class="chip neu">Select a board or plug one in</span>
       {/if}
@@ -342,7 +351,7 @@
           {:else}
             {#each targets as d (d.id)}
               <option value={d.id}>
-                {nameOf(d)} ({d.identity.state === "boot-rom" ? "USB Bootloader" : `Running ${d.default_version ?? d.identity.versions["os"] ?? ""}`.trim()})
+                {nameOf(d)} ({d.identity.state === "boot-rom" ? "USB Bootloader" : `Running ${d.identity.versions["os"] ?? ""}`.trim()})
               </option>
             {/each}
             {#if espPorts.length > 0}
@@ -362,10 +371,10 @@
             <span class="chip ok" data-esp-flashed><span class="dot ok"></span>Flashed {espOp.image ?? ""}</span>
           {/if}
         {:else if otaInstall && !otaInstall.final}
-          <span class="chip acc"><span class="dot spin"></span>{otaInstall.stage} · {Math.round(otaInstall.percent ?? 0)}%</span>
+          <span class="chip acc"><span class="dot spin"></span>{otaInstall.stage}{otaInstall.percent !== null ? ` · ${Math.round(otaInstall.percent)}%` : ""}</span>
         {:else if booted}
-          <span class="chip ok"><span class="dot ok"></span>Booted &amp; verified</span>
-        {:else if active}
+          <span class="chip ok"><span class="dot ok"></span>Booted{flow?.written?.verified ? " & verified" : ""}</span>
+        {:else if active && ownRun}
           <span class="chip acc"><span class="dot spin"></span>Flashing…</span>
         {/if}
       </div>
@@ -373,7 +382,7 @@
         {#each stages as st, i (st.key)}
           {@const runStep = flow?.steps.find((s) => s.state === "running")}
           {@const runPct = runStep && runStep.state === "running" && runStep.progress && runStep.progress.total > 0 ? Math.round((runStep.progress.done / runStep.progress.total) * 100) : undefined}
-          {@const pct = st.state === "done" ? 100 : st.state === "cur" ? Math.max(12, Math.round(otaInstall?.percent ?? runPct ?? 55)) : 0}
+          {@const pct = st.state === "done" ? 100 : st.state === "cur" ? (otaInstall ? otaInstall.percent : (runPct ?? null)) : 0}
           <div class="dstage {st.state}" data-stage={st.key} data-stage-state={st.state}>
             <div class="dstage-head">
               {#if st.state === "done"}
@@ -388,11 +397,11 @@
               <b>{st.label}</b>
               <span class="sp"></span>
               <span class="mono faint" style="font-size:10px">
-                {st.state === "done" ? "Done" : st.state === "cur" ? `${pct}%` : st.state === "fail" ? "Failed" : `Step ${i + 1}`}
+                {st.state === "done" ? "Done" : st.state === "cur" ? (pct === null ? "…" : `${Math.round(pct)}%`) : st.state === "fail" ? "Failed" : `Step ${i + 1}`}
               </span>
             </div>
             <div class="dstage-bar">
-              <div class="dstage-fill {st.state}" style="width:{pct}%"></div>
+              <div class="dstage-fill {st.state}" style="width:{pct ?? 0}%"></div>
             </div>
           </div>
         {/each}
@@ -589,7 +598,6 @@
             {/if}
           {:else}
             <div class="empty-box" style="margin:0">
-              <div style="font-weight:600;color:var(--fg)">Ready</div>
               <div class="muted" style="max-width:340px">
                 Choose firmware on the left. Atlas's local server lets the port go while espflash writes, and serves it again after.
               </div>
@@ -618,9 +626,9 @@
 
         {#if espTarget}
           <!-- An Espressif row's job is its note above; the image flow's log and picker text are not its. -->
-        {:else if run}
+        {:else if ownRun}
           <div class="rows lines" style="flex:1;min-height:0;background:var(--inset);padding:8px 10px;border-radius:4px;border:1px solid var(--hairline)">
-            {#each run.log as line, i (i)}
+            {#each ownRun.log as line, i (i)}
               <div class="ln">
                 <span class="t">{clock(line.at_ms)}</span>
                 <span class="lv-{line.level}">{line.level}</span>
@@ -632,7 +640,6 @@
           </div>
         {:else}
           <div class="empty-box" style="margin:0">
-            <div style="font-weight:600;color:var(--fg)">Ready</div>
             <div class="muted" style="max-width:340px">
               Pick a GitHub release or a local `.flash` file on the left. Transfer, signature verification, reboot, and reconnection progress stream live here.
             </div>

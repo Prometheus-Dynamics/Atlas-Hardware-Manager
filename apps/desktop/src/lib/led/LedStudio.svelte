@@ -57,24 +57,33 @@
   const activeBoard = $derived(onlineBoards.find((d) => d.id === selectedBoardId) ?? null);
   const activeBoardView = $derived(selectedBoardId ? topic<BoardView>(`board:${selectedBoardId}`) : undefined);
 
-  // Auto-sync `ledCount` when the selected board reports `ring.pixel_count`.
+  // Auto-sync `ledCount` when the selected board reports `ring.pixel_count`; the count the board reports is shown
+  // as it is, or "—" when it reports none.
   let syncedBoardKey = "";
   $effect(() => {
     const bid = selectedBoardId;
-    const reported = activeBoardView?.ring?.pixel_count;
-    if (bid && typeof reported === "number" && reported >= 1 && reported <= 256) {
-      const key = `${bid}:${reported}`;
+    const reported = activeBoardView?.ring?.pixel_count ?? null;
+    const count = bid && reported !== null && reported >= 1 && reported <= 256 ? reported : null;
+    ledReported = count;
+    if (count !== null) {
+      const key = `${bid}:${count}`;
       if (syncedBoardKey !== key) {
         syncedBoardKey = key;
         untrack(() => {
-          ledCount = reported;
-          clampZonesToLedCount(reported);
+          ledCount = count;
+          clampZonesToLedCount(count);
         });
       }
     }
   });
+  // The board's brightness reading (0..255) is the starting point.
+  $effect(() => {
+    const b = activeBoardView?.ring?.brightness;
+    if (typeof b === "number") masterBrightness = Math.round((b / 255) * 100);
+  });
 
   let layout = $state<LayoutKind>("ring");
+  let ledReported = $state<number | null>(null);
   let ledCount = $state(16);
   let stripZoom = $state<1 | 1.5 | 2>(1);
   let matrixCols = $state(8);
@@ -85,7 +94,7 @@
   let playing = $state(true);
   let liveStream = $state(false);
   let streamHz = $state(15);
-  let achievedFps = $state(0);
+  let achievedFps = $state<number | null>(null);
   let sending = $state(false);
   let notice = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
   let hoveredIdx = $state<number | null>(null);
@@ -311,7 +320,9 @@
         };
       }
     } catch (e) {
-      if (!quiet) notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+      // A failed push is said, and no rate is kept for it.
+      if (quiet) achievedFps = null;
+      notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
     } finally {
       if (quiet) streamInFlight = false;
       else sending = false;
@@ -321,7 +332,7 @@
   $effect(() => {
     if (!liveStream) {
       streamPushStamps = [];
-      achievedFps = 0;
+      achievedFps = null;
     }
   });
 
@@ -661,7 +672,7 @@
     <div class="led-title">
       <Icon name="bolt" />
       <b>LED Studio</b>
-      <span class="chip neu mono">{ledCount} RGBW</span>
+      <span class="chip neu mono">{ledReported === null ? "—" : ledCount} RGBW</span>
     </div>
 
     <div class="seg" role="tablist" aria-label="LED Studio mode">
@@ -699,7 +710,7 @@
         <option value={30}>30 Hz</option>
       </select>
       {#if liveStream}
-        <span class="chip ok mono" data-led-stream-fps>{achievedFps} fps</span>
+        <span class="chip {achievedFps === null ? 'neu' : 'ok'} mono" data-led-stream-fps>{achievedFps ?? "—"} fps</span>
       {/if}
     </label>
 

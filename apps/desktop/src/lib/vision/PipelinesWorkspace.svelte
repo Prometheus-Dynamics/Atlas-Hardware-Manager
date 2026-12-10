@@ -9,7 +9,7 @@
   import { untrack } from "svelte";
   import Icon, { type IconName } from "../ui/Icon.svelte";
   import Notice from "../ui/Notice.svelte";
-  import { CamSets, controlSpan, flagAsOption } from "./camControlSets.svelte";
+  import { CamSets, controlSpan, flagAsOption, type Confirmed } from "./camControlSets.svelte";
   import StudioControl from "../ui/StudioControl.svelte";
   import HelpTip from "../ui/HelpTip.svelte";
   import type { ResultTab } from "./ActivePipelinesBar.svelte";
@@ -249,6 +249,7 @@
       if (boardModels.length === 0) boardModels = defaultDemoModels();
       return;
     }
+    modelsSimulated = false;
     modelsLoading = true;
     try {
       const merged = new Map<string, BoardModelEntry>();
@@ -276,13 +277,8 @@
       }
       if (merged.size > 0) {
         boardModels = Array.from(merged.values()).sort((a, b) => a.name.localeCompare(b.name));
-        modelsSimulated = false;
-      } else if (base === null && !online) {
-        modelsSimulated = true;
-        if (boardModels.length === 0) boardModels = defaultDemoModels();
       } else {
         boardModels = [];
-        modelsSimulated = false;
         if (!quiet && httpErr && base !== null) {
           modelsError = `Could not reach ${base}/api/models (${httpErr}).`;
         }
@@ -328,7 +324,7 @@
       return;
     }
 
-    if (modelsSimulated || modelsEndpointBase === null) {
+    if (boardId.startsWith("simulated:")) {
       const entry: BoardModelEntry = {
         name: cleanName,
         path: `/data/models/${cleanName}`,
@@ -338,6 +334,10 @@
       };
       boardModels = [...boardModels.filter((m) => m.name !== cleanName), entry].sort((a, b) => a.name.localeCompare(b.name));
       notice = { tone: "ok", text: `Uploaded ${cleanName} to /data/models (simulated).` };
+      return;
+    }
+    if (modelsEndpointBase === null) {
+      modelsError = "Upload failed: this board has no model endpoint (no app URL).";
       return;
     }
 
@@ -364,9 +364,13 @@
 
   async function deleteBoardModel(name: string) {
     modelsError = null;
-    if (modelsSimulated || modelsEndpointBase === null) {
+    if (boardId.startsWith("simulated:")) {
       boardModels = boardModels.filter((m) => m.name !== name);
       notice = { tone: "info", text: `Deleted ${name} from /data/models.` };
+      return;
+    }
+    if (modelsEndpointBase === null) {
+      modelsError = "Delete failed: this board has no model endpoint (no app URL).";
       return;
     }
     modelsBusy = true;
@@ -499,29 +503,28 @@
   let apriltagSourceCamera = $state<string | null>(null);
   let depthSourceCamera = $state<string | null>(null);
 
+  /** Null where the board reported nothing; a detection keeps its id and place even then. */
   type LiveDetection = {
     id: number;
     label: string;
-    family: string;
-    poseX: number;
-    poseY: number;
-    poseZ: number;
-    distM: number;
-    yawDeg: number;
-    pitchDeg: number;
+    family: string | null;
+    poseX: number | null;
+    poseY: number | null;
+    poseZ: number | null;
+    distM: number | null;
+    yawDeg: number | null;
+    pitchDeg: number | null;
     hamming?: number;
-    margin: number;
-    x: number;
-    y: number;
-    w: number;
-    h: number;
+    margin: number | null;
+    /** Null when the board gave neither corners nor a box: nothing is drawn. */
+    box: { x: number; y: number; w: number; h: number } | null;
     corners?: [number, number][];
   };
 
-  type TransferBadge = {
-    label: string;
-    tone: "zero" | "conv" | "dma" | "cpu" | "net";
-  };
+  /** A reading the board did not give shows as a dash. */
+  function fmtNum(v: number | null | undefined, digits: number, suffix = ""): string {
+    return v === null || v === undefined ? "—" : `${v.toFixed(digits)}${suffix}`;
+  }
 
   type NewPipeSource = "template" | "blank" | "clone-local" | "clone-device";
   type TemplateKey =
@@ -834,17 +837,6 @@
     };
   }
 
-  function createPresetPipelines(): PipelineDef[] {
-    const t1 = buildTemplateGraph("n", "apriltag");
-    const t2 = buildTemplateGraph("g", "hsv");
-    const t3 = buildTemplateGraph("m", "multicam");
-    return [
-      { id: "apriltag-36h11", name: "AprilTag 36h11", icon: "target", color: "#10b981", ...t1 },
-      { id: "game-piece-hsv", name: "Game Piece HSV", icon: "palette", color: "#f59e0b", ...t2 },
-      { id: "dual-pose-fusion", name: "Multi-Cam Pose", icon: "cube", color: "#a855f7", ...t3 },
-    ];
-  }
-
   // ── Layout, Floating Preview Window & Resizable Splitter State ──────────────
   // Default to the calm unified Simple view; users can toggle to the underlying Graph editor anytime.
   let viewMode = $state<"graph" | "simple">(untrack(() => (initialMode === "graph" ? "graph" : "simple")));
@@ -874,7 +866,6 @@
   let leftTab = $state<"graphs" | "palette">("graphs");
   let showInspector = $state(typeof window !== "undefined" ? window.innerWidth >= 1040 : true);
   let showHeatmap = $state(false);
-  let showTransfers = $state(false);
   let showMiniPreview = $state(typeof window !== "undefined" ? window.innerWidth >= 1080 : true);
   let showOverlay = $state(true);
   let previewExpanded = $state(false);
@@ -1079,8 +1070,9 @@
   }
 
   // ── Pipelines & Real HeliOS `daedalusd` Runtime State ───────────────────────
-  let pipelines = $state<PipelineDef[]>(createPresetPipelines());
-  let activePipeId = $state("apriltag-36h11");
+  // Empty until the board lists its pipelines (or the person makes one here).
+  let pipelines = $state<PipelineDef[]>([]);
+  let activePipeId = $state("");
   // What the board says it runs (`board.pipeline.list`), nothing before it has said.
   let runningPipeIds = $state<string[]>([]);
   let runningCameraByPipe = $state<Record<string, string>>({});
@@ -1096,7 +1088,8 @@
   let liveHeatmapByKey = $state<Record<string, NodeTiming> | null>(null);
   let liveHeatmapTotalUs = $state<number | null>(null);
   let liveBoardDetections = $state<LiveDetection[] | null>(null);
-  let liveFrameSize = $state<{ w: number; h: number }>({ w: 1280, h: 720 });
+  /** The frame size the board reported with its last detections; null until it does. */
+  let liveFrameSize = $state<{ w: number; h: number } | null>(null);
   const patchTimers = new Map<string, number>();
   const dirtyTextParams = new Set<string>();
 
@@ -1112,9 +1105,10 @@
   });
   let newSource = $state<NewPipeSource>("template");
   let newTemplate = $state<TemplateKey>("apriltag");
-  let cloneLocalId = $state<string>("apriltag-36h11");
+  let cloneLocalId = $state<string>("");
   let cloneDeviceId = $state<string>("");
-  let cloneDevicePipe = $state<TemplateKey>("apriltag");
+  let cloneDevicePipe = $state<string>("");
+  type RemotePipeRow = { id: string; name: string; running: boolean; def: PipelineDef };
   let newPipeName = $state("");
   let newPipeColor = $state("#10b981");
   let newPipeIcon = $state<IconName>("target");
@@ -1173,7 +1167,8 @@
 
   const boardView = $derived(topic<BoardView>(`board:${boardId}`));
   const realCameras = $derived(filterRealCameras(cameras));
-  const activePipe = $derived(pipelines.find((p) => p.id === activePipeId) ?? pipelines[0]!);
+  const EMPTY_PIPE: PipelineDef = { id: "", name: "", icon: "cube", color: "#64748b", cameraIds: [], nodes: [], edges: [] };
+  const activePipe = $derived(pipelines.find((p) => p.id === activePipeId) ?? pipelines[0] ?? EMPTY_PIPE);
   const selectedNode = $derived(activePipe.nodes.find((n) => n.uid === selectedNodeUid) ?? null);
   const isActiveRunning = $derived(runningPipeIds.includes(activePipe.id));
   const hasAnyRunning = $derived(runningPipeIds.length > 0);
@@ -1185,6 +1180,8 @@
     /(?:depth|stereo|mapping|slam)/i.test(activePipe.id) ||
       activePipe.nodes.some((n) => n.catalogId.toLowerCase().includes(":depth.")),
   );
+  /** The depth stream is live: this pipeline runs and the board has sent a depth sample. */
+  const depthStreamLive = $derived(isSelectedDepthPipe && isActiveRunning && depthSourceCamera !== null);
 
   function tryParseJson(raw: unknown): any {
     if (typeof raw === "string") {
@@ -1205,20 +1202,6 @@
       msg.includes("not implemented") ||
       msg.includes("is not on this board")
     );
-  }
-
-  function inferTemplateForRemote(id: string, name: string, kind?: string): TemplateKey {
-    const hay = `${id} ${name} ${kind ?? ""}`.toLowerCase();
-    if (hay.includes("classify") || hay.includes("mobilenet")) return "ml-classify-live";
-    if (hay.includes("ml-") || hay.includes("yolo") || hay.includes("tflite") || hay.includes("detect")) return "ml-detect-live";
-    if (hay.includes("stereo") && (hay.includes("map") || hay.includes("3d") || hay.includes("slam"))) return "stereo-mapping-3d-live";
-    if (hay.includes("stereo") || hay.includes("disparity") || hay.includes("sgbm")) return "stereo-depth-live";
-    if (hay.includes("mono-depth") || hay.includes("mono_depth")) return "mono-depth-live";
-    if (hay.includes("mapping") || hay.includes("slam")) return "mapping-3d-live";
-    if (hay.includes("hsv") || hay.includes("color") || hay.includes("blob")) return "hsv";
-    if (hay.includes("multi") || hay.includes("fusion")) return "multicam";
-    if (hay.includes("contour") || hay.includes("edge") || hay.includes("canny")) return "contour";
-    return "apriltag";
   }
 
   function applyParamMapToNodes(
@@ -1282,11 +1265,9 @@
     if (typeof rp === "string") {
       const id = rp.trim();
       if (!id) return null;
-      const tpl = inferTemplateForRemote(id, id);
-      const built = buildTemplateGraph(`r${idx}_`, tpl);
-      const meta = TEMPLATES.find((t) => t.id === tpl) ?? TEMPLATES[0]!;
+      // Name only: no graph is reported, so none is drawn.
       return {
-        def: { id, name: id, icon: meta.icon, color: meta.color, ...built },
+        def: { id, name: id, icon: "cube", color: PIPE_COLORS[idx % PIPE_COLORS.length]!, cameraIds: [], nodes: [], edges: [] },
         running: false,
       };
     }
@@ -1300,8 +1281,6 @@
         String(rp.status ?? "").toLowerCase() === "running" ||
         String(rp.status ?? "").toLowerCase() === "active",
     );
-    const tpl = inferTemplateForRemote(id, name, typeof rp.kind === "string" ? rp.kind : undefined);
-    const meta = TEMPLATES.find((t) => t.id === tpl) ?? TEMPLATES[0]!;
     const rawNodes: any[] = Array.isArray(rp.nodes)
       ? rp.nodes
       : Array.isArray(rp.graph?.nodes)
@@ -1342,47 +1321,47 @@
           category: "AprilTag & Fiducials",
           x,
           y,
-          inputs: Array.isArray(rn.inputs) ? rn.inputs : [{ name: "in", type: "Frame" }],
-          outputs: Array.isArray(rn.outputs) ? rn.outputs : [{ name: "out", type: "Frame" }],
+          inputs: Array.isArray(rn.inputs) ? rn.inputs : [],
+          outputs: Array.isArray(rn.outputs) ? rn.outputs : [],
           params: [],
         };
       });
-      edges =
-        rawEdges.length > 0
-          ? rawEdges.map((re, ei) => ({
-              id: String(re.id ?? `r${idx}e${ei + 1}`),
-              fromNode: String(re.fromNode ?? re.from ?? re.source ?? ""),
-              fromPort: Number(re.fromPort ?? re.from_port ?? 0) || 0,
-              toNode: String(re.toNode ?? re.to ?? re.target ?? ""),
-              toPort: Number(re.toPort ?? re.to_port ?? 0) || 0,
-              type: (SOCKET_META[re.type as SocketType] ? re.type : "Frame") as SocketType,
-            }))
-          : nodes.slice(0, -1).map((n, ei) => ({
-              id: `r${idx}e${ei + 1}`,
-              fromNode: n.uid,
-              fromPort: 0,
-              toNode: nodes[ei + 1]!.uid,
-              toPort: 0,
-              type: n.outputs[0]?.type ?? "Frame",
-            }));
+      // Only wires the board reports, with their ports; nothing is guessed.
+      edges = rawEdges.flatMap((re, ei): GraphEdge[] => {
+        const fromNode = String(re.fromNode ?? re.from ?? re.source ?? "");
+        const toNode = String(re.toNode ?? re.to ?? re.target ?? "");
+        const fromPort = Number(re.fromPort ?? re.from_port);
+        const toPort = Number(re.toPort ?? re.to_port);
+        if (!fromNode || !toNode || !Number.isFinite(fromPort) || !Number.isFinite(toPort)) return [];
+        return [
+          {
+            id: String(re.id ?? `r${idx}e${ei + 1}`),
+            fromNode,
+            fromPort,
+            toNode,
+            toPort,
+            type: (SOCKET_META[re.type as SocketType] ? re.type : "Frame") as SocketType,
+          },
+        ];
+      });
       cameraIds = Array.isArray(rp.cameraIds)
         ? rp.cameraIds.map(String)
         : Array.isArray(rp.cameras)
           ? rp.cameras.map(String)
           : rp.camera
             ? [String(rp.camera)]
-            : [cameras[0]?.id ?? "cam0"];
+            : [];
     } else {
-      const built = buildTemplateGraph(`r${idx}_`, tpl);
-      nodes = built.nodes;
-      edges = built.edges;
+      // Named but no graph reported.
+      nodes = [];
+      edges = [];
       cameraIds = Array.isArray(rp.cameraIds)
         ? rp.cameraIds.map(String)
         : Array.isArray(rp.cameras)
           ? rp.cameras.map(String)
           : rp.camera
             ? [String(rp.camera)]
-            : built.cameraIds;
+            : [];
     }
 
     const paramBag =
@@ -1397,7 +1376,7 @@
       def: {
         id,
         name,
-        icon: (PIPE_ICONS.includes(rp.icon) ? rp.icon : meta.icon) as IconName,
+        icon: (PIPE_ICONS.includes(rp.icon) ? rp.icon : "cube") as IconName,
         color: typeof rp.color === "string" && rp.color.startsWith("#") ? rp.color : PIPE_COLORS[idx % PIPE_COLORS.length]!,
         cameraIds,
         nodes,
@@ -1465,16 +1444,15 @@
       (p) => p.id === graphName || p.name.toLowerCase() === graphName.toLowerCase(),
     );
     if (!match) {
-      const tpl = inferTemplateForRemote(graphName, graphName);
-      const built = buildTemplateGraph(`live_${graphName.replace(/[^a-z0-9]/gi, "")}_`, tpl);
-      const meta = TEMPLATES.find((t) => t.id === tpl) ?? TEMPLATES[0]!;
+      // The run names a graph the board did not list; no graph is drawn for it.
       match = {
         id: graphName,
         name: graphName,
-        icon: meta.icon,
-        color: meta.color,
-        ...built,
-        ...(camStr ? { cameraIds: [camStr] } : {}),
+        icon: "cube",
+        color: PIPE_COLORS[pipelines.length % PIPE_COLORS.length]!,
+        nodes: [],
+        edges: [],
+        cameraIds: camStr ? [camStr] : [],
       };
       pipelines = [...pipelines, match];
     } else if (camStr && !match.cameraIds.includes(camStr)) {
@@ -1618,7 +1596,10 @@
     const bid = boardId;
     if (!bid || !online) return;
     if (!force && loadedPipesFor === bid) return;
-    if (loadedPipesFor !== bid) dirtyTextParams.clear();
+    if (loadedPipesFor !== bid) {
+      dirtyTextParams.clear();
+      pipelines = [];
+    }
     loadedPipesFor = bid;
     loadingPipes = true;
     try {
@@ -1627,7 +1608,10 @@
       // `pipeline_list` (helios/api/board.toml): the stored pipelines are `graphs` (Daedalus's, by name), the
       // running one `active`.
       const parsed = tryParseJson(raw);
-      const list: unknown[] = Array.isArray(parsed?.graphs) ? parsed.graphs : [];
+      const graphs: unknown[] = Array.isArray(parsed?.graphs) ? parsed.graphs : [];
+      // A board that has stored no graph yet still says which pipelines it can run (`pipelines`, by name).
+      const named: unknown[] = Array.isArray(parsed?.pipelines) ? parsed.pipelines.map((p: any) => String(p?.name ?? "")) : [];
+      const list = graphs.length > 0 ? graphs : named;
       const mapped = list
         .map((item, idx) => mapRemotePipeline(item, idx))
         .filter((x): x is { def: PipelineDef; running: boolean } => x !== null);
@@ -1673,14 +1657,17 @@
         void loadBoardCatalog(bid, force);
       } else {
         hasLiveDaedalus = false;
+        runningPipeIds = [];
+        runningCameraByPipe = {};
       }
     } catch (err) {
       if (bid !== boardId) return;
       hasLiveDaedalus = false;
+      runningPipeIds = [];
+      runningCameraByPipe = {};
       if (isRpcMissingError(err)) {
         daedalusRpcMissingFor = bid;
       }
-      // Fall back cleanly to preset catalog/sim pipelines when board doesn't run daedalusd yet.
     } finally {
       loadingPipes = false;
     }
@@ -1690,6 +1677,10 @@
   $effect(() => {
     const bid = boardId;
     const isOnline = online;
+    if (!isOnline) {
+      runningPipeIds = [];
+      runningCameraByPipe = {};
+    }
     if (!bid || !isOnline) return;
     void loadBoardPipelines(false);
     const onChanged = (e: Event) => {
@@ -1773,69 +1764,68 @@
     const arr: any[] = parsed.detections;
     const fw = Number(parsed.frame_width ?? 0);
     const fh = Number(parsed.frame_height ?? 0);
-    const defaultFamily = String(parsed.family ?? activeTagFamily);
+    const defaultFamily = typeof parsed.family === "string" && parsed.family ? parsed.family : null;
     const poseItems: any[] = Array.isArray(parsed.poses) ? parsed.poses : [];
     const poseById = new Map<number, any>();
     for (const p of poseItems) {
       const pid = Number(p?.id ?? p?.tag_id ?? NaN);
       if (Number.isFinite(pid)) poseById.set(pid, p);
     }
+    const num = (v: unknown): number | null => {
+      if (v === null || v === undefined || v === "") return null;
+      const n = Number(v);
+      return Number.isFinite(n) ? n : null;
+    };
 
     const items: LiveDetection[] = arr.map((d, idx) => {
       const idNum = Number(d.id ?? d.tag_id ?? d.fiducial_id ?? idx);
       const id = Number.isFinite(idNum) ? idNum : idx;
-      const family = String(d.family ?? d.tag_family ?? defaultFamily);
+      const family = String(d.family ?? d.tag_family ?? defaultFamily ?? "") || null;
 
-      const matchedPoseItem = poseById.get(id) ?? poseItems[idx] ?? null;
+      // A pose is matched by tag id only; a list position is another tag's pose.
+      const matchedPoseItem = poseById.get(id) ?? null;
       const poseObj = matchedPoseItem?.pose ?? d.pose ?? d.camera_to_target ?? {};
       const trans = poseObj?.translation ?? d.translation;
 
-      let px: number;
-      let py: number;
-      let pz: number;
+      let px: number | null = null;
+      let py: number | null = null;
+      let pz: number | null = null;
       if (Array.isArray(trans) && trans.length >= 3) {
-        px = Number(trans[0]);
-        py = Number(trans[1]);
-        pz = Number(trans[2]);
+        px = num(trans[0]);
+        py = num(trans[1]);
+        pz = num(trans[2]);
       } else if (trans && typeof trans === "object") {
-        px = Number(trans.x ?? 0);
-        py = Number(trans.y ?? 0);
-        pz = Number(trans.z ?? 0);
+        px = num(trans.x);
+        py = num(trans.y);
+        pz = num(trans.z);
       } else {
-        px = Number(poseObj?.x ?? d.x_m ?? d.tx ?? d.x ?? 0);
-        py = Number(poseObj?.y ?? d.y_m ?? d.ty ?? d.y ?? 0);
-        pz = Number(poseObj?.z ?? d.z_m ?? d.tz ?? d.z ?? 0);
+        px = num(poseObj?.x ?? d.x_m ?? d.tx);
+        py = num(poseObj?.y ?? d.y_m ?? d.ty);
+        pz = num(poseObj?.z ?? d.z_m ?? d.tz);
       }
-      const safeX = Number.isFinite(px) ? px : 0;
-      const safeY = Number.isFinite(py) ? py : 0;
-      const safeZ = Number.isFinite(pz) ? pz : 0;
+      const pose = px !== null && py !== null && pz !== null ? { x: px, y: py, z: pz } : null;
 
-      const rawDist = Number(d.distance_m ?? d.dist_m ?? d.distance ?? NaN);
-      const distM = Number.isFinite(rawDist) && rawDist > 0 ? rawDist : Math.hypot(safeX, safeY, safeZ);
+      const rawDist = num(d.distance_m ?? d.dist_m ?? d.distance);
+      const distM = rawDist !== null && rawDist > 0 ? rawDist : pose ? Math.hypot(pose.x, pose.y, pose.z) : null;
 
-      const explicitYaw = Number(d.yaw_deg ?? poseObj?.yaw_deg ?? poseObj?.yaw ?? d.yaw ?? NaN);
-      const explicitPitch = Number(d.pitch_deg ?? poseObj?.pitch_deg ?? poseObj?.pitch ?? d.pitch ?? NaN);
-      const yawDeg = Number.isFinite(explicitYaw)
-        ? explicitYaw
-        : Math.abs(safeZ) > 1e-4
-          ? (Math.atan2(safeX, safeZ) * 180) / Math.PI
-          : 0;
-      const pitchDeg = Number.isFinite(explicitPitch)
-        ? explicitPitch
-        : Math.hypot(safeX, safeZ) > 1e-4
-          ? (Math.atan2(-safeY, Math.hypot(safeX, safeZ)) * 180) / Math.PI
-          : 0;
+      const explicitYaw = num(d.yaw_deg ?? poseObj?.yaw_deg ?? poseObj?.yaw ?? d.yaw);
+      const explicitPitch = num(d.pitch_deg ?? poseObj?.pitch_deg ?? poseObj?.pitch ?? d.pitch);
+      const yawDeg =
+        explicitYaw ??
+        (pose ? (Math.abs(pose.z) > 1e-4 ? (Math.atan2(pose.x, pose.z) * 180) / Math.PI : 0) : null);
+      const pitchDeg =
+        explicitPitch ??
+        (pose
+          ? Math.hypot(pose.x, pose.z) > 1e-4
+            ? (Math.atan2(-pose.y, Math.hypot(pose.x, pose.z)) * 180) / Math.PI
+            : 0
+          : null);
 
       const hamming = typeof d.hamming === "number" && Number.isFinite(d.hamming) ? d.hamming : undefined;
-      const rawMargin = Number(
-        d.decision_margin ?? d.margin ?? d.confidence ?? d.score ?? 0,
-      );
+      const margin = num(d.decision_margin ?? d.margin ?? d.confidence ?? d.score);
 
       let corners: [number, number][] | undefined;
-      let bx = 360 + (idx % 3) * 260;
-      let by = 240;
-      let bw = 150;
-      let bh = 150;
+      let box: { x: number; y: number; w: number; h: number } | null = null;
 
       if (Array.isArray(d.corners) && d.corners.length >= 4) {
         const pts: [number, number][] = d.corners
@@ -1857,31 +1847,16 @@
           corners = pts;
           const xs = pts.map((p) => p[0]);
           const ys = pts.map((p) => p[1]);
-          bx = Math.min(...xs);
-          by = Math.min(...ys);
-          bw = Math.max(24, Math.max(...xs) - bx);
-          bh = Math.max(24, Math.max(...ys) - by);
+          const bx = Math.min(...xs);
+          const by = Math.min(...ys);
+          box = { x: bx, y: by, w: Math.max(24, Math.max(...xs) - bx), h: Math.max(24, Math.max(...ys) - by) };
         }
       } else if (d.bbox && typeof d.bbox === "object") {
-        if (Array.isArray(d.bbox) && d.bbox.length >= 4) {
-          bx = Number(d.bbox[0]) || bx;
-          by = Number(d.bbox[1]) || by;
-          bw = Math.max(24, Number(d.bbox[2]) || bw);
-          bh = Math.max(24, Number(d.bbox[3]) || bh);
-        } else {
-          bx = Number(d.bbox.x ?? bx);
-          by = Number(d.bbox.y ?? by);
-          bw = Math.max(24, Number(d.bbox.w ?? d.bbox.width ?? bw));
-          bh = Math.max(24, Number(d.bbox.h ?? d.bbox.height ?? bh));
-        }
-      } else if (d.center) {
-        const cx = Array.isArray(d.center) ? Number(d.center[0]) : Number(d.center.x);
-        const cy = Array.isArray(d.center) ? Number(d.center[1]) : Number(d.center.y);
-        if (Number.isFinite(cx) && Number.isFinite(cy)) {
-          bx = cx - 72;
-          by = cy - 72;
-          bw = 144;
-          bh = 144;
+        const bb = Array.isArray(d.bbox)
+          ? { x: num(d.bbox[0]), y: num(d.bbox[1]), w: num(d.bbox[2]), h: num(d.bbox[3]) }
+          : { x: num(d.bbox.x), y: num(d.bbox.y), w: num(d.bbox.w ?? d.bbox.width), h: num(d.bbox.h ?? d.bbox.height) };
+        if (bb.x !== null && bb.y !== null && bb.w !== null && bb.h !== null) {
+          box = { x: bb.x, y: bb.y, w: Math.max(24, bb.w), h: Math.max(24, bb.h) };
         }
       }
 
@@ -1889,18 +1864,15 @@
         id,
         label: d.label ? String(d.label) : `#${id}`,
         family,
-        poseX: safeX,
-        poseY: safeY,
-        poseZ: safeZ,
-        distM: Number.isFinite(distM) ? distM : 0,
-        yawDeg: Number.isFinite(yawDeg) ? yawDeg : 0,
-        pitchDeg: Number.isFinite(pitchDeg) ? pitchDeg : 0,
+        poseX: pose?.x ?? null,
+        poseY: pose?.y ?? null,
+        poseZ: pose?.z ?? null,
+        distM,
+        yawDeg,
+        pitchDeg,
         hamming,
-        margin: Number.isFinite(rawMargin) ? rawMargin : 0,
-        x: bx,
-        y: by,
-        w: bw,
-        h: bh,
+        margin,
+        box,
         corners,
       };
     });
@@ -1934,9 +1906,14 @@
           hasLiveDaedalus = true;
           liveHeatmapByKey = parsedHm.map;
           liveHeatmapTotalUs = parsedHm.totalUs;
+        } else {
+          liveHeatmapByKey = null;
+          liveHeatmapTotalUs = null;
         }
       } catch (err) {
         if (!alive) return;
+        liveHeatmapByKey = null;
+        liveHeatmapTotalUs = null;
         if (isRpcMissingError(err)) {
           daedalusRpcMissingFor = bid;
           return;
@@ -1973,6 +1950,10 @@
   let lastSequence: number | null = null;
   let resultTimes: number[] = [];
 
+  const LIVE_STALE_MS = 2500;
+  /** When the last detections sample arrived (performance.now); 0 before any. */
+  let lastResultAtMs = 0;
+
   function resetLiveResults() {
     shotRing = [];
     resultRing = [];
@@ -1984,11 +1965,21 @@
     resultTimes = [];
     liveBoardDetections = null;
     liveMlPayload = null;
+    lastResultAtMs = 0;
+    depthSourceCamera = null;
+  }
+
+  /** Tags and the rate go once the topic has been silent for a while. */
+  function clearStaleResults() {
+    lastResultAtMs = 0;
+    liveBoardDetections = null;
+    resultRate = null;
+    resultTimes = [];
   }
 
   function showResult(r: Result, shot: Shot | null) {
     liveBoardDetections = r.items;
-    if (r.fw && r.fh) liveFrameSize = { w: r.fw, h: r.fh };
+    liveFrameSize = r.fw && r.fh ? { w: r.fw, h: r.fh } : null;
     if (shot) pairedShot = shot;
   }
 
@@ -2054,6 +2045,7 @@
     }
     const parsed = parseDetectionsResponse(sample);
     if (!parsed) return;
+    lastResultAtMs = performance.now();
     hasLiveDaedalus = true;
     const ts = typeof sample.timestamp_ns === "number" ? sample.timestamp_ns : null;
     const seq = typeof sample.sequence === "number" ? sample.sequence : null;
@@ -2087,7 +2079,14 @@
       return;
     }
     untrack(resetLiveResults);
-    return followBoardTopic<unknown>(bid, "detections", takeResult);
+    const staleTimer = setInterval(() => {
+      if (lastResultAtMs > 0 && performance.now() - lastResultAtMs > LIVE_STALE_MS) clearStaleResults();
+    }, 500);
+    const offDetections = followBoardTopic<unknown>(bid, "detections", takeResult);
+    return () => {
+      clearInterval(staleTimer);
+      offDetections();
+    };
   });
 
   /** A paired frame is shown while it is recent (a second behind the newest), and its result with it; past that the
@@ -2155,13 +2154,6 @@
     for (const k of directKeys) {
       if (liveMap[k]) return liveMap[k]!;
     }
-    // Fuzzy match common daedalusd stage names (e.g. "capture", "apriltag", "pose", "annotate", "preview", "publish")
-    const hay = `${node.catalogId} ${node.name}`.toLowerCase();
-    for (const [k, timing] of Object.entries(liveMap)) {
-      if (hay.includes(k) || k.includes(node.catalogId.split(".").pop() ?? "")) {
-        return timing;
-      }
-    }
     return null;
   }
 
@@ -2180,12 +2172,15 @@
     Boolean(isActiveRunning && liveHeatmapByKey && Object.keys(liveHeatmapByKey).length > 0),
   );
 
-  const totalUs = $derived(
+  /** The board's frame total in µs; null when the board gave no step times. */
+  const totalUs = $derived<number | null>(
     isHeatmapLive && liveHeatmapTotalUs !== null
       ? liveHeatmapTotalUs
-      : activePipe.nodes.reduce((sum, n) => sum + (timingByUid.get(n.uid)?.avg ?? 0), 0),
+      : timingByUid.size > 0
+        ? activePipe.nodes.reduce((sum, n) => sum + (timingByUid.get(n.uid)?.avg ?? 0), 0)
+        : null,
   );
-  const totalMs = $derived(totalUs / 1000);
+  const totalMs = $derived(totalUs === null ? null : totalUs / 1000);
   const liveMlFps = $derived.by(() => {
     if (!liveMlPayload) return 0;
     if (typeof liveMlPayload.fps === "number" && Number.isFinite(liveMlPayload.fps) && liveMlPayload.fps > 0) {
@@ -2217,22 +2212,6 @@
     if (pct >= 32) return { tier: "hot", color: "#e5484d", bg: "rgba(229, 72, 77, 0.22)" };
     if (pct >= 15) return { tier: "warm", color: "#f59e0b", bg: "rgba(245, 158, 11, 0.20)" };
     return { tier: "cool", color: "#10b981", bg: "rgba(16, 185, 129, 0.16)" };
-  }
-
-  function edgeTransfer(fn: GraphNode, tn: GraphNode, ed: GraphEdge): TransferBadge {
-    if (tn.catalogId === "daedalus.orion_publish") return { label: "JSON → Orion", tone: "net" };
-    if (tn.catalogId === "daedalus.nt4_sink") return { label: "MsgPack → NT4", tone: "net" };
-    if (tn.catalogId === "styx.preview_sink") return { label: "NV12 → MJPEG", tone: "conv" };
-    if (fn.catalogId === "styx.camera_source" && ed.type === "Gray") return { label: "NV12 → Gray8", tone: "conv" };
-    if (fn.outputs[ed.fromPort]?.type === "Frame" && tn.inputs[ed.toPort]?.type === "Gray") {
-      return { label: "NV12 → Gray8", tone: "conv" };
-    }
-    if (tn.catalogId === "color.hsv_range") return { label: "NV12 → HSV", tone: "conv" };
-    if (tn.catalogId === "color.lab_range") return { label: "NV12 → LAB", tone: "conv" };
-    if (tn.catalogId === "daedalus.frame_annotate" && ed.type === "Frame") return { label: "GPU DMA", tone: "dma" };
-    if (ed.type === "Frame" && fn.source !== tn.source) return { label: "GPU DMA", tone: "dma" };
-    if (fn.source === tn.source) return { label: "Zero-Copy", tone: "zero" };
-    return { label: "CPU Copy", tone: "cpu" };
   }
 
   // ── Curated Catalog (+ dynamically merged `board.pipeline.catalog` operators) ────
@@ -2294,31 +2273,47 @@
       model: d.model_name || d.identity.model || "Vision Board",
       online: d.presence === "online",
       ip: d.ip,
-      pipelines: [
-        { key: "apriltag" as TemplateKey, name: "AprilTag 36h11", nodes: 6, badge: "ACTIVE" },
-        { key: "hsv" as TemplateKey, name: "Game Piece HSV", nodes: 5, badge: "Stored" },
-        { key: "multicam" as TemplateKey, name: "Multi-Cam Pose", nodes: 5, badge: "Stored" },
-      ],
     }));
   });
 
   const selectedRemoteDevice = $derived(
     otherDevices.find((d) => d.id === cloneDeviceId) ?? otherDevices[0] ?? null,
   );
+  // Pipelines each other board lists itself (`board.pipeline.list`), by device id; [] when it did not answer.
+  let remotePipes = $state<Record<string, RemotePipeRow[]>>({});
+  const selectedRemoteRows = $derived(selectedRemoteDevice ? (remotePipes[selectedRemoteDevice.id] ?? []) : []);
+  const selectedRemotePipe = $derived(selectedRemoteRows.find((r) => r.id === cloneDevicePipe) ?? null);
+
+  async function loadRemoteDevicePipes(dev: { id: string; online: boolean }) {
+    if (!dev.online) {
+      remotePipes = { ...remotePipes, [dev.id]: [] };
+      return;
+    }
+    try {
+      const parsed = tryParseJson(await call<unknown>("board.pipeline.list", { id: dev.id }));
+      const list: unknown[] = Array.isArray(parsed?.graphs) ? parsed.graphs : [];
+      const rows: RemotePipeRow[] = [];
+      list.forEach((item, idx) => {
+        const m = mapRemotePipeline(item, idx);
+        if (m) rows.push({ id: m.def.id, name: m.def.name, running: m.running, def: m.def });
+      });
+      remotePipes = { ...remotePipes, [dev.id]: rows };
+    } catch {
+      remotePipes = { ...remotePipes, [dev.id]: [] };
+    }
+  }
+
+  $effect(() => {
+    const dev = selectedRemoteDevice;
+    if (!showNewModal || newSource !== "clone-device" || !dev || remotePipes[dev.id] !== undefined) return;
+    void loadRemoteDevicePipes(dev);
+  });
 
   // ── Active Camera & Live Pipeline Preview MJPEG Stream Wiring ───────────────
-  const availableCamIds = $derived(
-    realCameras.length > 0 ? realCameras.map((c) => c.id) : ["cam0", "cam1"],
-  );
+  const availableCamIds = $derived(realCameras.map((c) => c.id));
 
-  // Live camera choices for camera source nodes (preferring Styx camera ID when present).
+  // Live camera choices for camera source nodes (preferring Styx camera ID when present); none when the board lists none.
   const liveCameraOptions = $derived.by(() => {
-    if (realCameras.length === 0) {
-      return [
-        { id: "cam0", label: "cam0" },
-        { id: "cam1", label: "cam1" },
-      ];
-    }
     return realCameras.map((c) => {
       const cid = c.kind === "topic" && c.styx?.camera ? c.styx.camera : c.id;
       const lbl = c.name && c.name !== cid ? `${c.name} (${cid})` : cid;
@@ -2332,15 +2327,6 @@
     for (const dev of hardware) {
       const clean = dev.shown.replace(/^lemnos\./, "");
       out.push({ id: dev.name, label: clean !== dev.name ? `${clean} (${dev.name})` : dev.name });
-    }
-    if (out.length === 0) {
-      out.push(
-        { id: "lemnos.imu", label: "imu (lemnos.imu)" },
-        { id: "lemnos.orientation", label: "orientation (lemnos.orientation)" },
-        { id: "lemnos.power", label: "power (lemnos.power)" },
-        { id: "lemnos.thermal", label: "thermal (lemnos.thermal)" },
-        { id: "lemnos.ring", label: "ring (lemnos.ring)" },
-      );
     }
     return out;
   });
@@ -2394,8 +2380,8 @@
         const nextIds = key === "camera"
           ? [val]
           : [
-              key === "left_camera" ? val : nodeStringParam(node, "left_camera", liveCameraOptions[0]?.id ?? "cam0"),
-              key === "right_camera" ? val : nodeStringParam(node, "right_camera", liveCameraOptions[1]?.id ?? liveCameraOptions[0]?.id ?? "cam1"),
+              key === "left_camera" ? val : nodeStringParam(node, "left_camera", liveCameraOptions[0]?.id ?? ""),
+              key === "right_camera" ? val : nodeStringParam(node, "right_camera", liveCameraOptions[1]?.id ?? liveCameraOptions[0]?.id ?? ""),
             ];
         return { ...p, cameraIds: Array.from(new Set(nextIds)) };
       });
@@ -2410,7 +2396,8 @@
   let camImgEl = $state<HTMLImageElement | null>(null);
   let savingSnapshot = $state(false);
   let naturalRes = $state("");
-  let recording = $state(false);
+  /** The board's own record state for the camera on the page; null until it says. */
+  let recording = $state<boolean | null>(null);
 
   type StyxMode = {
     index: number;
@@ -2423,12 +2410,13 @@
     label: string;
   };
 
+  /** `value` is undefined when the board reported none; the page shows "—" for it. */
   type StyxStandardControl = {
     name: string;
     label: string;
     controlType: "enum" | "flag" | "range" | "text";
     wireKind: "bool" | "int" | "float" | "text";
-    value: number | boolean | string;
+    value: number | boolean | string | undefined;
     auto: boolean;
     supportsAuto: boolean;
     defaultValue?: number | boolean | string;
@@ -2449,17 +2437,19 @@
     min?: number;
     max?: number;
     step: number;
-    value: number | boolean;
+    value: number | boolean | undefined;
     defaultValue?: number | boolean;
     menu?: { value: number; label: string }[];
   };
 
   let styxModes = $state<StyxMode[]>([]);
-  let activeModeIndex = $state<number>(0);
+  let activeModeIndex = $state<number | null>(null);
   let styxStandardControls = $state<StyxStandardControl[]>([]);
   let styxDeviceControls = $state<StyxDeviceControl[]>([]);
   let styxLoaded = $state(false);
   let styxLoading = $state(false);
+  /** Why the controls could not be read (the board's own error), null when they were read or not yet asked. */
+  let styxControlsError = $state<string | null>(null);
   let styxLoadedFor = "";
   let resettingAllIsp = $state(false);
 
@@ -2702,10 +2692,11 @@
             const fpsText =
               maxFpsMilli > 0 ? `${(maxFpsMilli / 1000).toFixed(maxFpsMilli % 1000 === 0 ? 0 : 1)} fps` : "";
             const fmt = String(m.format ?? "");
+            const dims = width > 0 && height > 0 ? `${width}×${height}` : "—";
             const label =
               typeof m === "string"
                 ? m
-                : `${width}×${height}${fpsText ? ` · ${fpsText}` : ""}${fmt ? ` (${fmt})` : ""}`;
+                : `${dims}${fpsText ? ` · ${fpsText}` : ""}${fmt ? ` (${fmt})` : ""}`;
             return {
               index: typeof m.index === "number" ? m.index : idx,
               width,
@@ -2718,8 +2709,8 @@
             };
           });
           styxModes = mapped;
-          const cur = mapped.find((m) => m.current) ?? mapped[0];
-          if (cur) activeModeIndex = cur.index;
+          const cur = mapped.find((m) => m.current);
+          activeModeIndex = cur ? cur.index : null;
         } catch {
           styxModes = [];
         }
@@ -2817,20 +2808,23 @@
                 wireKind = "int";
               }
 
-              let value: number | boolean | string;
+              let value: number | boolean | string | undefined;
               let defaultValue: number | boolean | string | undefined;
               let supportsAuto = false;
               let autoFlag = false;
 
               if (controlType === "enum" && options) {
                 const autoOption = options.find((o) => o.toLowerCase() === "auto");
-                const rawStr =
-                  isAuto && autoOption
-                    ? autoOption
-                    : String(flagAsOption(options, valScalar ?? effScalar ?? defScalar) ?? options[0]);
-                value = options.includes(rawStr)
-                  ? rawStr
-                  : (options.find((o) => o.toLowerCase() === rawStr.toLowerCase()) ?? rawStr);
+                const enumScalar = valScalar ?? effScalar ?? defScalar;
+                const picked = enumScalar === undefined ? undefined : flagAsOption(options, enumScalar);
+                const rawStr: string | undefined =
+                  isAuto && autoOption ? autoOption : picked === undefined ? undefined : String(picked);
+                value =
+                  rawStr === undefined
+                    ? undefined
+                    : options.includes(rawStr)
+                      ? rawStr
+                      : (options.find((o) => o.toLowerCase() === rawStr.toLowerCase()) ?? rawStr);
                 if (defKind === "auto" && autoOption) defaultValue = autoOption;
                 else if (defScalar !== undefined) {
                   const ds = String(flagAsOption(options, defScalar));
@@ -2841,21 +2835,20 @@
                   autoFlag = true;
                 }
               } else if (controlType === "flag") {
-                value = Boolean(valScalar ?? effScalar ?? defScalar ?? false);
+                const flagScalar = valScalar ?? effScalar ?? defScalar;
+                value = flagScalar === undefined ? undefined : Boolean(flagScalar);
                 if (typeof defScalar === "boolean") defaultValue = defScalar;
               } else if (controlType === "range") {
-                const dec = camDecimalsForStep(step);
-                const mid = min !== undefined && max !== undefined ? Number(((min + max) / 2).toFixed(dec)) : 0;
                 const defNum = toFiniteNumber(defScalar);
                 const effNum = toFiniteNumber(effScalar);
                 const valNum = toFiniteNumber(valScalar);
-                const resolvedNum = isAuto ? (defNum ?? effNum ?? mid ?? 0) : (valNum ?? defNum ?? effNum ?? mid ?? 0);
-                value = Number.isFinite(resolvedNum) ? resolvedNum : 0;
+                value = isAuto ? effNum : (valNum ?? defNum ?? effNum);
                 defaultValue = defNum;
                 autoFlag = isAuto;
                 supportsAuto = isAuto || defKind === "auto" || (c.auto === true && valKind === "manual");
               } else {
-                value = String(valScalar ?? effScalar ?? defScalar ?? "");
+                const textScalar = valScalar ?? effScalar ?? defScalar;
+                value = textScalar === undefined ? undefined : String(textScalar);
                 if (defScalar !== undefined) defaultValue = String(defScalar);
               }
 
@@ -2897,10 +2890,11 @@
                   : kind === "bool"
                     ? Boolean(dDefScalar)
                     : toFiniteNumber(dDefScalar);
+              const dValKnown = dValScalar ?? dDefScalar;
               const dVal =
                 kind === "bool"
-                  ? Boolean(dValScalar ?? dDefScalar ?? false)
-                  : (toFiniteNumber(dValScalar) ?? toFiniteNumber(dDefScalar) ?? dMin ?? 0);
+                  ? dValKnown === undefined ? undefined : Boolean(dValKnown)
+                  : (toFiniteNumber(dValScalar) ?? toFiniteNumber(dDefScalar));
               devList.push({
                 id: idNum,
                 name,
@@ -2931,7 +2925,7 @@
                 label: humanizeCamControl(name),
                 controlType: "enum",
                 wireKind,
-                value: options[0]!,
+                value: undefined,
                 auto: false,
                 supportsAuto: false,
                 unit,
@@ -2945,21 +2939,18 @@
 
           styxStandardControls = stdList;
           styxDeviceControls = devList;
+          // A control the board gave no value for is kept with none: a refused set puts it back to "—".
           camSets.reset([
-            ...stdList.map((c): [string, { value: number | boolean | string; auto: boolean }] => [
-              c.name,
-              { value: c.value, auto: c.auto },
-            ]),
-            ...devList.map((d): [string, { value: number | boolean | string; auto: boolean }] => [
-              `dev:${d.id}`,
-              { value: d.value, auto: false },
-            ]),
+            ...stdList.map((c): [string, Confirmed] => [c.name, { value: c.value, auto: c.auto }]),
+            ...devList.map((d): [string, Confirmed] => [`dev:${d.id}`, { value: d.value, auto: false }]),
           ]);
           styxLoaded = stdList.length > 0 || devList.length > 0 || styxModes.length > 0;
-        } catch {
+          styxControlsError = null;
+        } catch (err) {
           styxStandardControls = [];
           styxDeviceControls = [];
           styxLoaded = styxModes.length > 0;
+          styxControlsError = err instanceof Error ? err.message : String(err);
         }
       } finally {
         styxLoading = false;
@@ -3130,6 +3121,23 @@
     return false;
   }
 
+  /** A device control's value as the board holds it now (`styx.controls`); undefined when it does not say. */
+  async function readBackCamDevice(camera: string, id: number): Promise<number | boolean | undefined> {
+    try {
+      const raw = await call<string>("board.action", {
+        id: boardId,
+        action: "styx.controls",
+        args: JSON.stringify({ camera }),
+      });
+      const devices = tryParseJson(raw)?.device;
+      const dev = Array.isArray(devices) ? devices.find((d: any) => Number(d?.id) === id) : undefined;
+      const held = extractControlScalar(dev?.value);
+      return typeof held === "string" ? undefined : held;
+    } catch {
+      return undefined;
+    }
+  }
+
   async function pushCamDeviceControl(
     ctl: StyxDeviceControl,
     nextVal: number | boolean,
@@ -3148,8 +3156,14 @@
         action: "styx.set_control",
         args: JSON.stringify({ camera: styxTargetId, id: ctl.id, value: taggedValue }),
       });
+      // Confirmed only by what the board reads back, not by the set being accepted.
+      const held = await readBackCamDevice(styxTargetId, ctl.id);
       if (latest()) {
-        camSets.confirm(key, { value: nextVal, auto: false });
+        if (held !== undefined) {
+          camSets.confirm(key, { value: held, auto: false });
+          const live = styxDeviceControls.find((d) => d.id === ctl.id);
+          if (live) live.value = held;
+        }
         camSets.say(key, null);
       }
       return true;
@@ -3157,7 +3171,7 @@
       if (latest()) {
         const was = camSets.failed(key, ctl.name, e);
         const live = styxDeviceControls.find((d) => d.id === ctl.id);
-        if (live && was) live.value = was.value as number | boolean;
+        if (live && was) live.value = was.value as number | boolean | undefined;
       }
       return false;
     } finally {
@@ -3197,6 +3211,7 @@
   }
 
   async function switchCamMode(modeIdx: number) {
+    const before = activeModeIndex;
     activeModeIndex = modeIdx;
     const chosen = styxModes.find((m) => m.index === modeIdx);
     if (!online || !chosen || !styxTargetId) return;
@@ -3214,23 +3229,45 @@
       });
       notice = { tone: "ok", text: `Switched ${styxTargetId} → ${chosen.label}` };
     } catch (e) {
+      activeModeIndex = before;
       notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
     }
   }
 
+  /** Whether the board says this camera is recording (`styx.list`); null until it says. */
+  async function readRecordingState(bid: string, target: string) {
+    try {
+      const raw = await call<string>("board.action", { id: bid, action: "styx.list" });
+      if (bid !== boardId || target !== styxTargetId) return;
+      const match: any = styxListEntries(JSON.parse(raw)).find((entry: any) => entry?.id === target) ?? null;
+      recording = typeof match?.recording === "boolean" ? match.recording : null;
+    } catch {
+      if (bid === boardId && target === styxTargetId) recording = null;
+    }
+  }
+
+  $effect(() => {
+    const bid = boardId;
+    const target = styxTargetId;
+    recording = null;
+    if (!bid || !online || !target) return;
+    void readRecordingState(bid, target);
+  });
+
   async function toggleCamRecord() {
     if (!online || !activeCamera || !isStyxTopic || !styxTargetId) return;
     try {
+      const starting = recording !== true;
       await call("board.action", {
         id: boardId,
-        action: recording ? "styx.record.stop" : "styx.record.start",
+        action: starting ? "styx.record.start" : "styx.record.stop",
         args: JSON.stringify({ camera: styxTargetId }),
       });
-      recording = !recording;
       notice = {
         tone: "ok",
-        text: recording ? `Recording ${styxTargetId} on board…` : "Recording stopped and saved on board.",
+        text: starting ? `Recording ${styxTargetId} on board…` : "Recording stopped and saved on board.",
       };
+      void readRecordingState(boardId, styxTargetId);
     } catch (e) {
       notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
     }
@@ -3491,7 +3528,7 @@
     const cam = untrack(() => activeCamera);
     const bid = untrack(() => boardId);
     if (!cam || !bid) return;
-    return startCameraStream(bid, cam, (u) => {
+    const stop = startCameraStream(bid, cam, (u) => {
       if (u.src) camSrc = u.src;
       streamFps = u.fps;
       streamLatencyMs = u.latencyMs ?? null;
@@ -3501,15 +3538,24 @@
       camStatus = u.status;
       if (u.src && u.source) takeShot(u.source.timestampNs, u.src);
     });
+    return () => {
+      stop();
+      // The stream is gone: its rate, latency and size go with it.
+      streamFps = 0;
+      streamLatencyMs = null;
+      naturalRes = "";
+      camStatus = "waiting";
+    };
   });
 
   // ── Pipeline Mode Inspection (for Live Annotated SVG Overlay & Detections) ──
-  const activeTagFamily = $derived.by(() => {
+  /** The tag family the pipeline is set to; null when no node names one. */
+  const activeTagFamily = $derived.by((): string | null => {
     for (const n of activePipe.nodes) {
       const fam = n.params.find((p) => p.key === "family");
       if (fam?.choice) return fam.choice;
     }
-    return "tag36h11";
+    return null;
   });
 
   const activeOverlayStyle = $derived.by(() => {
@@ -3775,7 +3821,8 @@
     newTemplate = "apriltag";
     cloneLocalId = activePipe.id;
     cloneDeviceId = otherDevices[0]?.id ?? "";
-    cloneDevicePipe = "apriltag";
+    cloneDevicePipe = "";
+    remotePipes = {};
     newPipeName = "";
     newPipeColor = "#10b981";
     newPipeIcon = "target";
@@ -3793,7 +3840,7 @@
     const prefix = `p${Date.now().toString(36).slice(-4)}`;
     let nodes: GraphNode[] = [];
     let edges: GraphEdge[] = [];
-    let cameraIds: string[] = [realCameras[0]?.id ?? "cam0"];
+    let cameraIds: string[] = realCameras[0] ? [realCameras[0].id] : [];
     let fallbackName = `Pipeline ${pipelines.length + 1}`;
     let preferredId = "";
 
@@ -3809,8 +3856,12 @@
       nodes = [makeNode(`${prefix}1`, "styx.camera_source", 60, 120)];
       edges = [];
       fallbackName = `Blank Graph ${pipelines.length + 1}`;
-    } else if (newSource === "clone-local") {
-      const src = pipelines.find((p) => p.id === cloneLocalId) ?? activePipe;
+    } else if (newSource === "clone-local" || newSource === "clone-device") {
+      const fromDevice = newSource === "clone-device";
+      const src = fromDevice
+        ? selectedRemotePipe?.def
+        : (pipelines.find((p) => p.id === cloneLocalId) ?? activePipe);
+      if (!src) return;
       const snap = JSON.parse(JSON.stringify($state.snapshot(src))) as PipelineDef;
       const idMap = new Map<string, string>();
       nodes = snap.nodes.map((n, idx) => {
@@ -3824,16 +3875,10 @@
         fromNode: idMap.get(e.fromNode) ?? e.fromNode,
         toNode: idMap.get(e.toNode) ?? e.toNode,
       }));
-      cameraIds = [...snap.cameraIds];
-      fallbackName = `${snap.name} Copy`;
-    } else if (newSource === "clone-device") {
-      const dev = selectedRemoteDevice;
-      const built = buildTemplateGraph(prefix, cloneDevicePipe);
-      nodes = built.nodes;
-      edges = built.edges;
-      cameraIds = [realCameras[0]?.id ?? "cam0"];
-      const remotePipe = dev?.pipelines.find((p) => p.key === cloneDevicePipe);
-      fallbackName = dev ? `${remotePipe?.name ?? "Pipeline"} (${dev.name})` : `Cloned Pipeline`;
+      cameraIds = fromDevice ? (realCameras[0] ? [realCameras[0].id] : []) : [...snap.cameraIds];
+      fallbackName = fromDevice
+        ? `${snap.name} (${selectedRemoteDevice?.name ?? "device"})`
+        : `${snap.name} Copy`;
     }
 
     const cleanName = newPipeName.trim() || fallbackName;
@@ -4081,64 +4126,67 @@
 {/snippet}
 
 {#snippet annotatedOverlaySvg(compact?: boolean)}
-  {@const vw = isDetectionsLive ? liveFrameSize.w : 1280}
-  {@const vh = isDetectionsLive ? liveFrameSize.h : 720}
+  {@const vw = liveFrameSize?.w ?? 1280}
+  {@const vh = liveFrameSize?.h ?? 720}
   {@const k = vw / (compact ? 380 : 640)}
   <svg class="annot-svg" viewBox="0 0 {vw} {vh}" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
-    {#if activeOverlayStyle !== "Crosshair Only"}
+    {#if activeOverlayStyle !== "Crosshair Only" && liveFrameSize !== null}
       {#each liveDetections as det (det.id)}
-        {@const col = pipelineKind === "fiducial" ? "#10b981" : "#f59e0b"}
-        {@const tagText = det.distM > 0 ? `${det.label} · ${det.distM.toFixed(2)}m` : det.label}
-        {@const pillW = Math.max(66, tagText.length * 9.2 + 16) * k}
-        {@const pillH = 22 * k}
-        {@const pillY = Math.max(4 * k, det.y - 26 * k)}
-        {@const pillX = Math.max(4 * k, Math.min(vw - pillW - 4 * k, det.x))}
-        {@const line = (compact ? 3.2 : 2.4) * k}
-        <g>
-          {#if det.corners && det.corners.length >= 4}
-            <polygon
-              points={det.corners.map((pt) => `${pt[0].toFixed(1)},${pt[1].toFixed(1)}`).join(" ")}
-              fill={pipelineKind === "fiducial" ? "rgba(16, 185, 129, 0.10)" : "rgba(245, 158, 11, 0.12)"}
-              stroke={col}
-              stroke-width={line}
-            />
-            {#each det.corners as pt, ci (`c-${ci}`)}
-              <circle cx={pt[0]} cy={pt[1]} r={3.6 * k} fill={col} />
-            {/each}
-          {:else}
-            <rect
-              x={det.x}
-              y={det.y}
-              width={det.w}
-              height={det.h}
-              rx={(pipelineKind === "color" ? 20 : 4) * k}
-              fill={pipelineKind === "fiducial" ? "rgba(16, 185, 129, 0.10)" : "rgba(245, 158, 11, 0.12)"}
-              stroke={col}
-              stroke-width={line}
-            />
-          {/if}
+        {#if det.box}
+          {@const box = det.box}
+          {@const col = pipelineKind === "fiducial" ? "#10b981" : "#f59e0b"}
+          {@const tagText = det.distM !== null && det.distM > 0 ? `${det.label} · ${det.distM.toFixed(2)}m` : det.label}
+          {@const pillW = Math.max(66, tagText.length * 9.2 + 16) * k}
+          {@const pillH = 22 * k}
+          {@const pillY = Math.max(4 * k, box.y - 26 * k)}
+          {@const pillX = Math.max(4 * k, Math.min(vw - pillW - 4 * k, box.x))}
+          {@const line = (compact ? 3.2 : 2.4) * k}
+          <g>
+            {#if det.corners && det.corners.length >= 4}
+              <polygon
+                points={det.corners.map((pt) => `${pt[0].toFixed(1)},${pt[1].toFixed(1)}`).join(" ")}
+                fill={pipelineKind === "fiducial" ? "rgba(16, 185, 129, 0.10)" : "rgba(245, 158, 11, 0.12)"}
+                stroke={col}
+                stroke-width={line}
+              />
+              {#each det.corners as pt, ci (`c-${ci}`)}
+                <circle cx={pt[0]} cy={pt[1]} r={3.6 * k} fill={col} />
+              {/each}
+            {:else}
+              <rect
+                x={box.x}
+                y={box.y}
+                width={box.w}
+                height={box.h}
+                rx={(pipelineKind === "color" ? 20 : 4) * k}
+                fill={pipelineKind === "fiducial" ? "rgba(16, 185, 129, 0.10)" : "rgba(245, 158, 11, 0.12)"}
+                stroke={col}
+                stroke-width={line}
+              />
+            {/if}
 
-          <rect
-            x={pillX}
-            y={pillY}
-            width={pillW}
-            height={pillH}
-            rx={4 * k}
-            fill="rgba(9, 12, 18, 0.80)"
-            stroke={col}
-            stroke-width={1.3 * k}
-          />
-          <text
-            x={pillX + 8 * k}
-            y={pillY + 15.2 * k}
-            fill="#f8fafc"
-            font-size={(compact ? 13 : 12.5) * k}
-            font-weight="600"
-            font-family="IBM Plex Mono, ui-monospace, monospace"
-          >
-            {tagText}
-          </text>
-        </g>
+            <rect
+              x={pillX}
+              y={pillY}
+              width={pillW}
+              height={pillH}
+              rx={4 * k}
+              fill="rgba(9, 12, 18, 0.80)"
+              stroke={col}
+              stroke-width={1.3 * k}
+            />
+            <text
+              x={pillX + 8 * k}
+              y={pillY + 15.2 * k}
+              fill="#f8fafc"
+              font-size={(compact ? 13 : 12.5) * k}
+              font-weight="600"
+              font-family="IBM Plex Mono, ui-monospace, monospace"
+            >
+              {tagText}
+            </text>
+          </g>
+        {/if}
       {/each}
     {/if}
   </svg>
@@ -4263,7 +4311,7 @@
           class="sel mono cam-ctl-sel"
           aria-label={ctl.label}
           disabled={ctl.access === "ro"}
-          value={String(ctl.value)}
+          value={ctl.value ?? ""}
           onchange={(e) => {
             const v = (e.currentTarget as HTMLSelectElement).value;
             ctl.value = v;
@@ -4271,6 +4319,9 @@
             void pushCamStandardControl(ctl, v);
           }}
         >
+          {#if ctl.value === undefined}
+            <option value="" disabled>—</option>
+          {/if}
           {#each ctl.options as opt (opt)}
             <option value={opt}>{opt}</option>
           {/each}
@@ -4291,7 +4342,7 @@
       <label class="cam-chk-lbl">
         <input
           type="checkbox"
-          checked={Boolean(ctl.value)}
+          checked={ctl.value === true}
           disabled={ctl.access === "ro"}
           onchange={(e) => {
             const v = (e.currentTarget as HTMLInputElement).checked;
@@ -4299,6 +4350,7 @@
             void pushCamStandardControl(ctl, v);
           }}
         />
+        {#if ctl.value === undefined}<span class="mono faint">—</span>{/if}
         <span class="ell">{ctl.label}</span>
       </label>
       {#if resettable}
@@ -4318,7 +4370,8 @@
         <input
           class="inp mono cam-ctl-sel"
           disabled={ctl.access === "ro"}
-          value={String(ctl.value)}
+          value={ctl.value ?? ""}
+          placeholder="—"
           onchange={(e) => {
             const v = (e.currentTarget as HTMLInputElement).value;
             ctl.value = v;
@@ -4337,7 +4390,8 @@
           inputmode="decimal"
           aria-label={ctl.label}
           disabled={ctl.access === "ro"}
-          value={String(ctl.value)}
+          value={ctl.value ?? ""}
+          placeholder="—"
           onchange={(e) => {
             const v = Number((e.currentTarget as HTMLInputElement).value);
             if (!Number.isFinite(v)) return;
@@ -4350,7 +4404,7 @@
       <span class="chip mono">no range from the board</span>
     </div>
   {:else}
-    {@const safeNum = toFiniteNumber(ctl.value) ?? ctl.min}
+    {@const safeNum = toFiniteNumber(ctl.value)}
     {@const safeMin = ctl.min}
     {@const safeMax = ctl.max}
     <div class="cam-ctl-range" class:is-auto={ctl.auto}>
@@ -4381,7 +4435,7 @@
       {/if}
       <StudioControl
         label={ctl.label}
-        value={safeNum}
+        value={safeNum ?? null}
         min={safeMin}
         max={safeMax}
         step={ctl.step}
@@ -4410,13 +4464,14 @@
       <label class="cam-chk-lbl">
         <input
           type="checkbox"
-          checked={Boolean(dctl.value)}
+          checked={dctl.value === true}
           onchange={(e) => {
             const v = (e.currentTarget as HTMLInputElement).checked;
             dctl.value = v;
             void pushCamDeviceControl(dctl, v);
           }}
         />
+        {#if dctl.value === undefined}<span class="mono faint">—</span>{/if}
         <span class="ell">{dctl.name}</span>
       </label>
       {#if resettable}
@@ -4435,13 +4490,16 @@
         <span class="param-sel-lbl ell">{dctl.name}</span>
         <select
           class="sel mono cam-ctl-sel"
-          value={toFiniteNumber(dctl.value) ?? dctl.menu[0]?.value ?? 0}
+          value={toFiniteNumber(dctl.value) ?? ""}
           onchange={(e) => {
             const v = Number((e.currentTarget as HTMLSelectElement).value);
             dctl.value = v;
             void pushCamDeviceControl(dctl, v);
           }}
         >
+          {#if toFiniteNumber(dctl.value) === undefined}
+            <option value="" disabled>—</option>
+          {/if}
           {#each dctl.menu as opt (opt.value)}
             <option value={opt.value}>{opt.label}</option>
           {/each}
@@ -4449,19 +4507,43 @@
       </label>
     </div>
   {:else}
-    {@const safeNum = toFiniteNumber(dctl.value) ?? dctl.min ?? 0}
-    <StudioControl
-      label={dctl.name}
-      value={safeNum}
-      min={dctl.min ?? 0}
-      max={dctl.max ?? Math.max(100, safeNum * 2 || 100)}
-      step={dctl.step}
-      decimals={0}
-      onchange={(v) => {
-        dctl.value = v;
-        void pushCamDeviceControl(dctl, v);
-      }}
-    />
+    {@const safeNum = toFiniteNumber(dctl.value)}
+    {#if dctl.min !== undefined && dctl.max !== undefined}
+      <StudioControl
+        label={dctl.name}
+        value={safeNum ?? null}
+        min={dctl.min}
+        max={dctl.max}
+        step={dctl.step}
+        decimals={0}
+        onchange={(v) => {
+          dctl.value = v;
+          void pushCamDeviceControl(dctl, v);
+        }}
+      />
+    {:else}
+      <!-- No range from the board: a typed number. -->
+      <div class="cam-ctl-row">
+        <label class="cam-ctl-sel-wrap">
+          <span class="param-sel-lbl ell">{dctl.name}</span>
+          <input
+            class="inp mono cam-ctl-sel"
+            type="number"
+            min={dctl.min}
+            max={dctl.max}
+            step={dctl.step}
+            value={safeNum ?? ""}
+            placeholder="—"
+            onchange={(e) => {
+              const v = Number((e.currentTarget as HTMLInputElement).value);
+              if (!Number.isFinite(v)) return;
+              dctl.value = v;
+              void pushCamDeviceControl(dctl, v);
+            }}
+          />
+        </label>
+      </div>
+    {/if}
   {/if}
   {#if camSets.faults[`dev:${dctl.id}`]}
     <div data-cam-fault={`dev:${dctl.id}`}>
@@ -4494,7 +4576,7 @@
         >
           <Icon name="layers" />
           <span>Graphs</span>
-          <span class="d-cnt mono">{pipelines.length}</span>
+          <span class="d-cnt mono">{pipelines.length || "—"}</span>
         </button>
         <button
           type="button"
@@ -4514,7 +4596,7 @@
         <div class="drawer-body">
           <div class="graphs-subbar">
             <span class="faint ell" style="font-size:11px">
-              {hasLiveDaedalus ? `Daedalus · ${boardName}` : `Saved on ${boardName}`}
+              {hasLiveDaedalus ? `Daedalus · ${boardName}` : "—"}
             </span>
             <div style="display:flex;align-items:center;gap:4px">
               <button
@@ -4842,7 +4924,7 @@
     {#if viewMode === "graph"}
       <div class="graph-subbar">
         <span class="chip {isHeatmapLive ? 'ok' : 'neu'} mono" title="The board's own step timings for one frame, summed" data-pipeline-processing>
-          {isHeatmapLive ? `processing ${totalMs.toFixed(1)} ms/frame` : "processing —"}
+          {totalMs !== null ? `processing ${totalMs.toFixed(1)} ms/frame` : "processing —"}
         </span>
         <span class="sp"></span>
         <button
@@ -4861,14 +4943,6 @@
           onclick={() => (showHeatmap = !showHeatmap)}
         >
           <Icon name="thermometer" />Heat
-        </button>
-        <button
-          type="button"
-          class="btn sm {showTransfers ? 'pri' : 'quiet'}"
-          title="Show wire data transfer and format conversions"
-          onclick={() => (showTransfers = !showTransfers)}
-        >
-          <Icon name="activity" />Wires
         </button>
         <button
           type="button"
@@ -4957,7 +5031,9 @@
                   <Icon name="camera" />
                   <span>
                     {realCameras.length === 0
-                      ? "No camera detected on this board"
+                      ? online && boardView?.cameras !== undefined
+                        ? "No camera detected on this board"
+                        : "—"
                       : `${activeCamera?.name ?? activePipe.cameraIds.join(" + ")} · awaiting live video`}
                   </span>
                 </div>
@@ -4971,7 +5047,7 @@
             {#if showOverlay && mlMatchesActivePreview}
               <MlOverlay ml={liveMlPayload} camera={activeCamera} />
             {/if}
-            {#if showOverlay && isSelectedDepthPipe}
+            {#if showOverlay && depthStreamLive}
               <div class="depth-tint-ov" aria-hidden="true"></div>
             {/if}
 
@@ -5087,10 +5163,12 @@
                       {:else if liveMlPayload?.detections?.length}
                         {liveMlPayload.detections.length} obj
                       {:else}
-                        {isActiveRunning ? "Waiting" : "Idle"}
+                        {isActiveRunning ? "—" : "Idle"}
                       {/if}
                     {:else if isSelectedDepthPipe}
                       {isActiveRunning ? "Depth" : "Idle"}
+                    {:else if liveBoardDetections === null}
+                      —
                     {:else}
                       {liveDetections.length} {liveDetections.length === 1 ? "tag" : "tags"}
                     {/if}
@@ -5104,18 +5182,19 @@
                       {#if liveMlPayload?.classes && liveMlPayload.classes.length > 0}
                         <div class="ml-bar-list" data-ml-classes>
                           {#each liveMlPayload.classes.slice(0, 5) as cls, idx (idx)}
-                            {@const pct = Math.max(0, Math.min(100, Math.round((cls.confidence ?? 0) * 100)))}
+                            {@const pct = cls.confidence != null ? Math.max(0, Math.min(100, Math.round(cls.confidence * 100))) : null}
+                            {@const clsName = cls.label ?? (cls.class_id != null ? `class ${cls.class_id}` : "—")}
                             <div class="ml-bar-row">
-                              <span class="ml-bar-lbl ell" title={cls.label ?? `class ${cls.class_id ?? idx}`}>
-                                {cls.label ?? `class ${cls.class_id ?? idx}`}
+                              <span class="ml-bar-lbl ell" title={clsName}>
+                                {clsName}
                               </span>
                               <div class="ml-bar-track">
                                 <div
                                   class="ml-bar-fill"
-                                  style="width:{pct}%;background:{mlClassColor(cls.class_id, idx)}"
+                                  style="width:{pct ?? 0}%;background:{mlClassColor(cls.class_id, idx)}"
                                 ></div>
                               </div>
-                              <span class="ml-bar-pct mono">{pct}%</span>
+                              <span class="ml-bar-pct mono">{pct === null ? "—" : `${pct}%`}</span>
                             </div>
                           {/each}
                         </div>
@@ -5124,9 +5203,9 @@
                           {#each liveMlPayload.detections.slice(0, 6) as d, idx (idx)}
                             <div class="out-det-row mono">
                               <span class="out-dot" style="background:{mlClassColor(d.class_id, idx)}"></span>
-                              <span class="ell">{d.label ?? `class ${d.class_id ?? idx}`}</span>
+                              <span class="ell">{d.label ?? (d.class_id != null ? `class ${d.class_id}` : "—")}</span>
                               <span class="sp"></span>
-                              <span class="ok-txt">{Math.round((d.confidence ?? 0) * 100)}%</span>
+                              <span class="ok-txt">{d.confidence != null ? `${Math.round(d.confidence * 100)}%` : "—"}</span>
                             </div>
                           {/each}
                         </div>
@@ -5139,7 +5218,11 @@
                       {/if}
                     {:else if isSelectedDepthPipe}
                       <div class="sec-empty">
-                        Depth stream active on <b>{depthSourceCamera ?? activeCamera?.name ?? activePipe.cameraIds.join(", ")}</b>.
+                        {#if depthStreamLive && depthSourceCamera}
+                          Depth stream active on <b>{depthSourceCamera}</b>.
+                        {:else}
+                          —
+                        {/if}
                       </div>
                       {#if onNavigate}
                         <button type="button" class="btn sm quiet" style="align-self:flex-start" onclick={() => onNavigate("depth3d")}>
@@ -5151,16 +5234,20 @@
                         {#each outRows as r (r.id)}
                           <div class="out-det-row mono" class:gone={!r.det} data-out-row={r.id}>
                             <b class="out-c-tag ell">{r.label}</b>
-                            <span class="out-c-num faint">{r.det ? `${r.det.distM.toFixed(2)}m` : "—"}</span>
+                            <span class="out-c-num faint">{fmtNum(r.det?.distM, 2, "m")}</span>
                             <span class="sp"></span>
-                            <span class="out-c-num faint">{r.det ? `${r.det.yawDeg.toFixed(1)}°` : "—"}</span>
-                            <span class="out-c-num ok-txt">{r.det ? `m:${r.det.margin.toFixed(0)}` : "—"}</span>
+                            <span class="out-c-num faint">{fmtNum(r.det?.yawDeg, 1, "°")}</span>
+                            <span class="out-c-num ok-txt">{r.det?.margin != null ? `m:${r.det.margin.toFixed(0)}` : "—"}</span>
                           </div>
                         {/each}
                       </div>
                     {:else}
                       <div class="sec-empty">
-                        {isActiveRunning ? "No targets currently in view." : "Start pipeline to stream live detections."}
+                        {!isActiveRunning
+                          ? "Start pipeline to stream live detections."
+                          : liveBoardDetections === null
+                            ? "—"
+                            : "No targets currently in view."}
                       </div>
                     {/if}
                     </div>
@@ -5176,7 +5263,7 @@
                       </div>
                     {:else}
                       <div class="ml-meta-foot out-foot mono" data-pipeline-timing>
-                        <span title="The board's own step timings for one frame, summed">{isHeatmapLive ? `processing ${totalMs.toFixed(1)} ms/frame` : "processing —"}</span>
+                        <span title="The board's own step timings for one frame, summed">{totalMs !== null ? `processing ${totalMs.toFixed(1)} ms/frame` : "processing —"}</span>
                       </div>
                     {/if}
                   </div>
@@ -5290,9 +5377,12 @@
                           <select
                             class="sel param-sel mono"
                             aria-label="Camera resolution and format"
-                            value={activeModeIndex}
+                            value={activeModeIndex ?? ""}
                             onchange={(e) => void switchCamMode(Number((e.currentTarget as HTMLSelectElement).value))}
                           >
+                            {#if activeModeIndex === null}
+                              <option value="" disabled>—</option>
+                            {/if}
                             {#each styxModes as m (m.index)}
                               <option value={m.index}>{m.label}</option>
                             {/each}
@@ -5356,6 +5446,8 @@
                         {/if}
                       {:else if !isStyxTopic && boardCameraActions.length === 0}
                         <div class="sec-empty">No hardware camera controls exposed for this source.</div>
+                      {:else if styxControlsError !== null}
+                        <div class="sec-empty">Could not read camera controls: {styxControlsError}</div>
                       {:else if !styxLoaded}
                         <div class="sec-empty">No adjustable sensor controls reported by camera.</div>
                       {/if}
@@ -5388,6 +5480,11 @@
               zoom = Math.max(0.45, Math.min(1.6, Number((zoom * factor).toFixed(2))));
             }}
           >
+            {#if activePipe.nodes.length === 0}
+              <div class="faint mono" style="position:absolute;left:16px;top:14px;font-size:12px">
+                {activePipe.id ? "Graph not reported by the board" : "—"}
+              </div>
+            {/if}
             <div class="graph-world" style="transform:translate({panX}px, {panY}px) scale({zoom})">
               <!-- Wires SVG Layer (with gentle animated flow when pipeline is running) -->
               <svg class="wires-svg" width="2800" height="1800">
@@ -5452,33 +5549,13 @@
                 {/if}
               </svg>
 
-              <!-- Edge Transfer / Conversion Midpoint Pills (smooth opacity & scale transition) -->
-              {#each activePipe.edges as ed (ed.id)}
-                {@const fn = activePipe.nodes.find((n) => n.uid === ed.fromNode)}
-                {@const tn = activePipe.nodes.find((n) => n.uid === ed.toNode)}
-                {#if fn && tn}
-                  {@const p1 = portPos(fn, "out", ed.fromPort)}
-                  {@const p2 = portPos(tn, "in", ed.toPort)}
-                  {@const mx = (p1.x + p2.x) / 2}
-                  {@const my = (p1.y + p2.y) / 2}
-                  {@const xfer = edgeTransfer(fn, tn, ed)}
-                  <div
-                    class="xfer-pill tone-{xfer.tone} mono"
-                    class:visible={showTransfers}
-                    style="left:{mx}px; top:{my}px"
-                  >
-                    {xfer.label}
-                  </div>
-                {/if}
-              {/each}
-
               <!-- Draggable Graph Node Cards -->
               {#each activePipe.nodes as node (node.uid)}
                 {@const isSel = node.uid === selectedNodeUid}
                 {@const isWireSource = wiring?.fromNode === node.uid}
                 {@const hasCompat = wiring ? nodeHasCompatibleInput(node, wiring.fromNode, wiring.type) : true}
                 {@const t = timingByUid.get(node.uid)}
-                {@const pct = t && totalUs > 0 ? Math.round((t.avg / totalUs) * 100) : 0}
+                {@const pct = t && totalUs !== null && totalUs > 0 ? Math.round((t.avg / totalUs) * 100) : 0}
                 {@const heat = heatMeta(pct)}
                 {@const catCol = CATEGORY_COLOR[node.category] ?? "#64748b"}
                 <div
@@ -5565,7 +5642,7 @@
                       <select
                         class="sel node-bind-sel mono"
                         aria-label="Camera source"
-                        value={nodeStringParam(node, "camera", liveCameraOptions[0]?.id ?? "cam0")}
+                        value={nodeStringParam(node, "camera", liveCameraOptions[0]?.id ?? "")}
                         onchange={(e) =>
                           setNodeBindingParam(
                             node,
@@ -5587,7 +5664,7 @@
                         <select
                           class="sel node-bind-sel mono"
                           aria-label="Left stereo camera"
-                          value={nodeStringParam(node, "left_camera", liveCameraOptions[0]?.id ?? "cam0")}
+                          value={nodeStringParam(node, "left_camera", liveCameraOptions[0]?.id ?? "")}
                           onchange={(e) =>
                             setNodeBindingParam(
                               node,
@@ -5607,7 +5684,7 @@
                         <select
                           class="sel node-bind-sel mono"
                           aria-label="Right stereo camera"
-                          value={nodeStringParam(node, "right_camera", liveCameraOptions[1]?.id ?? liveCameraOptions[0]?.id ?? "cam1")}
+                          value={nodeStringParam(node, "right_camera", liveCameraOptions[1]?.id ?? liveCameraOptions[0]?.id ?? "")}
                           onchange={(e) =>
                             setNodeBindingParam(
                               node,
@@ -5629,7 +5706,7 @@
                       <select
                         class="sel node-bind-sel mono"
                         aria-label="Board Lemnos sensor"
-                        value={nodeStringParam(node, "resource", liveSensorOptions[0]?.id ?? "lemnos.imu")}
+                        value={nodeStringParam(node, "resource", liveSensorOptions[0]?.id ?? "")}
                         onchange={(e) =>
                           setNodeBindingParam(
                             node,
@@ -5657,7 +5734,7 @@
               <span class="leg-chip" style="--c:#10b981">&lt;15% cool</span>
               <span class="leg-chip" style="--c:#f59e0b">15–32% warm</span>
               <span class="leg-chip" style="--c:#e5484d">&gt;32% hot</span>
-              <span class="faint">Total {isHeatmapLive ? `${totalUs} µs` : "—"}</span>
+              <span class="faint">Total {totalUs !== null ? `${totalUs} µs` : "—"}</span>
             </div>
 
             <!-- Real Interactive Minimap Overlay (Bottom-Right: live viewport rect + click/drag pan!) -->
@@ -5696,7 +5773,7 @@
                 {/each}
                 {#each activePipe.nodes as n (n.uid)}
                   {@const t = timingByUid.get(n.uid)}
-                  {@const pct = t && totalUs > 0 ? Math.round((t.avg / totalUs) * 100) : 0}
+                  {@const pct = t && totalUs !== null && totalUs > 0 ? Math.round((t.avg / totalUs) * 100) : 0}
                   <rect
                     x={n.x}
                     y={n.y}
@@ -5889,20 +5966,20 @@
                     <div class="float-prev-dets mono">
                       <div class="dock-det-hdr">
                         <span>Detections ({liveDetections.length})</span>
-                        <span class="faint">{activeTagFamily}</span>
+                        <span class="faint">{activeTagFamily ?? "—"}</span>
                       </div>
                       {#if liveDetections.length === 0}
-                        <div class="faint" style="font-size:10.5px;padding:6px 0">No targets in view</div>
+                        <div class="faint" style="font-size:10.5px;padding:6px 0">{liveBoardDetections === null ? "—" : "No targets in view"}</div>
                       {:else}
                         <div class="dock-det-list">
                           {#each liveDetections as d (d.id)}
                             <div class="dock-det-item">
                               <div class="dock-det-top">
                                 <b>{d.label}</b>
-                                <span class="ok-txt">{d.distM.toFixed(2)} m · {d.yawDeg.toFixed(1)}°</span>
+                                <span class="ok-txt">{fmtNum(d.distM, 2, " m")} · {fmtNum(d.yawDeg, 1, "°")}</span>
                               </div>
                               <div class="faint" style="font-size:9.5px">
-                                xyz ({d.poseX.toFixed(2)}, {d.poseY.toFixed(2)}, {d.poseZ.toFixed(2)}) · {d.hamming !== undefined ? `h:${d.hamming} ` : ""}m:{d.margin.toFixed(0)}
+                                xyz ({fmtNum(d.poseX, 2)}, {fmtNum(d.poseY, 2)}, {fmtNum(d.poseZ, 2)}) · {d.hamming !== undefined ? `h:${d.hamming} ` : ""}m:{fmtNum(d.margin, 0)}
                               </div>
                             </div>
                           {/each}
@@ -5933,7 +6010,7 @@
           <aside class="node-insp">
             {#if selectedNode}
               {@const t = timingByUid.get(selectedNode.uid)}
-              {@const pct = t && totalUs > 0 ? Math.round((t.avg / totalUs) * 100) : 0}
+              {@const pct = t && totalUs !== null && totalUs > 0 ? Math.round((t.avg / totalUs) * 100) : 0}
               {@const heat = heatMeta(pct)}
               <div class="insp-head">
                 <div style="flex:1;min-width:0">
@@ -5974,7 +6051,7 @@
                     <select
                       class="sel param-sel mono"
                       aria-label="Inspector camera source"
-                      value={nodeStringParam(selectedNode, "camera", liveCameraOptions[0]?.id ?? "cam0")}
+                      value={nodeStringParam(selectedNode, "camera", liveCameraOptions[0]?.id ?? "")}
                       onchange={(e) =>
                         setNodeBindingParam(
                           selectedNode,
@@ -5995,7 +6072,7 @@
                     <select
                       class="sel param-sel mono"
                       aria-label="Inspector left camera"
-                      value={nodeStringParam(selectedNode, "left_camera", liveCameraOptions[0]?.id ?? "cam0")}
+                      value={nodeStringParam(selectedNode, "left_camera", liveCameraOptions[0]?.id ?? "")}
                       onchange={(e) =>
                         setNodeBindingParam(
                           selectedNode,
@@ -6015,7 +6092,7 @@
                     <select
                       class="sel param-sel mono"
                       aria-label="Inspector right camera"
-                      value={nodeStringParam(selectedNode, "right_camera", liveCameraOptions[1]?.id ?? liveCameraOptions[0]?.id ?? "cam1")}
+                      value={nodeStringParam(selectedNode, "right_camera", liveCameraOptions[1]?.id ?? liveCameraOptions[0]?.id ?? "")}
                       onchange={(e) =>
                         setNodeBindingParam(
                           selectedNode,
@@ -6036,7 +6113,7 @@
                     <select
                       class="sel param-sel mono"
                       aria-label="Inspector Lemnos resource"
-                      value={nodeStringParam(selectedNode, "resource", liveSensorOptions[0]?.id ?? "lemnos.imu")}
+                      value={nodeStringParam(selectedNode, "resource", liveSensorOptions[0]?.id ?? "")}
                       onchange={(e) =>
                         setNodeBindingParam(
                           selectedNode,
@@ -6163,7 +6240,7 @@
                   <span class="chip {entry.kind === 'rknn' || entry.kind === 'tflite' || entry.kind === 'onnx' ? 'acc' : 'neu'} mono" style="font-size:10px;padding:1px 5px">{entry.kind}</span>
                   <span class="ell">{entry.name}</span>
                 </div>
-                <div class="faint mono" style="font-size:11px">{entry.path} · {formatModelBytes(entry.size_bytes)}</div>
+                <div class="faint mono" style="font-size:11px">{entry.path} · {entry.size_bytes > 0 ? formatModelBytes(entry.size_bytes) : "—"}</div>
               </div>
               <div class="model-acts">
                 {#if entry.kind === "rknn" || entry.kind === "tflite" || entry.kind === "onnx"}
@@ -6396,18 +6473,18 @@
                 <div class="sec-lbl" style="margin-bottom:6px">2. Select Pipeline to Clone</div>
                 {#if selectedRemoteDevice}
                   <div class="clone-list">
-                    {#each selectedRemoteDevice.pipelines as rp (rp.key)}
+                    {#each selectedRemoteRows as rp (rp.id)}
                       <button
                         type="button"
                         class="clone-row"
-                        class:on={cloneDevicePipe === rp.key}
-                        onclick={() => (cloneDevicePipe = rp.key)}
+                        class:on={cloneDevicePipe === rp.id}
+                        onclick={() => (cloneDevicePipe = rp.id)}
                       >
                         <div style="min-width:0;flex:1;text-align:left">
                           <b>{rp.name}</b>
-                          <div class="faint mono" style="font-size:10px">{rp.nodes} nodes</div>
+                          <div class="faint mono" style="font-size:10px">{rp.def.nodes.length > 0 ? `${rp.def.nodes.length} nodes` : "graph not reported"}</div>
                         </div>
-                        <span class="state-pill {rp.badge === 'ACTIVE' ? 'running' : 'stored'}">{rp.badge}</span>
+                        <span class="state-pill {rp.running ? 'running' : 'stored'}">{rp.running ? "ACTIVE" : "Stored"}</span>
                       </button>
                     {/each}
                   </div>
@@ -6475,7 +6552,7 @@
         <button
           type="button"
           class="btn pri"
-          disabled={newSource === "clone-device" && otherDevices.length === 0}
+          disabled={newSource === "clone-device" && (selectedRemotePipe === null || selectedRemotePipe.def.nodes.length === 0)}
           onclick={createPipeline}
         >
           <Icon name="plus" />Create Pipeline
@@ -7567,51 +7644,6 @@
     to {
       stroke-dashoffset: 0;
     }
-  }
-
-  /* Edge Transfer Pills (smooth fade/scale transition) */
-  .xfer-pill {
-    position: absolute;
-    transform: translate(-50%, -50%) scale(0.88);
-    pointer-events: none;
-    font-size: 9.5px;
-    font-weight: 700;
-    padding: 2px 7px;
-    border-radius: 999px;
-    white-space: nowrap;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
-    z-index: 4;
-    opacity: 0;
-    transition: opacity 220ms ease, transform 220ms ease, background 220ms ease, border-color 220ms ease;
-  }
-  .xfer-pill.visible {
-    opacity: 1;
-    transform: translate(-50%, -50%) scale(1);
-  }
-  .xfer-pill.tone-zero {
-    background: #0d261d;
-    color: #34d399;
-    border: 1px solid rgba(16, 185, 129, 0.55);
-  }
-  .xfer-pill.tone-conv {
-    background: #2a1f0b;
-    color: #fbbf24;
-    border: 1px solid rgba(245, 158, 11, 0.55);
-  }
-  .xfer-pill.tone-dma {
-    background: #231434;
-    color: #c084fc;
-    border: 1px solid rgba(168, 85, 247, 0.55);
-  }
-  .xfer-pill.tone-cpu {
-    background: #0d2233;
-    color: #38bdf8;
-    border: 1px solid rgba(56, 189, 248, 0.55);
-  }
-  .xfer-pill.tone-net {
-    background: #2f1218;
-    color: #ff7b80;
-    border: 1px solid rgba(229, 72, 77, 0.55);
   }
 
   /* Graph Nodes & Smooth Heatmap Transitions */

@@ -17,8 +17,9 @@ export type Nt4Config = {
 };
 
 export type HostnameInfo = {
-  hostname: string;
-  default_hostname: string;
+  /** Null when the board does not say. */
+  hostname: string | null;
+  default_hostname: string | null;
   said?: string;
   supported: boolean;
 };

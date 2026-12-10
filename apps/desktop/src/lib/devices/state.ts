@@ -17,7 +17,7 @@ export function stateOf(device: Device): StateWord {
   switch (state) {
     case "running":
       if (lemnos.state === "not-answering") return { tone: "err", word: "Lemnos not answering", dot: "err" };
-      if (lemnos.state === "revision-mismatch") return { tone: "warn", word: "Update available", dot: "warn" };
+      if (lemnos.state === "revision-mismatch") return { tone: "warn", word: "Lemnos revision mismatch", dot: "warn" };
       return { tone: "ok", word: "Online", dot: "ok" };
     case "recovery":
       return { tone: "warn", word: "Recovery", dot: "warn" };
@@ -28,7 +28,8 @@ export function stateOf(device: Device): StateWord {
     case "robot-device":
       if (device.role === "controller") {
         if (device.orion_ready === true) return { tone: "ok", word: "Orion ready", dot: "ok" };
-        return { tone: "warn", word: "Needs Orion", dot: "warn" };
+        if (device.orion_ready === false) return { tone: "warn", word: "Needs Orion", dot: "warn" };
+        return { tone: "info", word: "Checking Orion", dot: "info" };
       }
       return { tone: "ok", word: "Reporting", dot: "ok" };
   }

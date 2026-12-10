@@ -55,8 +55,8 @@ for (const colorScheme of ["light", "dark"] as const) {
         "camera lemnos:cam1 has no processed stream (isp is not set)",
         SETTLE,
       );
-      // The control is back on what the camera holds.
-      await expect(ws.getByLabel("Rotation", { exact: true })).toHaveValue("0");
+      // The camera never said a rotation, so the control is back on none ("—").
+      await expect(ws.getByLabel("Rotation", { exact: true })).toHaveValue("");
     });
 
     // White balance and brightness as Raze #2's Styx gives them (2026-12-05): a temperature set from its slider

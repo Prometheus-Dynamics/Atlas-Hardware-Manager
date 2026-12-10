@@ -27,14 +27,42 @@ export type SolverRigCam = {
   label: string;
   colorHex: string;
   colorInt: number;
+  // Mount in the robot frame. All of these are null when no mount is known (not reported by the board and not saved).
+  x: number | null;
+  y: number | null;
+  z: number | null;
+  yawDeg: number | null;
+  pitchDeg: number | null;
+  rollDeg: number | null;
+  mountQuat: Quat | null;
+};
+
+export type MountedRigCam = SolverRigCam & {
   x: number;
   y: number;
   z: number;
   yawDeg: number;
   pitchDeg: number;
   rollDeg: number;
-  mountQuat: Quat | null;
+  mountQuat: Quat;
 };
+
+/** The camera as a mounted one, or null when its mount is unknown. */
+export function asMountedRigCam(c: SolverRigCam | null): MountedRigCam | null {
+  if (
+    !c ||
+    c.mountQuat === null ||
+    c.x === null ||
+    c.y === null ||
+    c.z === null ||
+    c.yawDeg === null ||
+    c.pitchDeg === null ||
+    c.rollDeg === null
+  ) {
+    return null;
+  }
+  return c as MountedRigCam;
+}
 
 export type SolvedDetectionRow = {
   tagKey: TagKey;
@@ -44,25 +72,28 @@ export type SolvedDetectionRow = {
   camLabel: string;
   camColor: string;
   camColorInt: number;
-  distM: number;
-  x: number;
-  y: number;
-  z: number;
+  // Distance is measured from the camera, so it needs no mount. Positions and angles need one: null otherwise.
+  distM: number | null;
+  x: number | null;
+  y: number | null;
+  z: number | null;
   robotX: number | null;
   robotY: number | null;
   robotZ: number | null;
   robotQuat: Quat | null;
   tagToRobotPos: Vec3 | null;
   tagToRobotQuat: Quat | null;
-  yawDeg: number;
-  pitchDeg: number;
+  yawDeg: number | null;
+  pitchDeg: number | null;
 };
 
 export type SolvedSample = {
   hasPose: boolean;
+  // Kept from the previous sample when there is no pose; read only while hasPose is true.
   x: number;
   y: number;
-  headingDeg: number;
+  // null when the pose has no heading (no board yaw and no tag to solve it from).
+  headingDeg: number | null;
   poseSource: "vision+imu" | "imu_coast" | "vision" | null;
   poseImuFused: boolean | null;
   poseInlierTags: number | null;
@@ -231,7 +262,8 @@ export function extractVec3(v: unknown): Vec3 | null {
   return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) ? [x, y, z] : null;
 }
 
-export function matchRigCamera(camName: string, rigCams: SolverRigCam[]): SolverRigCam {
+export function matchRigCamera(camName: string, rigCams: SolverRigCam[]): SolverRigCam | null {
+  if (!camName) return null;
   const base = camName.replace(/\.(isp\d+|preview|main|sub)$/i, "");
   return (
     rigCams.find(
@@ -243,37 +275,24 @@ export function matchRigCamera(camName: string, rigCams: SolverRigCam[]): Solver
         c.styxId === base ||
         camName.startsWith(`${c.styxId}.`) ||
         c.styxId.startsWith(`${base}.`),
-    ) ??
-    rigCams[0] ?? {
-      id: camName,
-      styxId: camName,
-      label: camName,
-      colorHex: "#06b6d4",
-      colorInt: 0x06b6d4,
-      x: 0.34,
-      y: 0,
-      z: 0.36,
-      yawDeg: 0,
-      pitchDeg: 0,
-      rollDeg: 0,
-      mountQuat: null,
-    }
+    ) ?? null
   );
 }
 
-/** Parses one live detection/pose payload from Raze (`eidos:export.apriltag_json`) or ESP32 (`helios-mcu`). */
+const NO_CAM_COLOR = "#94a3b8";
+const NO_CAM_COLOR_INT = 0x94a3b8;
+
+/**
+ * Parses one live detection/pose payload from Raze (`eidos:export.apriltag_json`) or ESP32 (`helios-mcu`).
+ * A pose the board reports (`robot_pose`) always wins. Tags solve a pose only through a camera with a known mount.
+ */
 export function solveDetectionSample(
   sample: Record<string, unknown>,
   rigCams: SolverRigCam[],
   tags: MapTag[],
-  prev: { x: number; y: number; headingDeg: number },
-  liveImuYaw: number | null,
-  opts?: { preferClientMountSolve?: boolean },
+  prev: { x: number; y: number; headingDeg?: number | null },
 ): SolvedSample {
-  const camName = typeof sample.camera === "string" && sample.camera ? sample.camera : rigCams[0]?.id ?? "cam0";
-  const matchedCam = matchRigCamera(camName, rigCams);
-  const mountQ: Quat = matchedCam.mountQuat ?? OPTICAL_TO_ROBOT_Q;
-  const preferClientMountSolve = Boolean(opts?.preferClientMountSolve);
+  const camName = typeof sample.camera === "string" ? sample.camera : "";
 
   const detArr = Array.isArray(sample.detections) ? (sample.detections as Record<string, unknown>[]) : [];
   const poseArr = Array.isArray(sample.poses) ? (sample.poses as Record<string, unknown>[]) : [];
@@ -293,33 +312,27 @@ export function solveDetectionSample(
   let solvedSin = 0;
   let solvedCos = 0;
   let poseCount = 0;
+  let headingCount = 0;
+  let tagPoseCount = 0;
 
   const explicitRobot = (sample.robot_pose ?? sample.field_to_robot ?? sample.field_pose) as Record<string, unknown> | undefined;
-  let explicitSolved: {
-    x: number;
-    y: number;
-    cos: number;
-    sin: number;
+  let explicit: {
     source: "vision+imu" | "imu_coast" | "vision" | null;
     imuFused: boolean | null;
     inliers: number | null;
     rms: number | null;
   } | null = null;
-  let hasValidExplicitPose = false;
-  let nextPoseSource: "vision+imu" | "imu_coast" | "vision" | null = null;
-  let nextPoseImuFused: boolean | null = null;
-  let nextPoseInliers: number | null = null;
-  let nextPoseRms: number | null = null;
 
   if (explicitRobot && typeof explicitRobot === "object" && explicitRobot.valid !== false) {
     const tr = extractVec3(explicitRobot.translation ?? explicitRobot);
     if (tr) {
       const rq = extractQuat(explicitRobot.quat ?? explicitRobot.rotation ?? explicitRobot);
-      const yawRad = rq
-        ? (wpiQuatToRpyDeg(rq[0], rq[1], rq[2], rq[3]).yaw * Math.PI) / 180
-        : Number.isFinite(Number(explicitRobot.yaw_deg ?? explicitRobot.heading_deg ?? explicitRobot.yaw))
-          ? (Number(explicitRobot.yaw_deg ?? explicitRobot.heading_deg ?? explicitRobot.yaw) * Math.PI) / 180
-          : ((liveImuYaw ?? 0) * Math.PI) / 180;
+      const yawField = Number(explicitRobot.yaw_deg ?? explicitRobot.heading_deg ?? explicitRobot.yaw);
+      const yawDeg = rq
+        ? wpiQuatToRpyDeg(rq[0], rq[1], rq[2], rq[3]).yaw
+        : Number.isFinite(yawField)
+          ? yawField
+          : null;
       const rawSrc = typeof explicitRobot.source === "string" ? explicitRobot.source.toLowerCase() : "";
       const imuFused = typeof explicitRobot.imu_fused === "boolean" ? explicitRobot.imu_fused : null;
       const source: "vision+imu" | "imu_coast" | "vision" | null =
@@ -337,27 +350,15 @@ export function solveDetectionSample(
             ? explicitRobot.inlier_ids.length
             : null;
       const rms = typeof explicitRobot.rms_px === "number" && Number.isFinite(explicitRobot.rms_px) ? explicitRobot.rms_px : null;
-      explicitSolved = {
-        x: tr[0],
-        y: tr[1],
-        cos: Math.cos(yawRad),
-        sin: Math.sin(yawRad),
-        source,
-        imuFused,
-        inliers,
-        rms,
-      };
-      if (!preferClientMountSolve) {
-        hasValidExplicitPose = true;
-        solvedX = explicitSolved.x;
-        solvedY = explicitSolved.y;
-        solvedCos = explicitSolved.cos;
-        solvedSin = explicitSolved.sin;
-        poseCount = 1;
-        nextPoseSource = explicitSolved.source;
-        nextPoseImuFused = explicitSolved.imuFused;
-        nextPoseInliers = explicitSolved.inliers;
-        nextPoseRms = explicitSolved.rms;
+      explicit = { source, imuFused, inliers, rms };
+      solvedX = tr[0];
+      solvedY = tr[1];
+      poseCount = 1;
+      if (yawDeg !== null) {
+        const yawRad = (yawDeg * Math.PI) / 180;
+        solvedCos = Math.cos(yawRad);
+        solvedSin = Math.sin(yawRad);
+        headingCount = 1;
       }
     }
   }
@@ -376,7 +377,8 @@ export function solveDetectionSample(
     if (seenKeys.has(tagKey)) continue;
     seenKeys.add(tagKey);
 
-    const poseItem = poseById.get(tagId) ?? (detArr.length > 0 ? poseArr[idx] : item) ?? null;
+    // Match a pose by tag id only; a different tag's pose is never used for this one.
+    const poseItem = poseById.get(tagId) ?? (detArr.length === 0 ? item : null);
     const poseObj = (poseItem?.pose ?? item.pose ?? item.camera_to_target ?? poseItem) as Record<string, unknown> | null;
     const trans = extractVec3(poseObj?.translation ?? item.translation);
     // Both Raze (`eidos:export.apriltag_json`) and ESP32 (`helios-mcu`) emit `quat: [w, x, y, z]`
@@ -384,107 +386,97 @@ export function solveDetectionSample(
     const eidosQuat = extractQuat(poseObj?.quat ?? item.quat);
     const legacyRot = eidosQuat ? null : extractQuat(poseObj?.rotation ?? item.rotation);
 
+    const cam = matchRigCamera(camName, rigCams);
+    const mounted = asMountedRigCam(cam);
+
     let robX: number | null = null;
     let robY: number | null = null;
     let robZ: number | null = null;
     let robotQuat: Quat | null = null;
     let tagToRobotPos: Vec3 | null = null;
     let tagToRobotQuat: Quat | null = null;
-    let distM = 0;
-    let yawDeg = 0;
-    let pitchDeg = 0;
+    let distM: number | null = null;
+    let yawDeg: number | null = null;
+    let pitchDeg: number | null = null;
 
     if (trans && Math.hypot(trans[0], trans[1], trans[2]) > 0.01) {
-      const rotT = rotateVecByQuat(mountQ, trans[0], trans[1], trans[2]);
-      robX = rotT[0] + matchedCam.x;
-      robY = rotT[1] + matchedCam.y;
-      robZ = rotT[2] + matchedCam.z;
       distM = Math.hypot(trans[0], trans[1], trans[2]);
-      yawDeg = (Math.atan2(robY, robX) * 180) / Math.PI;
-      pitchDeg = (Math.atan2(robZ - matchedCam.z, Math.hypot(robX - matchedCam.x, robY - matchedCam.y)) * 180) / Math.PI;
+      if (mounted) {
+        const rotT = rotateVecByQuat(mounted.mountQuat, trans[0], trans[1], trans[2]);
+        robX = rotT[0] + mounted.x;
+        robY = rotT[1] + mounted.y;
+        robZ = rotT[2] + mounted.z;
+        yawDeg = (Math.atan2(robY, robX) * 180) / Math.PI;
+        pitchDeg = (Math.atan2(robZ - mounted.z, Math.hypot(robX - mounted.x, robY - mounted.y)) * 180) / Math.PI;
 
-      if (eidosQuat) {
-        robotQuat = quatMul(quatMul(mountQ, eidosQuat), EIDOS_TAG_FROM_WPI_TAG_Q);
-      } else if (legacyRot) {
-        robotQuat = quatMul(mountQ, legacyRot);
-      }
-      if (robotQuat) {
-        tagToRobotQuat = quatConj(robotQuat);
-        tagToRobotPos = rotateVecByQuat(tagToRobotQuat, -robX, -robY, -robZ);
-      }
+        if (eidosQuat) {
+          robotQuat = quatMul(quatMul(mounted.mountQuat, eidosQuat), EIDOS_TAG_FROM_WPI_TAG_Q);
+        } else if (legacyRot) {
+          robotQuat = quatMul(mounted.mountQuat, legacyRot);
+        }
+        if (robotQuat) {
+          tagToRobotQuat = quatConj(robotQuat);
+          tagToRobotPos = rotateVecByQuat(tagToRobotQuat, -robX, -robY, -robZ);
+        }
 
-      const mapTag = tagLookup.get(tagKey);
-      if (!hasValidExplicitPose && mapTag && tagToRobotQuat && tagToRobotPos) {
-        const fqObj = rpyDegToWpiQuat(mapTag.roll, mapTag.pitch, mapTag.yaw);
-        const qFieldTag: Quat = [fqObj.W, fqObj.X, fqObj.Y, fqObj.Z];
-        const qFieldRobot = quatMul(qFieldTag, tagToRobotQuat);
-        const tFieldRobot = rotateVecByQuat(qFieldTag, tagToRobotPos[0], tagToRobotPos[1], tagToRobotPos[2]);
-        const fx = mapTag.x + tFieldRobot[0];
-        const fy = mapTag.y + tFieldRobot[1];
-        if (Number.isFinite(fx) && Number.isFinite(fy) && fx > -2 && fx < FIELD_L + 2 && fy > -2 && fy < FIELD_W + 2) {
-          const rYawRad = (wpiQuatToRpyDeg(qFieldRobot[0], qFieldRobot[1], qFieldRobot[2], qFieldRobot[3]).yaw * Math.PI) / 180;
-          solvedX += fx;
-          solvedY += fy;
-          solvedCos += Math.cos(rYawRad);
-          solvedSin += Math.sin(rYawRad);
-          poseCount++;
+        const mapTag = tagLookup.get(tagKey);
+        if (!explicit && mapTag && tagToRobotQuat && tagToRobotPos) {
+          const fqObj = rpyDegToWpiQuat(mapTag.roll, mapTag.pitch, mapTag.yaw);
+          const qFieldTag: Quat = [fqObj.W, fqObj.X, fqObj.Y, fqObj.Z];
+          const qFieldRobot = quatMul(qFieldTag, tagToRobotQuat);
+          const tFieldRobot = rotateVecByQuat(qFieldTag, tagToRobotPos[0], tagToRobotPos[1], tagToRobotPos[2]);
+          const fx = mapTag.x + tFieldRobot[0];
+          const fy = mapTag.y + tFieldRobot[1];
+          if (Number.isFinite(fx) && Number.isFinite(fy) && fx > -2 && fx < FIELD_L + 2 && fy > -2 && fy < FIELD_W + 2) {
+            const rYawRad = (wpiQuatToRpyDeg(qFieldRobot[0], qFieldRobot[1], qFieldRobot[2], qFieldRobot[3]).yaw * Math.PI) / 180;
+            solvedX += fx;
+            solvedY += fy;
+            solvedCos += Math.cos(rYawRad);
+            solvedSin += Math.sin(rYawRad);
+            poseCount++;
+            headingCount++;
+            tagPoseCount++;
+          }
         }
       }
     }
 
-    const mapTag = tagLookup.get(tagKey);
     nextRows.push({
       tagKey,
       tagId,
       family,
-      camId: matchedCam.id,
-      camLabel: matchedCam.label,
-      camColor: matchedCam.colorHex,
-      camColorInt: matchedCam.colorInt,
-      distM: round2(distM),
-      x: round2(robX ?? mapTag?.x ?? 0),
-      y: round2(robY ?? mapTag?.y ?? 0),
-      z: round2(robZ ?? mapTag?.z ?? 0),
+      camId: cam?.id ?? camName,
+      camLabel: cam?.label ?? (camName || "—"),
+      camColor: cam?.colorHex ?? NO_CAM_COLOR,
+      camColorInt: cam?.colorInt ?? NO_CAM_COLOR_INT,
+      distM: distM === null ? null : round2(distM),
+      x: robX === null ? null : round2(robX),
+      y: robY === null ? null : round2(robY),
+      z: robZ === null ? null : round2(robZ),
       robotX: robX,
       robotY: robY,
       robotZ: robZ,
       robotQuat,
       tagToRobotPos,
       tagToRobotQuat,
-      yawDeg: round1(yawDeg),
-      pitchDeg: round1(pitchDeg),
+      yawDeg: yawDeg === null ? null : round1(yawDeg),
+      pitchDeg: pitchDeg === null ? null : round1(pitchDeg),
     });
   }
 
-  // If client-mount solve had no matching map tags (e.g. IMU coast or unmapped tag), fall back cleanly to explicit pose.
-  if (poseCount === 0 && explicitSolved) {
-    solvedX = explicitSolved.x;
-    solvedY = explicitSolved.y;
-    solvedCos = explicitSolved.cos;
-    solvedSin = explicitSolved.sin;
-    poseCount = 1;
-    nextPoseSource = explicitSolved.source;
-    nextPoseImuFused = explicitSolved.imuFused;
-    nextPoseInliers = explicitSolved.inliers;
-    nextPoseRms = explicitSolved.rms;
-  }
-
   const hasPoseNow = poseCount > 0;
-  const rx = hasPoseNow ? solvedX / poseCount : prev.x;
-  const ry = hasPoseNow ? solvedY / poseCount : prev.y;
-  const headingDeg = hasPoseNow
-    ? Math.round((Math.atan2(solvedSin, solvedCos) * 180) / Math.PI)
-    : prev.headingDeg;
+  const headingDeg =
+    hasPoseNow && headingCount > 0 ? Math.round((Math.atan2(solvedSin, solvedCos) * 180) / Math.PI) : null;
 
   return {
     hasPose: hasPoseNow,
-    x: rx,
-    y: ry,
+    x: hasPoseNow ? solvedX / poseCount : prev.x,
+    y: hasPoseNow ? solvedY / poseCount : prev.y,
     headingDeg,
-    poseSource: hasPoseNow ? (nextPoseSource ?? "vision") : null,
-    poseImuFused: hasPoseNow ? nextPoseImuFused : null,
-    poseInlierTags: hasPoseNow ? (nextPoseInliers ?? (poseCount > 0 ? poseCount : null)) : null,
-    poseRmsPx: hasPoseNow ? nextPoseRms : null,
+    poseSource: hasPoseNow ? (explicit ? explicit.source : "vision") : null,
+    poseImuFused: hasPoseNow && explicit ? explicit.imuFused : null,
+    poseInlierTags: hasPoseNow ? (explicit ? explicit.inliers : tagPoseCount > 0 ? tagPoseCount : null) : null,
+    poseRmsPx: hasPoseNow && explicit ? explicit.rms : null,
     detections: nextRows,
   };
 }

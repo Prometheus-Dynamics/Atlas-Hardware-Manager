@@ -170,6 +170,13 @@ test("the camera's mount is kept on the board and read back; a calibration file 
   const chip = tab.locator("[data-calib-mount]");
   await expect(chip).toHaveAttribute("data-calib-mount", "none", SETTLE);
   const field = (label: string) => tab.locator(".mount-form label.nf", { hasText: label }).locator("input");
+  // Nothing is filled in for the person, and a mount is kept once all of it is given.
+  await expect(field("X (Fwd)")).toHaveValue("");
+  await field("X (Fwd)").fill("0.3");
+  await field("Y (Left)").fill("0");
+  await field("Z (Up)").fill("0.4");
+  await field("Roll").fill("0");
+  await expect(tab.locator("[data-calib-mount-save]")).toBeDisabled();
   await field("Yaw").fill("15");
   await field("Pitch").fill("-20");
   await expect(chip).toHaveAttribute("data-calib-mount", "changed");

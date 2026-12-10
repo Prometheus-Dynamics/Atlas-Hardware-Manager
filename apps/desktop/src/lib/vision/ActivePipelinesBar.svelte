@@ -42,6 +42,10 @@
   let busyGraph = $state<string | null>(null);
   let menuOpen = $state(false);
   let errText = $state("");
+  // False until the board answers pipeline.list (and again after a failed list): "—" is shown.
+  let known = $state(false);
+  // Set by the detections topic; false after 2.5 s of silence, which stops the pulse and clears Hz.
+  let detFresh = $state(false);
 
   function friendlyName(graph: string): string {
     const lo = graph.toLowerCase();
@@ -100,8 +104,11 @@
     try {
       const raw = await call<unknown>("board.pipeline.list", { id: boardId });
       runs = parseRunsPayload(raw);
+      known = true;
     } catch {
-      // Board may not expose daedalusd yet; keep quiet.
+      // Board may not expose daedalusd yet; keep quiet, but show no run list.
+      runs = [];
+      known = false;
     }
   }
 
@@ -121,8 +128,10 @@
         additive: true,
       });
       const next = parseRunsPayload(res);
-      if (next.length > 0) runs = next;
-      else await refreshRuns();
+      if (next.length > 0) {
+        runs = next;
+        known = true;
+      } else await refreshRuns();
       broadcastChanged();
     } catch (e) {
       errText = e instanceof Error ? e.message : String(e);
@@ -143,6 +152,7 @@
       const resObj = res && typeof res === "object" ? (res as Record<string, unknown>) : null;
       if (resObj && Array.isArray(resObj.active_runs)) {
         runs = parseRunsPayload(resObj);
+        known = true;
       } else {
         runs = runs.filter((r) => r.graph !== graphId);
         await refreshRuns();
@@ -159,6 +169,7 @@
     const bid = boardId;
     if (!bid) {
       runs = [];
+      known = false;
       return;
     }
     void refreshRuns();
@@ -172,13 +183,26 @@
     window.addEventListener("atlas:pipelines-changed", onChanged);
 
     // Live Hz + run list updates straight from `detections`
+    let lastDetAt = 0;
+    const staleTimer = setInterval(() => {
+      if (lastDetAt === 0 || performance.now() - lastDetAt <= 2500) return;
+      lastDetAt = 0;
+      detFresh = false;
+      if (runs.some((r) => r.rateHz !== undefined)) {
+        runs = runs.map((r) => (r.rateHz !== undefined ? { ...r, rateHz: undefined } : r));
+      }
+    }, 500);
     const off = followBoardTopic<unknown>(bid, "detections", (sample) => {
       if (!sample || typeof sample !== "object") return;
       const s = sample as Record<string, unknown>;
       if (s.active === false) {
+        lastDetAt = 0;
+        detFresh = false;
         if (runs.length > 0) runs = [];
         return;
       }
+      lastDetAt = performance.now();
+      detFresh = true;
       if (Array.isArray(s.runs) && s.runs.length > 0) {
         const mapped: ActiveRunChip[] = [];
         const seen = new Set<string>();
@@ -212,6 +236,7 @@
 
     return () => {
       window.removeEventListener("atlas:pipelines-changed", onChanged);
+      clearInterval(staleTimer);
       off();
     };
   });
@@ -220,7 +245,9 @@
 <div class="ap-bar" data-active-pipelines-bar>
   <span class="ap-lbl mono">LIVE RUNS</span>
 
-  {#if runs.length === 0}
+  {#if !known}
+    <span class="ap-empty">—</span>
+  {:else if runs.length === 0}
     <span class="ap-empty">No pipelines running</span>
   {:else}
     <div class="ap-chips">
@@ -233,7 +260,7 @@
             title={`Pipeline ${run.graph}${run.camera ? ` on ${run.camera}` : ""}`}
             onclick={() => onSelectGraph?.(run.graph)}
           >
-            <span class="dot ok pulse"></span>
+            <span class="dot ok" class:pulse={detFresh}></span>
             <span class="ap-name">{friendlyName(run.graph)}</span>
             {#if run.rateHz}
               <span class="ap-hz mono">{Math.round(run.rateHz)} Hz</span>

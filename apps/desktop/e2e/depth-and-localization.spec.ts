@@ -291,11 +291,13 @@ test("Dedicated Depth & 3D Map workspace defaults to Depth Overlay, supports Spl
   expect(errors).toEqual([]);
 });
 
-test("Localization supports optional Environment layers (FRC Field, Open World Grid, Custom Tag Map) and per-camera Camera POV mode", async ({ app }) => {
+test("Localization supports optional Environment layers (FRC Field, Open World Grid, Custom Tag Map) and per-camera Camera POV mode", async ({ app, bridge }) => {
   const errors: string[] = [];
   app.on("pageerror", (e) => errors.push(e.message));
 
   await demoSettled(app);
+  // A board with cameras: the view from a camera is of one the board lists.
+  await bridge.call("sim.node", { styx: true });
   await app.locator("aside.side").getByText(DEMO.running.name).click();
   await app.locator('[data-ws="results"]').click();
   await expect(app.locator('[data-workspace="results"]')).toBeVisible();
@@ -334,7 +336,7 @@ test("Localization supports optional Environment layers (FRC Field, Open World G
   await expect(povPanel).toBeVisible();
   await expect(povPanel.locator("[data-pov-fov]")).toContainText("VFOV");
 
-  // Wait for camera POV options (default or live board cameras) and cycle cleanly
+  // Wait for the board's cameras and cycle cleanly
   const camSel = povPanel.locator("[data-pov-cam]");
   await expect.poll(async () => await camSel.locator("option").count()).toBeGreaterThan(0);
   const camValues = await camSel.locator("option").evaluateAll((opts) =>

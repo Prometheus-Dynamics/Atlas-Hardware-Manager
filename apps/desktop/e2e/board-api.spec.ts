@@ -216,14 +216,10 @@ test("the board page holds still while results go from none to many", async ({ a
 test("a pipeline is marked running or stopped only on the board's word", async ({ app, bridge }) => {
   await demoSettled(app);
   await app.locator("aside.side").getByText(BOARD.name, { exact: true }).click();
-  // A board with no pipeline runtime: nothing is shown running, and a start it cannot take says so and marks nothing.
+  // A board with no pipeline runtime has listed no pipeline, so none is shown: not even a stored one.
   await app.locator('[data-ws="pipelines"]').click();
-  const first = app.locator(".pipe-list .pipe-wrap").first();
-  await expect(first).toBeVisible(SETTLE);
-  await expect(app.locator(".pipe-list .state-pill.running")).toHaveCount(0);
-  await first.getByRole("button", { name: "Activate" }).click();
-  await expect(first.locator("[data-pipe-fault]")).toContainText("this board has no pipeline runtime to ask", SETTLE);
-  await expect(app.locator(".pipe-list .state-pill.running")).toHaveCount(0);
+  await expect(app.locator(".pipe-list")).toBeVisible(SETTLE);
+  await expect(app.locator(".pipe-list .pipe-wrap")).toHaveCount(0);
 
   await bridge.call("sim.node", { helios_catalog: 3, styx: true });
   await app.locator('[data-ws="overview"]').click();

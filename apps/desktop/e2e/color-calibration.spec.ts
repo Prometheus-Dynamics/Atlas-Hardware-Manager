@@ -65,7 +65,7 @@ for (const colorScheme of ["light", "dark"] as const) {
 
       // Reset hands white balance to AWB and saturation and contrast to 1.00.
       await app.getByRole("button", { name: "Reset", exact: true }).click();
-      await expect(panel).toContainText("White balance back to AWB (board reports 4600 K); saturation and contrast 1.00.", SETTLE);
+      await expect(panel).toContainText("AWB on; saturation 1.00, contrast 1.00.", SETTLE);
     });
   });
 }

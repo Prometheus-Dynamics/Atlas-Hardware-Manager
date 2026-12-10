@@ -57,7 +57,8 @@
   type ControllerStatus = {
     id: string;
     host: string;
-    orion_installed: boolean;
+    /** Null when the controller's package list could not be read. */
+    orion_installed: boolean | null;
     orion_version: string | null;
     orion_reachable: boolean;
     gateway: boolean;
@@ -73,10 +74,10 @@
 
   type CanBusRateTracker = {
     lastTs: number;
-    lastRx: number;
-    lastTx: number;
-    rxRate: number;
-    txRate: number;
+    lastRx: number | null;
+    lastTx: number | null;
+    rxRate: number | null;
+    txRate: number | null;
     rxHist: number[];
     txHist: number[];
   };
@@ -118,7 +119,7 @@
   const device = $derived(inventory().devices.find((d) => d.id === id));
   const hasDevice = $derived(device !== undefined);
   const word = $derived(device ? stateOf(device) : undefined);
-  const teamNum = $derived(device?.identity.attributes["team"] ?? device?.serial ?? id.split(":")[1] ?? "—");
+  const teamNum = $derived(device?.identity.attributes["team"] ?? "—");
 
   let tab = $state<ScTab>("overview");
   let status = $state<ControllerStatus | null>(null);
@@ -192,6 +193,8 @@
   const hasOrion = $derived(
     device?.orion_ready === true || (status !== null && Boolean(status.orion_installed || status.orion_reachable)),
   );
+  // Answering now, which is more than having it installed.
+  const orionAnswers = $derived(device?.presence === "online" && (device.orion_ready === true || status?.orion_reachable === true));
   // Pure primitive effect triggers (Svelte 5 `===` equality prevents inventory-tick teardown storms).
   const openBoardTarget = $derived(app.ready && hasDevice && hasOrion ? orionBoardId : "");
   const statusTarget = $derived(app.ready && hasDevice ? id : "");
@@ -204,7 +207,9 @@
   const extraProducts = $derived(
     (status?.products ?? []).filter((p) => !p.name.startsWith("systemcore-")),
   );
-  const bundleNeedsUpdate = $derived(coreBundleProducts.some((p) => p.offer !== "current"));
+  // With the package list unread nothing is known to be installed, so nothing is out of date or up to date.
+  const bundleKnown = $derived(coreBundleProducts.length > 0 && !status?.ssh_error);
+  const bundleNeedsUpdate = $derived(bundleKnown && coreBundleProducts.some((p) => p.offer !== "current"));
 
   // Keep the linked Orion board session open when Orion is reachable so `board:<orionBoardId>` and
   // `board_fast:<orionBoardId>` stream live hardware, actions, and animated charts.
@@ -306,7 +311,7 @@
         low: null,
         high: null,
         warn_low: null,
-        warn_high: isTemp ? 80 : null,
+        warn_high: null,
         settable: false,
         history: hist,
       };
@@ -334,7 +339,7 @@
   const hardwareProblem = $derived(hardwareError ?? status?.hardware_error ?? null);
 
   const boardDevices = $derived.by((): BoardDevice[] => {
-    const polled = liveHardware.length > 0 ? liveHardware : (status?.hardware ?? []);
+    const polled = liveHardware;
     const orionDevs = orionBoard?.hardware ?? [];
     if (orionDevs.length === 0 && polled.length === 0) return [];
 
@@ -377,7 +382,7 @@
             low: null,
             high: null,
             warn_low: null,
-            warn_high: pr.name.toLowerCase().includes("temp") ? 80 : null,
+            warn_high: null,
             settable: false,
             history: localHist ?? (pr.number !== null ? [pr.number] : []),
           });
@@ -504,8 +509,7 @@
 
     // CPU usage: live `lemnos.stats` publishes `cpu_busy` (0..1 fraction OR 0..100%); sim may publish `usage`.
     const cpuReading =
-      findReading(isCpu, ["cpu_busy", "usage", "cpu_pct", "cpu_usage", "util"]) ??
-      findReading(anyDev, ["cpu_busy", "usage"]);
+      findReading(isCpu, ["cpu_busy", "usage", "cpu_pct", "cpu_usage"]) ?? findReading(anyDev, ["cpu_busy"]);
     let cpuPct: number | null = null;
     if (cpuReading && cpuReading.number !== null && Number.isFinite(cpuReading.number)) {
       const unitLo = (cpuReading.unit ?? "").trim().toLowerCase();
@@ -524,8 +528,7 @@
     // SoC temperature: live `lemnos.cpu-thermal` publishes `temperature` (°C); sim may publish `soc_temp`/`cpu_temp`.
     const tempReading =
       findReading(isCpuTherm, ["temperature", "soc_temp", "cpu_temp", "temp", "celsius"], "°c") ??
-      findReading(isTherm, ["temperature", "soc_temp", "cpu_temp", "temp", "celsius"], "°c") ??
-      findReading(anyDev, ["temperature", "soc_temp", "cpu_temp"], "°c");
+      findReading(anyDev, ["soc_temp", "cpu_temp"]);
     let tempC: number | null = null;
     if (tempReading && tempReading.number !== null && Number.isFinite(tempReading.number)) {
       const unitLo = (tempReading.unit ?? "").trim().toLowerCase();
@@ -572,16 +575,13 @@
     // Storage: live `lemnos.storage-root` publishes `available_kib`, `total_kib`, `used_permille` (`used_permille / 10` = % used); sim may publish `used_pct`/`free_gb`/`total_gb`.
     const storAvailKib =
       findNum(isRootStorage, ["available_kib", "avail_kib", "free_kib"]) ??
-      findNum(isStorage, ["available_kib", "avail_kib", "free_kib"]) ??
-      findNum(anyDev, ["available_kib"]);
+      findNum(isStorage, ["available_kib", "avail_kib", "free_kib"]);
     const storTotalKib =
       findNum(isRootStorage, ["total_kib"]) ??
-      findNum(isStorage, ["total_kib"]) ??
-      findNum(anyDev, ["total_kib"]);
+      findNum(isStorage, ["total_kib"]);
     const storUsedPermille =
       findNum(isRootStorage, ["used_permille"]) ??
-      findNum(isStorage, ["used_permille"]) ??
-      findNum(anyDev, ["used_permille"]);
+      findNum(isStorage, ["used_permille"]);
     let storagePct: number | null = null;
     if (storUsedPermille !== null && Number.isFinite(storUsedPermille)) {
       storagePct = Math.max(0, Math.min(100, storUsedPermille / 10));
@@ -614,7 +614,8 @@
         const rn = r.name.toLowerCase();
         return rn === "carrier" || rn === "operstate" || rn === "link" || rn === "link_up";
       });
-      if (carrierR) {
+      // A device that does not say its carrier is not known to be a link, up or down.
+      if (carrierR && (carrierR.number !== null || carrierR.text !== null)) {
         const val = fmtReadingValue(carrierR);
         const up =
           carrierR.number !== null
@@ -627,13 +628,6 @@
           detail: val,
           up,
         });
-      } else {
-        for (const r of d.readings) {
-          if (/^can/i.test(r.name)) continue;
-          const val = fmtReadingValue(r);
-          const up = !/\b(down|off|disconnected|no-carrier|bus-off|stopped)\b/i.test(val);
-          netIfaces.push({ devName: d.name, devShown: d.shown, name: r.name, detail: val, up });
-        }
       }
     }
 
@@ -778,7 +772,7 @@
             : /^(1|true|on|up|yes|active)$/i.test((carrierR.text ?? "").trim());
         rawState = carrierUp ? "up" : "down";
       } else {
-        rawState = dev.state ?? dev.health ?? "stopped";
+        rawState = "—";
       }
       const stateTone = canBusStateTone(rawState);
 
@@ -929,37 +923,37 @@
           const rx = pickExactNum(cdev.readings, ["rx_packets", "rx_frames", "rx_pkts", "rx"]);
           const tx = pickExactNum(cdev.readings, ["tx_packets", "tx_frames", "tx_pkts", "tx"]);
           if (rx === null && tx === null) continue;
-          const rxVal = rx ?? 0;
-          const txVal = tx ?? 0;
           const prev = nextRates[cdev.name];
           if (!prev) {
             nextRates[cdev.name] = {
               lastTs: now,
-              lastRx: rxVal,
-              lastTx: txVal,
-              rxRate: 0,
-              txRate: 0,
-              rxHist: [0],
-              txHist: [0],
+              lastRx: rx,
+              lastTx: tx,
+              rxRate: null,
+              txRate: null,
+              rxHist: [],
+              txHist: [],
             };
             ratesChanged = true;
           } else if (now > prev.lastTs) {
             const dtMs = now - prev.lastTs;
-            const changed = rxVal !== prev.lastRx || txVal !== prev.lastTx;
+            const changed = rx !== prev.lastRx || tx !== prev.lastTx;
             // Suppress duplicate-counter samples arriving < 1 s apart between Orion & poll streams.
             if (!changed && dtMs < 1000) continue;
             if (changed && dtMs < 250) continue;
             const dtSec = Math.max(0.25, dtMs / 1000);
-            const rxRate = Math.max(0, (rxVal - prev.lastRx) / dtSec);
-            const txRate = Math.max(0, (txVal - prev.lastTx) / dtSec);
+            const rate = (is: number | null, was: number | null) =>
+              is === null || was === null ? null : Math.max(0, (is - was) / dtSec);
+            const rxRate = rate(rx, prev.lastRx);
+            const txRate = rate(tx, prev.lastTx);
             nextRates[cdev.name] = {
               lastTs: now,
-              lastRx: rxVal,
-              lastTx: txVal,
+              lastRx: rx,
+              lastTx: tx,
               rxRate,
               txRate,
-              rxHist: [...prev.rxHist, rxRate].slice(-60),
-              txHist: [...prev.txHist, txRate].slice(-60),
+              rxHist: rxRate === null ? prev.rxHist : [...prev.rxHist, rxRate].slice(-60),
+              txHist: txRate === null ? prev.txHist : [...prev.txHist, txRate].slice(-60),
             };
             ratesChanged = true;
           }
@@ -1010,23 +1004,30 @@
   );
   const vitals = $derived(extractVitals(boardDevices));
   const canBuses = $derived(extractCanBuses(boardDevices, canBusRates));
+  /** The sum of what is reported; null when nothing is. */
+  const sumKnown = (values: (number | null)[]): number | null => {
+    const known = values.filter((v): v is number => v !== null && Number.isFinite(v));
+    return known.length > 0 ? known.reduce((a, b) => a + b, 0) : null;
+  };
+  const fmtTotal = (v: number | null) => (v === null ? "—" : String(Math.round(v)));
   const canSummary = $derived.by(() => {
     const total = canBuses.length;
     const active = canBuses.filter((b) => b.stateTone === "ok").length;
     const warned = canBuses.filter((b) => b.stateTone === "warn").length;
     const faulted = canBuses.filter((b) => b.stateTone === "err").length;
-    const totalRx = canBuses.reduce((acc, b) => acc + (b.rxFrames ?? 0), 0);
-    const totalTx = canBuses.reduce((acc, b) => acc + (b.txFrames ?? 0), 0);
-    const totalRxRate = canBuses.reduce((acc, b) => acc + (b.rxRate ?? 0), 0);
-    const totalTxRate = canBuses.reduce((acc, b) => acc + (b.txRate ?? 0), 0);
-    const totalRxErr = canBuses.reduce((acc, b) => acc + (b.rxErrors ?? 0), 0);
-    const totalTxErr = canBuses.reduce((acc, b) => acc + (b.txErrors ?? 0), 0);
-    const totalBusOff = canBuses.reduce((acc, b) => acc + (b.busOff ?? 0), 0);
+    const state = (b: CanBusEntry) => b.state !== "—";
+    const totalRx = sumKnown(canBuses.map((b) => b.rxFrames));
+    const totalTx = sumKnown(canBuses.map((b) => b.txFrames));
+    const totalRate = sumKnown(canBuses.flatMap((b) => [b.rxRate, b.txRate]));
+    const totalRxErr = sumKnown(canBuses.map((b) => b.rxErrors));
+    const totalTxErr = sumKnown(canBuses.map((b) => b.txErrors));
+    const totalErr = sumKnown([totalRxErr, totalTxErr]);
+    const totalBusOff = sumKnown(canBuses.map((b) => b.busOff));
     const loads = canBuses.map((b) => b.busLoad).filter((x): x is number => x !== null && Number.isFinite(x));
     const peakLoad = loads.length > 0 ? Math.max(...loads) : null;
     const avgLoad = loads.length > 0 ? loads.reduce((a, b) => a + b, 0) / loads.length : null;
     const tone: "ok" | "warn" | "err" | "neu" =
-      faulted > 0 || totalBusOff > 0 ? "err" : warned > 0 || totalRxErr + totalTxErr > 0 ? "warn" : active > 0 ? "ok" : "neu";
+      faulted > 0 || (totalBusOff ?? 0) > 0 ? "err" : warned > 0 || (totalErr ?? 0) > 0 ? "warn" : active > 0 ? "ok" : "neu";
     return {
       total,
       active,
@@ -1034,10 +1035,11 @@
       faulted,
       totalRx,
       totalTx,
-      totalRxRate,
-      totalTxRate,
+      totalRate,
       totalRxErr,
       totalTxErr,
+      totalErr,
+      known: canBuses.filter(state).length,
       totalBusOff,
       peakLoad,
       avgLoad,
@@ -1138,6 +1140,18 @@
       }, 1200);
     };
 
+    // One read that does not get through leaves the readings up; the third takes them down, with the reason: they
+    // are no longer what the controller reads.
+    let missed = 0;
+    const miss = (why: string) => {
+      missed += 1;
+      if (missed < 3 && liveHardware.length > 0) return;
+      liveHardware = [];
+      polledHwTs = 0;
+      hwLastTs = 0;
+      hardwareError = why;
+    };
+
     const poll = async () => {
       if (cancelled || inFlight) return;
       inFlight = true;
@@ -1147,12 +1161,15 @@
           { id: ctrlId },
         );
         if (cancelled) return;
-        hardwareError = res?.hardware_error ?? null;
         if (res?.hardware && res.hardware.length > 0) {
+          hardwareError = res.hardware_error ?? null;
+          missed = 0;
           recordHardwareSample(res.hardware, res.ts_ms ?? Date.now());
+        } else {
+          miss(res?.hardware_error ?? "The controller listed no hardware");
         }
-      } catch {
-        // Keep last live readings on transient network hiccup.
+      } catch (e) {
+        if (!cancelled) miss(e instanceof Error ? e.message : String(e));
       } finally {
         inFlight = false;
         scheduleNext();
@@ -1268,8 +1285,8 @@
           up === "ERROR" || up === "ERR" ? "err" : up === "WARN" || up === "WARNING" ? "warn" : "info";
         rows.push({
           key: `root:${entry.source}:${entry.unit}:${idx}`,
-          time: entry.source || "log",
-          unit: entry.unit || "controller",
+          time: "—",
+          unit: entry.unit || "—",
           level: lvl,
           text: entry.text,
         });
@@ -1345,8 +1362,8 @@
         const pkgSummary =
           "packages" in res && Array.isArray(res.packages) && res.packages.length > 0
             ? res.packages.join(", ")
-            : "SystemCore Orion + Lemnos + Gateway bundle";
-        notice = { tone: "ok", text: `Installed and started: ${pkgSummary}.` };
+            : null;
+        notice = { tone: "ok", text: pkgSummary ? `Installed and started: ${pkgSummary}.` : "The install finished." };
         await refresh();
       }
     } catch (e) {
@@ -1407,7 +1424,10 @@
         port: board.port,
       });
       if (res) {
-        notice = { tone: "ok", text: res.detail ?? `Flashed board on controller port ${board.port}.` };
+        notice =
+          res.ok === false
+            ? { tone: "err", text: res.detail ?? `The board on controller port ${board.port} was not flashed.` }
+            : { tone: "ok", text: res.detail ?? `Flashed board on controller port ${board.port}.` };
         await refresh();
       }
     } catch (e) {
@@ -1450,6 +1470,8 @@
     {#snippet chips()}
       {#if checkingInitial}
         <span class="chip info" data-orion-state="checking"><span class="dot spin"></span>Checking Orion…</span>
+      {:else if hasOrion && !orionAnswers}
+        <span class="chip warn" data-orion-state="silent"><span class="dot warn"></span>Orion not answering</span>
       {:else if hasOrion}
         <span class="chip ok" data-orion-state="installed"><span class="dot ok pulse"></span>Orion live</span>
       {:else if word}
@@ -1527,8 +1549,8 @@
           </div>
           <div class="tile">
             <div class="lbl">Orion &amp; Gateway</div>
-            <div class="val" style="font-size:15px">{checkingInitial ? "Checking…" : "Not installed"}</div>
-            <div class="foot">{checkingInitial ? "Probing Orion :9200 & SSH…" : "Ready for 1-click install"}</div>
+            <div class="val" style="font-size:15px">{checkingInitial ? "Checking…" : status?.orion_installed === false ? "Not installed" : "—"}</div>
+            <div class="foot">{checkingInitial ? "Probing Orion :9200 & SSH…" : status?.orion_installed === false ? "Ready for 1-click install" : "Not read"}</div>
           </div>
           <div class="tile">
             <div class="lbl">Packages &amp; Boards</div>
@@ -1661,15 +1683,15 @@
               </div>
               <div class="tile">
                 <div class="lbl">Orion &amp; Gateway</div>
-                <div class="val" style="font-size:15px">{checkingInitial ? "Checking…" : "Running"}</div>
-                <div class="foot">{status?.node?.name ?? "Orion :9200 active"}</div>
+                <div class="val" style="font-size:15px">{checkingInitial ? "Checking…" : orionAnswers ? "Running" : "Not answering"}</div>
+                <div class="foot">{status?.node?.name ?? "—"}</div>
               </div>
               <div class="tile">
                 <div class="lbl">Packages &amp; Boards</div>
                 <div class="val mono" style="font-size:15px">
-                  {status?.products.length ?? 0} pkgs · {status?.boards_behind.length ?? 0} boards
+                  {status && !status.ssh_error ? status.products.filter((p) => p.installed_version).length : "—"} pkgs · {status?.orion_reachable ? status.boards_behind.length : "—"} boards
                 </div>
-                <div class="foot">{status?.resources.length ?? 0} Orion resources</div>
+                <div class="foot">{status?.orion_reachable ? status.resources.length : "—"} Orion resources</div>
               </div>
             </div>
           </section>
@@ -1678,8 +1700,8 @@
           <section class="panel sc-block" data-panel="controller-hardware">
             <div class="ph">
               <h2>Live Vitals</h2>
-              <span class="chip {boardDevices.length > 0 ? 'ok' : hardwareProblem ? 'warn' : 'neu'} mono">
-                {#if boardDevices.length > 0}
+              <span class="chip {hardwareProblem ? 'warn' : boardDevices.length > 0 ? 'ok' : 'neu'} mono">
+                {#if boardDevices.length > 0 && !hardwareProblem}
                   <span class="dot ok pulse"></span>{boardDevices.length} Lemnos sensors
                 {:else if hardwareProblem}
                   <span class="dot warn"></span>Hardware not read
@@ -1687,7 +1709,7 @@
                   <span class="dot spin"></span>Subscribing to Lemnos…
                 {/if}
               </span>
-              {#if hwLastTs > 0}
+              {#if hwLastTs > 0 && !hardwareProblem}
                 <span class="faint mono" style="font-size:10.5px">Live 1.2 s</span>
               {/if}
               <span class="grow"></span>
@@ -1729,7 +1751,7 @@
                     {vitals.tempC !== null ? vitals.tempC.toFixed(1) : "—"}<small> °C</small>
                   </div>
                   <div class="foot">
-                    {vitals.tempC !== null ? (vitals.tempC >= 75 ? "Thermal warning" : "Nominal thermal") : "Thermal sensor"}
+                    Thermal sensor
                   </div>
                   {#if tempHist.length > 1}
                     <Spark values={tempHist} series={3} />
@@ -1771,16 +1793,18 @@
                   <div class="val" style="font-size:15px">
                     {#if canSummary.total > 0}
                       {canSummary.active}/{canSummary.total} CAN
+                    {:else if vitals.netIfaces.length > 0}
+                      {vitals.netIfaces.filter((n) => n.up).length}/{vitals.netIfaces.length} links
                     {:else}
-                      {vitals.netIfaces.filter((n) => n.up).length}/{vitals.netIfaces.length || 0} links
+                      —
                     {/if}
                   </div>
                   <div class="foot">
                     {[
-                      canSummary.total > 0 ? `${fmtRate(canSummary.totalRxRate + canSummary.totalTxRate)} frames` : "",
+                      canSummary.totalRate !== null ? `${fmtRate(canSummary.totalRate)} frames` : "",
                       vitals.usbCount !== null ? `${vitals.usbCount} USB` : "",
                       vitals.netIfaces.length > 0 ? `${vitals.netIfaces.filter((n) => n.up).length} net up` : "",
-                    ].filter(Boolean).join(" · ") || "SPI CAN · Ethernet · USB"}
+                    ].filter(Boolean).join(" · ")}
                   </div>
                 </div>
               </div>
@@ -1807,7 +1831,7 @@
                 {#if status?.resources.length}
                   <div style="display:flex;flex-wrap:wrap;gap:4px">
                     {#each status.resources as res, idx (`${idx}:${typeof res === "string" ? res : res.name}`)}
-                      <span class="chip ok mono">{typeof res === "string" ? res : res.name}</span>
+                      <span class="chip neu mono">{typeof res === "string" ? res : `${res.name} · ${res.state}`}</span>
                     {/each}
                   </div>
                 {/if}
@@ -1819,7 +1843,7 @@
                         <div style="display:flex;align-items:center;gap:6px">
                           <b>{prod.name}</b>
                           <span class="chip {prod.offer === 'current' ? 'ok' : prod.offer === 'update' ? 'warn' : 'neu'} mono">
-                            {prod.installed_version ?? prod.version}
+                            {prod.installed_version ?? `offers ${prod.version}`}
                           </span>
                         </div>
                         <div class="faint ell" style="font-size:10.5px">{prod.description ?? "Controller extension package"}</div>
@@ -1834,9 +1858,7 @@
                       {/if}
                     </div>
                   {:else}
-                    {#if coreBundleProducts.length === 0}
-                      <div class="empty-box" style="margin:0"><div>All core SystemCore services are active.</div></div>
-                    {/if}
+                    <div class="empty-box" style="margin:0"><div>{status && !status.ssh_error ? "No extensions on offer." : "—"}</div></div>
                   {/each}
                 </div>
               </div>
@@ -1846,7 +1868,7 @@
               <div class="ph">
                 <h2>Boards Behind Gateway</h2>
                 <span class="grow"></span>
-                {#if status}<span class="chip neu">{status.boards_behind.length} USB ports</span>{/if}
+                {#if status}<span class="chip neu">{status.orion_reachable ? status.boards_behind.length : "—"} boards</span>{/if}
               </div>
               <div class="pb fill" style="gap:8px;overflow-y:auto">
                 {#each status?.boards_behind ?? [] as board, idx (`${board.port}:${board.serial ?? ""}:${idx}`)}
@@ -1866,7 +1888,7 @@
                 {:else}
                   <div class="empty-box" style="margin:0">
                     <Icon name="chip" sm={false} />
-                    <div>No boards in USB boot mode detected behind this controller's USB ports.</div>
+                    <div>{status?.orion_reachable ? "No boards in USB boot mode detected behind this controller's USB ports." : "—"}</div>
                   </div>
                 {/each}
               </div>
@@ -1879,7 +1901,7 @@
           <HardwareCharts
             boardId={orionBoardId}
             isRaze={false}
-            online={Boolean(status?.orion_reachable || device.presence === "online")}
+            online={device.presence === "online"}
             hardware={boardDevices}
             actions={boardActions}
             showImu={false}
@@ -1899,16 +1921,16 @@
               <span class="chip mono {canSummary.tone}">
                 <span class="dot {canSummary.tone === 'neu' ? 'off' : canSummary.tone} {canSummary.tone === 'ok' ? 'pulse' : ''}"></span>
                 {#if canSummary.total > 0}
-                  {canSummary.active}/{canSummary.total} {canSummary.total === 1 ? "bus" : "buses"} active
+                  {canSummary.known > 0 ? canSummary.active : "—"}/{canSummary.total} {canSummary.total === 1 ? "bus" : "buses"} active
                 {:else}
                   No CAN buses detected
                 {/if}
               </span>
-              {#if canSummary.totalBusOff > 0}
+              {#if canSummary.totalBusOff !== null && canSummary.totalBusOff > 0}
                 <span class="chip err mono">{Math.round(canSummary.totalBusOff)} bus-off</span>
               {/if}
               <span class="grow"></span>
-              <span class="faint mono" style="font-size:10.5px">Live 1.2 s · Lemnos SocketCAN</span>
+              <span class="faint mono" style="font-size:10.5px">{canBuses.length > 0 && hwLastTs > 0 && !hardwareProblem ? "Live 1.2 s · " : ""}Lemnos SocketCAN</span>
             </div>
 
             {#if canBuses.length === 0}
@@ -1927,20 +1949,20 @@
                 <div class="tile">
                   <div class="lbl">Active Buses</div>
                   <div class="val mono">
-                    {canSummary.active}<small>/ {canSummary.total}</small>
+                    {canSummary.known > 0 ? canSummary.active : "—"}<small>/ {canSummary.total}</small>
                   </div>
                   <div class="foot">
                     {[
                       canSummary.warned > 0 ? `${canSummary.warned} warn` : "",
                       canSummary.faulted > 0 ? `${canSummary.faulted} fault` : "",
-                    ].filter(Boolean).join(" · ") || "All SPI buses nominal"}
+                    ].filter(Boolean).join(" · ")}
                   </div>
                 </div>
 
                 <div class="tile">
                   <div class="lbl">Aggregate Traffic</div>
                   <div class="val mono" style="font-size:16px">
-                    {fmtRate(canSummary.totalRxRate + canSummary.totalTxRate)}
+                    {fmtRate(canSummary.totalRate)}
                   </div>
                   <div class="foot mono">
                     RX {fmtCompactCount(canSummary.totalRx)} · TX {fmtCompactCount(canSummary.totalTx)}
@@ -1961,17 +1983,17 @@
                   <div class="lbl">Total Errors &amp; Bus-Off</div>
                   <div
                     class="val mono"
-                    style={canSummary.totalBusOff > 0
+                    style={(canSummary.totalBusOff ?? 0) > 0
                       ? "color:var(--err-fg)"
-                      : canSummary.totalRxErr + canSummary.totalTxErr > 0
+                      : (canSummary.totalErr ?? 0) > 0
                         ? "color:var(--warn-fg)"
                         : ""}
                   >
-                    {Math.round(canSummary.totalRxErr + canSummary.totalTxErr)}
-                    <small>err · {Math.round(canSummary.totalBusOff)} off</small>
+                    {fmtTotal(canSummary.totalErr)}
+                    <small>err · {fmtTotal(canSummary.totalBusOff)} off</small>
                   </div>
                   <div class="foot">
-                    RX err {Math.round(canSummary.totalRxErr)} · TX err {Math.round(canSummary.totalTxErr)}
+                    RX err {fmtTotal(canSummary.totalRxErr)} · TX err {fmtTotal(canSummary.totalTxErr)}
                   </div>
                 </div>
               </div>
@@ -2088,8 +2110,8 @@
             boardId={orionBoardId}
             boardName={status?.node?.name ?? nameOf(device)}
             ip={status?.host ?? device.ip ?? device.identity.address ?? null}
-            mdns={device.mdns_host ?? hostInfo?.hostname ?? null}
-            online={Boolean(status?.orion_reachable || hasOrion)}
+            mdns={device.mdns_host ?? (hostInfo?.supported === false ? null : hostInfo?.hostname) ?? null}
+            online={orionAnswers}
             hardware={boardDevices}
             actions={boardActions}
           />
@@ -2165,8 +2187,8 @@
           <section class="panel sc-block">
             <div class="ph">
               <h2>SystemCore Bundle &amp; Web Interfaces</h2>
-              <span class="chip {bundleNeedsUpdate ? 'warn' : 'ok'}">
-                {bundleNeedsUpdate ? "Update available" : "Up to date"}
+              <span class="chip {!bundleKnown ? 'neu' : bundleNeedsUpdate ? 'warn' : 'ok'}">
+                {!bundleKnown ? "—" : bundleNeedsUpdate ? "Update available" : "Up to date"}
               </span>
               <span class="grow"></span>
               {#if status?.orion_version}
@@ -2223,7 +2245,7 @@
           <section class="panel sc-block">
             <div class="ph">
               <h2>Extension .ipk Packages</h2>
-              <span class="chip neu mono">{extraProducts.length} available</span>
+              <span class="chip neu mono">{status && !status.ssh_error ? extraProducts.length : "—"} available</span>
             </div>
             <div class="pb" style="display:flex;flex-direction:column;gap:6px">
               {#each extraProducts as prod, idx (`upd-ext:${prod.name}:${idx}`)}
@@ -2232,7 +2254,7 @@
                     <div style="display:flex;align-items:center;gap:6px">
                       <b>{prod.name}</b>
                       <span class="chip {prod.offer === 'current' ? 'ok' : prod.offer === 'update' ? 'warn' : 'neu'} mono">
-                        {prod.installed_version ?? prod.version}
+                        {prod.installed_version ?? `offers ${prod.version}`}
                       </span>
                     </div>
                     <div class="faint ell" style="font-size:10.5px">{prod.description ?? "Controller extension package"}</div>
@@ -2260,7 +2282,7 @@
                           <div style="display:flex;align-items:center;gap:6px">
                             <b class="mono" style="font-size:11.5px">{prod.name}</b>
                             <span class="chip {prod.offer === 'current' ? 'ok' : prod.offer === 'update' ? 'warn' : 'neu'} mono">
-                              {prod.installed_version ?? prod.version}
+                              {prod.installed_version ?? `offers ${prod.version}`}
                             </span>
                           </div>
                           <div class="faint ell" style="font-size:10.5px">{prod.description ?? "Core SystemCore bundle component"}</div>

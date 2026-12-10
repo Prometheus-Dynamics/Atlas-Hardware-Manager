@@ -50,9 +50,10 @@ export type BoardHealth = {
 /** A camera as Styx lists it (`styx.cameras`): its id for `styx.*` calls, and whether it has a processed stream. */
 export type StyxCamera = { camera: string; processed: boolean; state: string | null };
 
+/** `live` is absent when the board did not say whether the camera streams. */
 export type BoardCamera =
-  | { id: string; name: string; kind: "topic"; topic: string; field: string; live: boolean; styx?: StyxCamera | null }
-  | { id: string; name: string; kind: "http"; url: string; live: boolean };
+  | { id: string; name: string; kind: "topic"; topic: string; field: string; live?: boolean; styx?: StyxCamera | null }
+  | { id: string; name: string; kind: "http"; url: string; live?: boolean };
 
 export type BoardAction = { name: string; label: string | null; description: string | null; direct: boolean; args: number | null };
 
@@ -135,7 +136,8 @@ export type Install = {
 export type BoardRing = {
   resource: string;
   contract: string;
-  pixel_count: number;
+  /** The LED count the board reports; null when it reports none. */
+  pixel_count: number | null;
   pixels?: [number, number, number, number][] | null;
   brightness?: number | null;
   locating?: boolean | null;
@@ -157,6 +159,7 @@ export type BoardView = {
   hardware?: BoardDevice[];
   health?: BoardHealth;
   cameras?: BoardCamera[];
+  /** The board's unit names; empty when it lists none. */
   units?: string[];
   ring?: BoardRing | null;
   can_locate?: boolean;
@@ -182,7 +185,8 @@ export type BoardView = {
     /** The panic that ended the board's boot before, as the board kept it across its restart (the message, where, and
      *  the backtrace's addresses): its own text, shown plain. Null when the board said none. */
     last_panic: string | null;
-    /** The newest `board_fast` sample: the board's milliseconds since it started, and its numbers by name. */
+    /** The newest `board_fast` sample: the board's milliseconds since it started, and its numbers by name. Null
+     *  when the board's sample says it is not live. */
     fast: { ts_ms: number; scalars: Record<string, number> } | null;
   };
 };

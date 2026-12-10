@@ -66,8 +66,9 @@
         })
       : [],
   );
+  const stale = $derived(board?.connection && !board.connection.live ? board.connection : undefined);
   const list = $derived(board?.slots?.state === "ok" ? board.slots.list : undefined);
-  const runningSlot = $derived(list?.slots.find((slot) => slot.running));
+  const runningSlot = $derived(online && !stale ? list?.slots.find((slot) => slot.running) : undefined);
   const offered = $derived(online && board?.actions ? board.actions : undefined);
   const locate = $derived(offered?.find((a) => a.name === "locate" && a.direct));
   const canLocate = $derived(online && Boolean(board?.can_locate || locate));
@@ -120,14 +121,17 @@
     }
   });
 
-  async function run(what: string, name: string, args: Record<string, unknown>) {
-    if (busy) return;
+  /** Sends one call; false when the board refused it (its words arrive on the topic's `said`). */
+  async function run(what: string, name: string, args: Record<string, unknown>): Promise<boolean> {
+    if (busy) return false;
     busy = what;
     breadcrumb(`${name} on ${id}`);
     try {
       await call(name, { id, ...args });
+      return true;
     } catch {
       // Refusal arrives via topic `said`.
+      return false;
     } finally {
       busy = "";
     }
@@ -135,14 +139,13 @@
 
   async function triggerReboot() {
     if (!reboot || busy) return;
-    rebootPhase = "rebooting";
-    await run("reboot", "board.action", { action: reboot.name });
+    if (await run("reboot", "board.action", { action: reboot.name })) rebootPhase = "rebooting";
   }
 
   async function triggerLocate() {
     if (!canLocate || busy) return;
+    if (!(await run("locate", "board.locate", {}))) return;
     locating = true;
-    await run("locate", "board.locate", {});
     setTimeout(() => {
       locating = false;
     }, 3500);
@@ -203,7 +206,7 @@
   $effect(() => {
     const fast = hosted?.fast;
     const activeId = id;
-    if (!fast) return;
+    if (!fast || stale) return;
     untrack(() => {
       const kept = hostedHistory.id === activeId ? hostedHistory : { id: activeId, at: -1, of: {} };
       if (kept.at === fast.ts_ms) return;
@@ -215,7 +218,7 @@
     });
   });
   const hostedTiles = $derived.by((): Tile[] => {
-    const scalars = hosted?.fast?.scalars ?? {};
+    const scalars = (stale ? null : hosted?.fast?.scalars) ?? {};
     const names = Object.keys(scalars).filter((name) => !HOSTED_NOT_TILES.has(name) && typeof scalars[name] === "number");
     const ordered = [...HOSTED_FIRST.filter((name) => names.includes(name)), ...names.filter((name) => !HOSTED_FIRST.includes(name))];
     return ordered.slice(0, HOSTED_TILES).map((name) => {
@@ -241,6 +244,7 @@
     const statsDev = hw.find(
       (dev) =>
         dev.state !== "off" &&
+        dev.not_answering_for === null &&
         ((dev.contracts ?? []).includes("system.stats/1") || dev.readings.some((r) => r.name === "cpu_busy")),
     );
     const statVal = (name: string) => statsDev?.readings.find((r) => r.name === name);
@@ -256,7 +260,7 @@
         // `high = 1000` (permille) and empty/`1` unit. Scale fractions cleanly to 0..100%.
         const unitLo = (cpu.unit ?? "").trim().toLowerCase();
         const isFractionUnit = unitLo === "" || unitLo === "1" || unitLo === "ratio" || unitLo === "fraction";
-        const scale = cpu.number <= 1.0 && (isFractionUnit || cpu.high === null || cpu.high <= 1.0) ? 100 : 1;
+        const scale = isFractionUnit && cpu.number <= 1.0 ? 100 : 1;
         const pct = Math.max(0, Math.min(100, cpu.number * scale));
         const parts: string[] = [];
         if (load1 && load1.number !== null) parts.push(`load ${load1.number.toFixed(2)}`);
@@ -342,7 +346,6 @@
     return out;
   });
 
-  const stale = $derived(board?.connection && !board.connection.live ? board.connection : undefined);
   const boardHealth = $derived(board?.health);
   /** A held stream in a person's words: the device and Lemnos's reason, each. */
   function heldWords(health: BoardHealth): string {
@@ -390,10 +393,10 @@
   function installLine(): string {
     if (!install) return "";
     if (install.busy) return install.busy;
+    const pct = install.percent !== null ? `${Math.round(install.percent)}% · ` : "";
     if (install.stage === "sending" && install.sent !== null && install.total !== null)
-      return `${Math.round(install.percent ?? 0)}% · ${size(install.sent)} of ${size(install.total)}`;
-    if (install.percent !== null) return `${Math.round(install.percent)}% · ${install.detail}`;
-    return install.detail;
+      return `${pct}${size(install.sent)} of ${size(install.total)}`;
+    return `${pct}${install.detail}`;
   }
   function slotDetail(slot: Slot): string {
     if (slot.trial && slot.running) return `Trial running — confirm to keep, or rolls back to ${list?.default ? slotName(list.default) : "default"}.`;
@@ -422,6 +425,14 @@
     return basic.slice(-16);
   }
   const bootsRead = $derived(board?.slots?.state === "ok" ? board.slots : undefined);
+  /** Why the slots are not listed, as the board said it: its error, that it has none, or that it said nothing. */
+  const slotsNote = $derived(
+    board?.slots?.state === "error"
+      ? board.slots.error
+      : board?.slots?.state === "none"
+        ? "This board does not expose A/B OS slots."
+        : "Slots not reported.",
+  );
   const boots = $derived.by(() => {
     const raw = [...(bootsRead?.boots ?? [])].reverse().slice(0, 12);
     return raw.map((b) => {
@@ -450,7 +461,7 @@
   const singleVersion = $derived.by(() => {
     if (!device) return "";
     const prod = (device.identity.versions["product"] ?? "").trim();
-    const os = (device.identity.versions["os"] ?? device.default_version ?? device.identity.versions["firmware"] ?? "").trim();
+    const os = (device.identity.versions["os"] ?? "").trim();
     if (!prod && !os) return "";
     if (!prod) return os;
     if (!os) return prod;
@@ -611,7 +622,8 @@
 
   // Compact Active Pipelines summary for Overview (refreshed on enter + pipeline change events).
   type OverviewPipelineRun = { graph: string; label: string; rateHz?: number };
-  let overviewRuns = $state<OverviewPipelineRun[]>([]);
+  /** The board's active runs; null until the board has answered. */
+  let overviewRuns = $state<OverviewPipelineRun[] | null>(null);
   function friendlyPipelineLabel(graph: string): string {
     const lo = graph.toLowerCase();
     if (lo === "apriltag-live" || lo.includes("apriltag")) return "AprilTag";
@@ -628,13 +640,11 @@
       const raw = await call<unknown>("board.pipeline.list", { id: targetId });
       if (id !== targetId || !raw || typeof raw !== "object") return;
       const obj = raw as Record<string, unknown>;
-      const list = Array.isArray(obj.active_runs)
-        ? obj.active_runs
-        : Array.isArray(obj.runs) && obj.runs.length > 0
-          ? obj.runs
-          : obj.active && typeof obj.active === "object"
-            ? [obj.active]
-            : [];
+      if (!Array.isArray(obj.active_runs)) {
+        overviewRuns = null;
+        return;
+      }
+      const list = obj.active_runs;
       const out: OverviewPipelineRun[] = [];
       const seen = new Set<string>();
       for (const item of list) {
@@ -651,13 +661,13 @@
       }
       overviewRuns = out;
     } catch {
-      if (id === targetId) overviewRuns = [];
+      if (id === targetId) overviewRuns = null;
     }
   }
   $effect(() => {
     const targetId = id;
     if (!hasVisionStudio || !online || workspace !== "overview" || !targetId) {
-      if (!online || !hasVisionStudio) overviewRuns = [];
+      if (!online || !hasVisionStudio) overviewRuns = null;
       return;
     }
     untrack(() => void refreshOverviewPipelines(targetId));
@@ -676,7 +686,7 @@
   );
   const hasImuHardware = $derived.by(() => {
     const hw = board?.hardware ?? [];
-    if (hw.length === 0) return !hostedDevice; // Wait until hardware snapshot arrives on Linux boards.
+    if (hw.length === 0) return false; // Nothing reported: no IMU claimed.
     return hw.some((dev) => {
       const n = dev.name.toLowerCase();
       const k = (dev.kind ?? "").toLowerCase();
@@ -795,11 +805,6 @@
       if (entry.unit && !seen.has(entry.unit)) {
         seen.add(entry.unit);
         list.push({ id: entry.unit, label: entry.unit });
-      }
-    }
-    if (list.length === 1) {
-      for (const fallback of ["systemd", "kernel", "lemnosd"]) {
-        list.push({ id: fallback, label: fallback });
       }
     }
     return list;
@@ -1112,8 +1117,8 @@
       out.push({
         key: `res-${idx}-${r.at_ms}-${r.message}`,
         time: eventTime(r.at_ms, app.now),
-        // Who answered: lemnosd on a Lemnos board, the board's own resource on a hosted one.
-        unit: hostedDevice ? (hosted?.resource ?? undefined) : "lemnosd",
+        // The board's own resource on a hosted board; nothing is named for a Lemnos board's line.
+        unit: hostedDevice ? (hosted?.resource ?? undefined) : undefined,
         level: r.kind === "action" ? "ok" : "err",
         text: r.message,
         isResult: true,
@@ -1175,11 +1180,10 @@
       });
     }
     if (rawLogs.length === 0) {
-      if (boardHealth && boardHealth.total_count > 0 && !clearedAtMs) {
+      if (boardHealth && boardHealth.status !== "unknown" && boardHealth.total_count > 0 && !clearedAtMs) {
         out.push({
           key: "health-summary",
           time: "live",
-          unit: "lemnosd",
           level:
             boardHealth.status === "ok" ? "ok" : boardHealth.status === "faulted" ? "err" : boardHealth.status === "held" ? "info" : "warn",
           text:
@@ -1196,7 +1200,6 @@
         out.push({
           key: `act-${idx}-${act.at_ms}-${act.message}`,
           time: eventTime(act.at_ms, app.now),
-          unit: "orion-comm",
           level: act.level,
           text: act.message,
           ts: act.at_ms,
@@ -1207,7 +1210,7 @@
           out.push({
             key: `boot-${b.n}`,
             time: b.time,
-            unit: "systemd",
+            unit: undefined,
             level: b.outcome === "fell-back" ? "warn" : "info",
             text: `Boot #${b.n}: ${b.slot} (${b.outcome}${b.reset ? `, reset: ${b.reset}` : ""})`,
           });
@@ -1297,7 +1300,8 @@
   let activeDir = $state("");
   let fileEntries = $state<FileEntry[]>([]);
   let selectedFile = $state<FileEntry | null>(null);
-  let filePreview = $state<{ text: string; truncated: boolean; binary: boolean } | null>(null);
+  /** `error`: why no text is shown (the board's own words); binary only when the board says the file is binary. */
+  let filePreview = $state<{ text: string; truncated: boolean; binary: boolean; error?: string } | null>(null);
   let editMode = $state(false);
   let editText = $state("");
   let filesMsg = $state<{ tone: "ok" | "err" | "info" | "warn"; text: string } | null>(null);
@@ -1381,11 +1385,12 @@
           mtime: e.mtime,
         }));
         activeDir = cleaned;
-      } catch {
+      } catch (e) {
         const rootsList = fileRoots.map((r) => `/${r.name}`).join(", ");
+        const why = friendlyFileError(e instanceof Error ? e.message : String(e), raw);
         filesMsg = {
           tone: "warn",
-          text: `Path "${raw}" was not found. Exposed Orion file roots on this board: ${rootsList || "none"}. Use Terminal for full filesystem paths.`,
+          text: `${why} Exposed Orion file roots on this board: ${rootsList || "none"}. Use Terminal for full filesystem paths.`,
         };
       } finally {
         filesLoading = false;
@@ -1451,6 +1456,7 @@
       activeRoot = root;
       activeDir = path;
     } catch (e) {
+      fileEntries = [];
       filesMsg = { tone: "err", text: friendlyFileError(e instanceof Error ? e.message : String(e), path) };
     } finally {
       filesLoading = false;
@@ -1479,7 +1485,7 @@
     // Skip inline read for files above the 256 KiB preview cap (avoids noisy CALL_FAILED logs).
     const MAX_PREVIEW_BYTES = 256 * 1024;
     if (entry.size > MAX_PREVIEW_BYTES) {
-      filePreview = { text: "", truncated: true, binary: true };
+      filePreview = { text: "", truncated: true, binary: false, error: `${size(entry.size)} — over the 256 KiB inline preview limit.` };
       filesMsg = {
         tone: "info",
         text: `${entry.name} is ${size(entry.size)} (over the 256 KiB inline preview limit) — click Download to inspect it locally.`,
@@ -1499,11 +1505,9 @@
       };
       editText = res.text ?? "";
     } catch (e) {
-      filePreview = { text: "", truncated: false, binary: true };
-      filesMsg = {
-        tone: "warn",
-        text: friendlyFileError(e instanceof Error ? e.message : String(e), entry.path),
-      };
+      const text = friendlyFileError(e instanceof Error ? e.message : String(e), entry.path);
+      filePreview = { text: "", truncated: false, binary: false, error: text };
+      filesMsg = { tone: "warn", text };
     }
   }
 
@@ -1528,7 +1532,10 @@
         dir: activeDir,
       });
       if (res) {
-        filesMsg = { tone: "ok", text: `Uploaded ${res.name ?? "file"} (${size(res.bytes ?? 0)}).` };
+        filesMsg = {
+          tone: "ok",
+          text: `Uploaded ${res.name ?? "file"}${res.bytes != null ? ` (${size(res.bytes)})` : ""}.`,
+        };
         await loadDir(activeRoot, activeDir);
       }
     } catch (e) {
@@ -1690,7 +1697,7 @@
       );
       filesMsg = {
         tone: "ok",
-        text: `Downloaded folder ZIP (${res.files} files, ${size(res.bytes)}) to ${res.display_path ?? res.path}`,
+        text: `Downloaded folder ZIP (${res.files} files${res.bytes != null ? `, ${size(res.bytes)}` : ""}) to ${res.display_path ?? res.path}`,
       };
     } catch (e) {
       filesMsg = { tone: "err", text: e instanceof Error ? e.message : String(e) };
@@ -2045,7 +2052,7 @@
             {/if}
 
             <div class="board-meta" data-board-info>
-              {#if online && boardHealth && boardHealth.total_count > 0}
+              {#if online && !stale && boardHealth && boardHealth.status !== "unknown" && boardHealth.total_count > 0}
                 {@const tone = boardHealth.status === "ok" ? "ok" : boardHealth.status === "held" ? "info" : boardHealth.status === "degraded" ? "warn" : boardHealth.status === "faulted" ? "err" : "neu"}
                 <span class="chip {tone}" data-board-health={boardHealth.status}>
                   <span class="dot {tone}"></span>
@@ -2085,7 +2092,9 @@
               {/if}
               {#if hasVisionStudio && online}
                 <div class="ov-pipes" data-overview-pipelines>
-                  {#if overviewRuns.length > 0}
+                  {#if overviewRuns === null}
+                    <span class="faint mono">—</span>
+                  {:else if overviewRuns.length > 0}
                     {#each overviewRuns as run (run.graph)}
                       <button
                         type="button"
@@ -2118,7 +2127,7 @@
                 {#if firmware}<span class="meta-item"><span class="faint">Firmware</span><span class="mono" data-hosted-firmware>{firmware}</span></span>{/if}
                 {#if hosted?.port}<span class="meta-item ell"><span class="faint">Port</span><span class="mono ell" data-hosted-port>{hosted.port}</span></span>{/if}
                 {#if hostedModules.length > 0}<span class="meta-item"><span class="faint">Modules</span><span class="mono" data-hosted-modules>{hostedModules.join(" ")}</span></span>{/if}
-                {#if online && hosted?.fast}<span class="meta-item"><span class="faint">Up</span><span class="mono" data-hosted-uptime>{uptime(hosted.fast.ts_ms).slice(0, -4)}</span></span>{/if}
+                {#if online && hosted?.fast && !stale}<span class="meta-item"><span class="faint">Up</span><span class="mono" data-hosted-uptime>{uptime(hosted.fast.ts_ms).slice(0, -4)}</span></span>{/if}
                 {#if hosted?.last_fault && hosted.last_fault.kind === null}
                   {@const words = hosted.last_fault}
                   <button
@@ -2176,6 +2185,7 @@
                   {isRaze}
                   hardware={board?.hardware ?? []}
                   hasImu={hasImuHardware}
+                  stale={Boolean(stale)}
                   active={workspace === "overview"}
                 />
               </div>
@@ -2184,7 +2194,7 @@
             <section class="panel fill" style="min-height:0">
               <div class="ph">
                 <h2>Live Board Log</h2>
-                <span class="chip neu mono">{overviewLogRows.length} events</span>
+                <span class="chip neu mono">{board ? `${overviewLogRows.length} events` : "—"}</span>
                 <span class="grow"></span>
                 <button type="button" class="btn sm quiet" onclick={() => selectWorkspace("logs")}>
                   <Icon name="log" />Full Log View
@@ -2253,7 +2263,7 @@
           {isRaze}
           {online}
           hardware={board?.hardware ?? []}
-          actions={board?.actions ?? []}
+          actions={board?.actions ?? null}
           ring={board?.ring ?? null}
           stale={Boolean(stale)}
           {ringHolder}
@@ -2478,7 +2488,7 @@
                     </button>
                   {/if}
                 {:else}
-                  {#if !inlineEdit}
+                  {#if !inlineEdit && !filesMsg}
                     <div class="faint" style="padding:12px;font-size:11px">Empty directory. Right-click to create a file, folder, or upload.</div>
                   {/if}
                 {/each}
@@ -2518,6 +2528,8 @@
                 </div>
                 {#if !filePreview}
                   <div class="empty-box"><div>Loading preview…</div></div>
+                {:else if filePreview.error}
+                  <div class="empty-box"><div>{filePreview.error}</div></div>
                 {:else if filePreview.binary}
                   <div class="empty-box">
                     <div>Binary or restricted file ({size(selectedFile.size)}). Use Download to inspect locally, or open Board Logs for system journals.</div>
@@ -2613,7 +2625,7 @@
       <!-- Dedicated Board Logs Workspace (100% Capability-Based Units + Full Wrapping Lines) -->
       <section class="panel fill" style="min-height:0" data-panel="board-logs">
         <div class="ph">
-          <span class="chip neu mono">{shownLogs.filter((row) => !row.cut).length} lines</span>
+          <span class="chip neu mono">{board ? shownLogs.filter((row) => !row.cut).length : "—"} lines</span>
           {#if rootLogFiles.length > 0}
             <span class="chip ok mono">{rootLogFiles.length} root {rootLogFiles.length === 1 ? "file" : "files"}</span>
           {/if}
@@ -2721,7 +2733,7 @@
             </div>
             {/if}
           {:else}
-            <div class="empty-box" style="margin:0">{unread || "No log lines match the active filter."}</div>
+            <div class="empty-box" style="margin:0">{unread || (board ? "No log lines match the active filter." : "—")}</div>
           {/each}
         </div>
       </section>
@@ -2729,7 +2741,7 @@
       <!-- OS & Slots: the slots, then a short strip of the last boots under them -->
       <section class="panel fill" style="min-height:0" data-panel="slots">
         <div class="ph">
-          {#if list && online}<span class="chip neu">{list.slots.length + (installing ? 1 : 0)} kept</span>{/if}
+          {#if list && online}<span class="chip neu">{list.slots.length} kept</span>{/if}
           <span class="grow"></span>
           {#if IS_WEB_MODE}
             <span class="chip neu" title="OS image flashing & slot uploads run from Atlas Desktop">Install OS updates via Atlas Desktop</span>
@@ -2753,7 +2765,7 @@
                         </span>
                       </div>
                       {#if install.final}
-                        <div class="l2 {install.stage === 'failed' ? 'err' : ''}" style="white-space:normal" data-install-detail>{install.detail || "Nothing was installed."}</div>
+                        <div class="l2 {install.stage === 'failed' ? 'err' : ''}" style="white-space:normal" data-install-detail>{install.detail}</div>
                       {:else}
                         <div class="l2">
                           <div class="bar"><i style="width:{install.percent ?? 0}%"></i></div>
@@ -2886,7 +2898,7 @@
                     </span>
                   </div>
                 {:else}
-                  <div class="faint" style="padding:12px;font-size:11px">No boot history reported yet.</div>
+                  <div class="faint" style="padding:12px;font-size:11px">{bootsRead?.boots_error ?? "No boot history reported yet."}</div>
                 {/each}
               </div>
             </aside>
@@ -2894,7 +2906,7 @@
         {:else if reading}
           <div class="pb"><Skel rows={4} row="" style="height:34px" /></div>
         {:else}
-          <div class="empty-box"><div>{unread || "This board does not expose A/B OS slots."}</div></div>
+          <div class="empty-box"><div>{unread || slotsNote}</div></div>
         {/if}
       </section>
     {:else if workspace === "orion"}

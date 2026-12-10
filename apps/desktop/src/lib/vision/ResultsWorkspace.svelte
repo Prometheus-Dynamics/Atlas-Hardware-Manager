@@ -80,8 +80,9 @@
   type LiveTagRow = {
     key: string;
     id: number;
-    family: string;
-    camera: string;
+    // null when the board did not report the family or camera.
+    family: string | null;
+    camera: string | null;
     distM: number | null;
     x: number | null;
     y: number | null;
@@ -95,8 +96,8 @@
     x: number;
     y: number;
     z: number;
-    headingDeg: number;
-    source: string;
+    headingDeg: number | null;
+    source: string | null;
     inliers: number | null;
     rmsPx: number | null;
   };
@@ -121,10 +122,13 @@
   let detRxAtMs = 0;
   let depthRxAtMs = 0;
   let lastUpdateMs = $state(0);
+  // True while a detections sample is live; cleared when it stops or goes stale.
+  let detLive = $state(false);
 
   const STALE_MS = 2500;
 
   function clearDetectionsState() {
+    detLive = false;
     activeRuns = [];
     activeGraph = null;
     detRateHz = null;
@@ -152,16 +156,9 @@
     const gh = typeof d.grid_h === "number" && d.grid_h > 0 ? Math.floor(d.grid_h) : 0;
     if (gw > 0 && gh > 0 && typeof d.grid_b64 === "string" && d.grid_b64.length > 0) {
       depthGridRes = `${gw}×${gh}`;
-      const fx = typeof d.fx === "number" && Number.isFinite(d.fx) ? d.fx : 0;
-      const fy = typeof d.fy === "number" && Number.isFinite(d.fy) ? d.fy : 0;
-      if (fx > 0 && fy > 0) {
-        depthPtsCount = gw * gh;
-      } else if (Array.isArray(d.points)) {
-        depthPtsCount = d.points.length;
-      }
-    } else if (Array.isArray(d.points)) {
-      depthPtsCount = d.points.length;
     }
+    // Grid cells are not points: a point count comes only from a points list.
+    depthPtsCount = Array.isArray(d.points) ? d.points.length : 0;
   }
 
   function ingestDetections(raw: unknown) {
@@ -174,6 +171,7 @@
     const now = performance.now();
     detRxAtMs = now;
     lastUpdateMs = Date.now();
+    detLive = true;
 
     if (typeof s.graph === "string" && s.graph.trim()) {
       activeGraph = s.graph.trim();
@@ -208,8 +206,9 @@
           ? Math.round(wpiQuatToRpyDeg(rq[0], rq[1], rq[2], rq[3]).yaw)
           : Number.isFinite(Number(rp.yaw_deg ?? rp.heading_deg ?? rp.yaw))
             ? Math.round(Number(rp.yaw_deg ?? rp.heading_deg ?? rp.yaw))
-            : 0;
-        const rawSrc = typeof rp.source === "string" ? rp.source : rp.imu_fused === true ? "vision+imu" : "vision";
+            : null;
+        const rawSrc =
+          typeof rp.source === "string" ? rp.source : rp.imu_fused === true ? "vision+imu" : rp.imu_fused === false ? "vision" : null;
         livePose = {
           x: Math.round(tr[0] * 100) / 100,
           y: Math.round(tr[1] * 100) / 100,
@@ -232,7 +231,7 @@
     }
 
     // AprilTag detections & poses
-    const camName = typeof s.camera === "string" && s.camera.trim() ? s.camera.trim() : "cam0";
+    const camName = typeof s.camera === "string" && s.camera.trim() ? s.camera.trim() : null;
     const defaultFam = normalizeTagFamily(typeof s.family === "string" ? s.family : "36h11");
     const detArr = Array.isArray(s.detections) ? (s.detections as Record<string, unknown>[]) : [];
     const poseArr = Array.isArray(s.poses) ? (s.poses as Record<string, unknown>[]) : [];
@@ -251,11 +250,13 @@
       if (!Number.isFinite(idRaw)) continue;
       const id = Math.round(idRaw);
       const family = normalizeTagFamily(String(item.family ?? item.tag_family ?? defaultFam));
+      const familyReported = typeof (item.family ?? item.tag_family ?? s.family) === "string";
       const key = `${family}:${id}`;
       if (seen.has(key)) continue;
       seen.add(key);
 
-      const poseItem = poseById.get(id) ?? (detArr.length > 0 ? poseArr[i] : item) ?? null;
+      // Match a pose by tag id only; another tag's pose is never shown for this one.
+      const poseItem = poseById.get(id) ?? (detArr.length > 0 ? null : item);
       const poseObj = (poseItem?.pose ?? item.pose ?? item.camera_to_target ?? poseItem) as Record<string, unknown> | null;
       const trans = extractVec3(poseObj?.translation ?? item.translation);
       const distM = trans ? Math.round(Math.hypot(trans[0], trans[1], trans[2]) * 100) / 100 : null;
@@ -267,14 +268,14 @@
         trans && Math.hypot(trans[0], trans[2]) > 1e-4
           ? Math.round(((Math.atan2(-trans[1], Math.hypot(trans[0], trans[2])) * 180) / Math.PI) * 10) / 10
           : null;
-      const marginRaw = item.decision_margin ?? item.margin ?? item.confidence;
+      const marginRaw = item.decision_margin ?? item.margin;
       const margin =
         typeof marginRaw === "number" && Number.isFinite(marginRaw) ? Math.round(marginRaw * 10) / 10 : null;
 
       rows.push({
         key,
         id,
-        family,
+        family: familyReported ? family : null,
         camera: typeof item.camera === "string" && item.camera.trim() ? item.camera.trim() : camName,
         distM,
         x: trans ? Math.round(trans[0] * 100) / 100 : null,
@@ -405,7 +406,7 @@
           onclick={() => (mode = "field")}
         >
           <span class="dot ok pulse"></span>
-          {livePose.x.toFixed(2)}, {livePose.y.toFixed(2)}m · {livePose.headingDeg}°
+          {livePose.x.toFixed(2)}, {livePose.y.toFixed(2)}m · {livePose.headingDeg !== null ? `${livePose.headingDeg}°` : "—"}
         </button>
       {/if}
 
@@ -505,7 +506,9 @@
           <div class="det-kpi">
             <span class="det-kpi-lbl">Active Pipeline</span>
             <b class="mono ell">
-              {#if activeRuns.length > 0}
+              {#if !detLive}
+                —
+              {:else if activeRuns.length > 0}
                 {activeRuns.map((r) => r.graph).join(", ")}
               {:else if activeGraph}
                 {activeGraph}
@@ -514,22 +517,34 @@
               {/if}
             </b>
             <span class="faint mono">
-              {detRateHz ? `${detRateHz.toFixed(1)} Hz` : activeRuns.length > 0 ? `${activeRuns.length} running` : "No active stream"}
+              {#if !detLive}
+                —
+              {:else if detRateHz}
+                {`${detRateHz.toFixed(1)} Hz`}
+              {:else if activeRuns.length > 0}
+                {`${activeRuns.length} running`}
+              {:else}
+                No active stream
+              {/if}
             </span>
           </div>
 
           <div class="det-kpi">
             <span class="det-kpi-lbl">Robot Pose</span>
             <b class="mono">
-              {#if livePose}
+              {#if !detLive}
+                —
+              {:else if livePose}
                 X {livePose.x.toFixed(2)} · Y {livePose.y.toFixed(2)} m
               {:else}
                 Standby
               {/if}
             </b>
             <span class="faint mono">
-              {#if livePose}
-                Yaw {livePose.headingDeg}° · {livePose.source}{livePose.rmsPx !== null ? ` · ${livePose.rmsPx}px RMS` : ""}
+              {#if !detLive}
+                —
+              {:else if livePose}
+                Yaw {livePose.headingDeg !== null ? `${livePose.headingDeg}°` : "—"} · {livePose.source ?? "—"}{livePose.rmsPx !== null ? ` · ${livePose.rmsPx}px RMS` : ""}
               {:else}
                 Awaiting fiducial / fusion pose
               {/if}
@@ -538,17 +553,25 @@
 
           <div class="det-kpi">
             <span class="det-kpi-lbl">AprilTags</span>
-            <b class="mono" data-results-tag-count>{tagRows.length}</b>
+            <b class="mono" data-results-tag-count>{detLive ? tagRows.length : "—"}</b>
             <span class="faint mono">
-              {tagRows.length > 0 ? `Nearest ${tagRows[0]!.distM !== null ? `${tagRows[0]!.distM.toFixed(2)} m` : "—"}` : "No tags in view"}
+              {#if !detLive}
+                —
+              {:else if tagRows.length > 0}
+                Nearest {tagRows[0]!.distM !== null ? `${tagRows[0]!.distM.toFixed(2)} m` : "—"}
+              {:else}
+                No tags in view
+              {/if}
             </span>
           </div>
 
           <div class="det-kpi">
             <span class="det-kpi-lbl">AI / ML Output</span>
-            <b class="mono" data-results-ml-count>{mlDetections.length + mlClasses.length}</b>
+            <b class="mono" data-results-ml-count>{detLive ? mlDetections.length + mlClasses.length : "—"}</b>
             <span class="faint mono">
-              {#if mlPayload?.accelerator}
+              {#if !detLive}
+                —
+              {:else if mlPayload?.accelerator}
                 {mlPayload.accelerator.toUpperCase()}{mlInferMs ? ` · ${mlInferMs}` : mlTotalMs ? ` · ${mlTotalMs}` : ""}
               {:else if mlTotalMs}
                 {mlTotalMs}
@@ -611,8 +634,8 @@
                     {#each tagRows as row (row.key)}
                       <tr>
                         <td><b>#{row.id}</b></td>
-                        <td>{row.family}</td>
-                        <td class="ell">{row.camera}</td>
+                        <td>{row.family ?? "—"}</td>
+                        <td class="ell">{row.camera ?? "—"}</td>
                         <td class="num">{row.distM !== null ? row.distM.toFixed(2) : "—"}</td>
                         <td class="num">
                           {row.x !== null && row.y !== null && row.z !== null
@@ -672,7 +695,7 @@
                               : d.confidence
                             : null}
                         <tr>
-                          <td><b>{d.label || `class_${d.class_id ?? idx}`}</b></td>
+                          <td><b>{d.label || (d.class_id != null ? `class_${d.class_id}` : "—")}</b></td>
                           <td class="num">{d.class_id ?? "—"}</td>
                           <td class="num">{confPct !== null ? `${confPct.toFixed(1)}%` : "—"}</td>
                           <td class="num">
@@ -693,11 +716,11 @@
                     {@const pct =
                       typeof c.confidence === "number" && Number.isFinite(c.confidence)
                         ? Math.max(0, Math.min(100, c.confidence <= 1 ? c.confidence * 100 : c.confidence))
-                        : 0}
+                        : null}
                     <div class="det-cls-row">
-                      <span class="det-cls-lbl ell">{c.label || `class_${c.class_id ?? idx}`}</span>
-                      <div class="det-cls-bar"><div class="det-cls-fill" style="width:{pct.toFixed(1)}%"></div></div>
-                      <span class="mono det-cls-pct">{pct.toFixed(1)}%</span>
+                      <span class="det-cls-lbl ell">{c.label || (c.class_id != null ? `class_${c.class_id}` : "—")}</span>
+                      <div class="det-cls-bar"><div class="det-cls-fill" style="width:{(pct ?? 0).toFixed(1)}%"></div></div>
+                      <span class="mono det-cls-pct">{pct !== null ? `${pct.toFixed(1)}%` : "—"}</span>
                     </div>
                   {/each}
                 </div>

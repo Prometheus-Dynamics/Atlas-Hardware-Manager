@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use atlas_controller::{Installer, Offer, SshAuth, SshInstaller, SshTarget, package};
 use atlas_topics::{Hardware, Scalar};
@@ -24,6 +24,9 @@ use crate::call::{CallError, CallResult, args};
 use crate::core::{Core, Mode};
 
 /// Default package name for the base controller gateway bundle.
+/// How long a probe of a controller's Orion stands before it is asked again.
+const PROBE_AGAIN: Duration = Duration::from_secs(15);
+
 const DEFAULT_PACKAGE: &str = "controller-orion";
 
 /// One product package row returned to the UI.
@@ -77,7 +80,8 @@ pub struct ControllerStatus {
     pub id: String,
     pub host: String,
     pub package_available: bool,
-    pub orion_installed: bool,
+    /// `None` when the controller's package list could not be read, and its node does not answer.
+    pub orion_installed: Option<bool>,
     pub orion_version: Option<String>,
     pub orion_reachable: bool,
     pub gateway: bool,
@@ -136,6 +140,8 @@ pub struct Controllers {
     sim: Mutex<BTreeMap<String, SimState>>,
     orion_ready: Mutex<BTreeMap<String, bool>>,
     probing: Mutex<BTreeSet<String>>,
+    /// When each controller was last probed.
+    probed: Mutex<BTreeMap<String, Instant>>,
     hardware: Mutex<BTreeMap<String, Arc<Hardware>>>,
 }
 
@@ -168,16 +174,20 @@ impl Controllers {
     }
 
     fn claim_probe(&self, id: &str) -> bool {
-        let map = self.orion_ready.lock().unwrap_or_else(|e| e.into_inner());
-        if map.contains_key(id) {
+        let probed = self.probed.lock().unwrap_or_else(|e| e.into_inner());
+        if probed.get(id).is_some_and(|at| at.elapsed() < PROBE_AGAIN) {
             return false;
         }
-        drop(map);
+        drop(probed);
         let mut probing = self.probing.lock().unwrap_or_else(|e| e.into_inner());
         probing.insert(id.to_owned())
     }
 
     fn finish_probe(&self, id: &str) {
+        self.probed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.to_owned(), Instant::now());
         let mut probing = self.probing.lock().unwrap_or_else(|e| e.into_inner());
         probing.remove(id);
     }
@@ -233,7 +243,11 @@ impl Controllers {
             tokio::time::sleep(Duration::from_millis(420)).await;
             snap = reader.snapshot().await;
         }
-        let rows = Self::hardware_rows(&snap);
+        // What a dropped session last read is not what the controller reads now.
+        let rows = match snap.connection {
+            atlas_topics::Connection::Live => Self::hardware_rows(&snap),
+            atlas_topics::Connection::Stale { .. } => Vec::new(),
+        };
         let problem = hardware_problem(&addr_str, &snap.connection, rows.len());
         (rows, problem)
     }
@@ -506,7 +520,7 @@ impl Controllers {
             id: id.into(),
             host: host.into(),
             package_available: true,
-            orion_installed: state.orion_installed,
+            orion_installed: Some(state.orion_installed),
             orion_version: state.orion_installed.then_some(state.orion_version),
             orion_reachable: state.orion_installed,
             gateway: state.orion_installed,
@@ -756,13 +770,17 @@ pub fn probe_orion_in_background(core: Core, id: String, address: String) {
     }
     tokio::spawn(async move {
         let sock_addr = format!("{host}:9200");
-        let tcp_open = tokio::time::timeout(
+        let opened = tokio::time::timeout(
             std::time::Duration::from_millis(600),
             tokio::net::TcpStream::connect(&sock_addr),
         )
-        .await
-        .is_ok_and(|res| res.is_ok());
-        let ready = if tcp_open {
+        .await;
+        let Ok(opened) = opened else {
+            // Slow is not absent: nothing is learnt, and what was known stands until it is asked again.
+            core.controllers().finish_probe(&id);
+            return;
+        };
+        let ready = if opened.is_ok() {
             let orion_addr = format!("orion+tcp://{host}:9200");
             tokio::task::spawn_blocking(move || {
                 let Ok(addr) = orion_addr.parse::<orion::Address>() else {
@@ -994,7 +1012,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 let status = core.controllers().sim_status(&a.id, &host);
                 if core
                     .controllers()
-                    .set_orion_ready(&a.id, status.orion_reachable || status.orion_installed)
+                    .set_orion_ready(&a.id, status.orion_reachable)
                 {
                     core.refresh_inventory();
                 }
@@ -1015,7 +1033,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             }
             if core
                 .controllers()
-                .set_orion_ready(&a.id, status.orion_reachable || status.orion_installed)
+                .set_orion_ready(&a.id, status.orion_reachable)
             {
                 core.refresh_inventory();
             }
@@ -1483,7 +1501,7 @@ async fn real_status(
     let (orion_info, (installed_list, ssh_error)) = tokio::join!(orion_fut, ssh_fut);
 
     let orion_pkg = installed_list.iter().find(|p| is_orion_package(&p.name));
-    let orion_installed = orion_pkg.is_some();
+    let orion_listed = ssh_error.is_none().then_some(orion_pkg.is_some());
     let orion_version = orion_pkg.map(|p| p.version.clone());
 
     let mut products = Vec::new();
@@ -1542,7 +1560,11 @@ async fn real_status(
         id: id.into(),
         host: host.into(),
         package_available: true,
-        orion_installed: orion_installed || orion_reachable,
+        orion_installed: if orion_reachable {
+            Some(true)
+        } else {
+            orion_listed
+        },
         orion_version,
         orion_reachable,
         gateway,

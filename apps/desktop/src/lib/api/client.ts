@@ -10,8 +10,10 @@ export type Snapshot = { version: string; mode: "real" | "sim"; topics: Record<s
 type Transport = {
   call(name: string, args?: unknown): Promise<unknown>;
   /** Reads everything, then follows updates. `onSnapshot` is called again after a gap. */
-  follow(onSnapshot: (snapshot: Snapshot) => void, onUpdate: (update: Update) => void): Promise<void>;
+  follow(onSnapshot: (snapshot: Snapshot) => void, onUpdate: (update: Update) => void, onLink: OnLink): Promise<void>;
 };
+/** The link to the core was lost (why), or is back (""). */
+type OnLink = (lost: string) => void;
 
 const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -47,7 +49,7 @@ function bridgeTransport(): Transport {
   };
   return {
     call,
-    async follow(onSnapshot, onUpdate) {
+    async follow(onSnapshot, onUpdate, onLink) {
       const resync = async () => {
         const reply = await post("snapshot");
         if (reply.error !== undefined) throw new Error(reply.error);
@@ -58,17 +60,22 @@ function bridgeTransport(): Transport {
       void (async () => {
         // Failure rule: never give up, wait at most five seconds between tries.
         let wait = 250;
+        let missed = 0;
         for (;;) {
           try {
             const reply = await (await fetch(`/updates?after=${last}`)).json();
             wait = 250;
+            if (missed > 1) onLink("");
+            missed = 0;
             if (reply.resync) {
               await resync();
               continue;
             }
             last = reply.last;
             for (const update of reply.updates as Update[]) onUpdate(update);
-          } catch {
+          } catch (error) {
+            missed += 1;
+            if (missed === 2) onLink(error instanceof Error ? error.message : String(error));
             await new Promise((done) => setTimeout(done, wait));
             wait = Math.min(wait * 2, 5000);
           }
@@ -94,6 +101,6 @@ export async function call<T = unknown>(name: string, args?: unknown): Promise<T
   }
 }
 
-export async function follow(onSnapshot: (snapshot: Snapshot) => void, onUpdate: (update: Update) => void) {
-  await (await get()).follow(onSnapshot, onUpdate);
+export async function follow(onSnapshot: (snapshot: Snapshot) => void, onUpdate: (update: Update) => void, onLink: OnLink) {
+  await (await get()).follow(onSnapshot, onUpdate, onLink);
 }

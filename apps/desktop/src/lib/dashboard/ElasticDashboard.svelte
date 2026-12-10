@@ -209,16 +209,6 @@
       if (cat) {
         const exact = cat.dataKindByKey.get(sourceKey);
         if (exact) return exact;
-        const [devPart, readPart] = sourceKey.split(":");
-        if (devPart && readPart) {
-          const dQ = devPart.toLowerCase();
-          const rQ = readPart.toLowerCase();
-          for (const rm of cat.readings) {
-            if (rm.devNameLower.includes(dQ) && rm.readingNameLower.includes(rQ)) {
-              return rm.dataKind;
-            }
-          }
-        }
       }
       if (liveRawValues.has(`${boardId}|${sourceKey}`)) {
         const sample = liveRawValues.get(`${boardId}|${sourceKey}`);
@@ -507,9 +497,35 @@
   const camCells = new Map<string, CamCell>();
   const chartSeriesCache = new Map<string, { sig: string; series: ChartSeries[] }>();
 
-  /** Whether one of the board's devices has exactly the reading a widget names. */
-  function readsExactly(hw: { name: string; readings: { name: string }[] }[], sourceKey: string): boolean {
-    return hw.some((dev) => dev.readings.some((r) => `${dev.name}:${r.name}` === sourceKey));
+  // Boards whose readings are in the plain buffers, and boards that have sent an IMU frame.
+  let ingestedBoards = new Set<string>();
+  const fastImuBoards = new Set<string>();
+
+  /** Drops a board's readings once it stops answering, so its widgets show "—" and not its last value. */
+  function forgetBoard(bid: string) {
+    const prefix = `${bid}|`;
+    for (const key of [...liveRawValues.keys(), ...liveRawHist.keys()]) {
+      if (!key.startsWith(prefix)) continue;
+      liveRawValues.delete(key);
+      liveRawHist.delete(key);
+      liveAngleTarget.delete(key);
+      liveAngleDisplay.delete(key);
+      activeAngleKeys.delete(key);
+      fastSourceTimes.delete(key);
+      liveDirtyKeys.add(key);
+      liveDirtyHistKeys.add(key);
+      liveDirty = true;
+    }
+    fastImuBoards.delete(bid);
+    if (liveDirty) scheduleFlush();
+  }
+
+  function clearLiveCell(cell: LiveCell) {
+    cell.hasLive = false;
+    cell.num = null;
+    cell.text = "";
+    cell.bool = undefined;
+    cell.history = [];
   }
 
   // Structural board topic catalog (updated ONLY when devices/reading keys/cameras change — NEVER on value ticks)
@@ -649,7 +665,10 @@
         const cell = liveCells.get(key);
         if (!cell) continue;
         const sample = liveRawValues.get(key);
-        if (!sample) continue;
+        if (!sample) {
+          clearLiveCell(cell);
+          continue;
+        }
         syncSampleToCell(key, cell, sample, liveDirtyHistKeys.has(key));
       }
       liveDirtyKeys.clear();
@@ -848,29 +867,9 @@
   // Active page's non-local topic bindings (derived strictly from layout/config, NEVER telemetry ticks)
   const activeBindingMeta = $derived.by(() => {
     const keys = new Set<string>();
-    const fuzzy: {
-      boardId: string;
-      sourceKey: string;
-      cacheKey: string;
-      devPart: string;
-      readPart: string;
-    }[] = [];
-    const seenFuzzy = new Set<string>();
     const addBinding = (boardId: string, sourceKey: string) => {
       if (!boardId || !sourceKey || sourceKey.startsWith("local:")) return;
-      const cacheKey = `${boardId}|${sourceKey}`;
-      keys.add(cacheKey);
-      const colon = sourceKey.indexOf(":");
-      if (colon > 0 && !seenFuzzy.has(cacheKey)) {
-        seenFuzzy.add(cacheKey);
-        fuzzy.push({
-          boardId,
-          sourceKey,
-          cacheKey,
-          devPart: sourceKey.slice(0, colon).toLowerCase(),
-          readPart: sourceKey.slice(colon + 1).toLowerCase(),
-        });
-      }
+      keys.add(`${boardId}|${sourceKey}`);
     };
     for (const w of widgets) {
       addBinding(w.boardId, w.sourceKey);
@@ -880,7 +879,7 @@
         }
       }
     }
-    return { keys, fuzzy };
+    return { keys };
   });
   const activePageKeys = $derived(activeBindingMeta.keys);
 
@@ -888,24 +887,6 @@
   $effect(() => {
     const meta = activeBindingMeta;
     untrack(() => {
-      const nowMs = performance.now();
-      for (const b of meta.fuzzy) {
-        if (!liveRawValues.has(b.cacheKey)) {
-          const hw = boardHardwareCache.get(b.boardId);
-          if (hw) {
-            for (const dev of hw) {
-              const dLo = dev.name.toLowerCase();
-              if (!dLo.includes(b.devPart)) continue;
-              for (const r of dev.readings) {
-                if (r.name.toLowerCase().includes(b.readPart)) {
-                  ingestRawReading(b.cacheKey, r, nowMs);
-                  break;
-                }
-              }
-            }
-          }
-        }
-      }
       for (const key of meta.keys) {
         const cell = liveCells.get(key);
         const sample = liveRawValues.get(key);
@@ -953,7 +934,8 @@
           (w) =>
             !(w.kind === "banner" && w.bannerText === "AUTO READY · ORION TELEMETRY NOMINAL") &&
             !(w.kind === "led" && w.sourceKey === "local:lock") &&
-            !(w.kind === "kpi" && w.sourceKey === "local:lat"),
+            !(w.kind === "kpi" && w.sourceKey === "local:lat") &&
+            !(w.kind === "toggle" && w.sourceKey === "local:fc"),
         )
         .map((w) => ({
           ...renamed(w),
@@ -1008,7 +990,9 @@
       void call("board.open", { id: bid }).catch(() => {});
       unsubs.push(
         subscribeFast(bid, (fast) => {
+          if (!fast.live) return;
           const nowMs = performance.now();
+          if (fast.imu?.euler || fast.imu?.quat) fastImuBoards.add(bid);
           if (fast.scalars) {
             for (const [k, v] of Object.entries(fast.scalars)) {
               if (typeof v === "number" && Number.isFinite(v)) {
@@ -1044,32 +1028,26 @@
   // 2) Updates structural `boardCatalog` ONLY when devices/reading keys/cameras actually change
   $effect(() => {
     const ids = openBoardKey ? openBoardKey.split(",") : [];
+    for (const bid of ingestedBoards) if (!ids.includes(bid)) forgetBoard(bid);
+    ingestedBoards = new Set(ids);
     if (ids.length === 0) return;
     const nowMs = performance.now();
-    const fuzzyList = untrack(() => activeBindingMeta.fuzzy);
     let catalogChanged = false;
     let nextCatalogMap: Record<string, BoardTopicCatalog> | null = null;
 
     for (const bid of ids) {
       const bv = topic<BoardView>(`board:${bid}`);
-      if (!bv) continue;
+      if (!bv || bv.connection?.live === false) {
+        forgetBoard(bid);
+        continue;
+      }
       const hw = bv.hardware ?? [];
       boardHardwareCache.set(bid, hw);
 
       // 1) Ingest live reading values into plain non-reactive maps
-      const bidFuzzy = fuzzyList.filter((f) => f.boardId === bid && !readsExactly(hw, f.sourceKey));
       for (const dev of hw) {
-        const dLo = dev.name.toLowerCase();
         for (const r of dev.readings) {
           ingestRawReading(`${bid}|${dev.name}:${r.name}`, r, nowMs);
-          if (bidFuzzy.length > 0) {
-            const rLo = r.name.toLowerCase();
-            for (const f of bidFuzzy) {
-              if (dLo.includes(f.devPart) && rLo.includes(f.readPart)) {
-                ingestRawReading(f.cacheKey, r, nowMs);
-              }
-            }
-          }
         }
       }
 
@@ -1253,7 +1231,7 @@
         untrack(() => boardCatalog[w.boardId]?.cameras) ??
         untrack(() => topic<BoardView>(`board:${w.boardId}`)?.cameras) ??
         [];
-      const cam: BoardCamera | undefined = cams.find((c) => c.id === w.cameraId) ?? cams[0];
+      const cam: BoardCamera | undefined = cams.find((c) => c.id === w.cameraId);
       if (!cam) continue;
       const cell = getCamCell(w.id);
       stops.push(
@@ -1262,7 +1240,7 @@
           cam,
           (u) => {
             if (typeof document !== "undefined" && document.hidden) return;
-            if (u.src && cell.src !== u.src) cell.src = u.src;
+            if (cell.src !== u.src) cell.src = u.src;
             if (cell.fps !== u.fps) cell.fps = u.fps;
             if (cell.status !== u.status) cell.status = u.status;
           },
@@ -1275,6 +1253,18 @@
     };
   });
 
+  /** A board key's unit is the board's own; a local key keeps the unit the person set. */
+  function shownUnit(w: WidgetDef): string {
+    if (w.sourceKey.startsWith("local:")) return w.unit ?? "";
+    return boardCatalog[w.boardId]?.readings.find((r) => r.sourceKey === w.sourceKey)?.unit ?? "";
+  }
+
+  /** The camera a camera widget names, if its board lists it. */
+  function widgetCamera(w: WidgetDef): BoardCamera | undefined {
+    const cams = boardCatalog[w.boardId]?.cameras ?? topic<BoardView>(`board:${w.boardId}`)?.cameras ?? [];
+    return cams.find((c) => c.id === w.cameraId);
+  }
+
   // What a widget shows of a reading no board reports: a dash, never a figure.
   const NO_READING: { num: number | null; text: string; history: number[] } = { num: null, text: "—", history: [] };
 
@@ -1286,6 +1276,7 @@
     localBool?: boolean,
   ): { num: number | null; text: string } {
     if (sourceKey.startsWith("local:")) {
+      if (localNum === undefined && localBool === undefined) return NO_READING;
       const v = localNum ?? (localBool ? 1 : 0);
       return { num: v, text: String(v) };
     }
@@ -1326,6 +1317,7 @@
     localBool?: boolean,
   ): { num: number | null; text: string; history: number[] } {
     if (sourceKey.startsWith("local:")) {
+      if (localNum === undefined && localBool === undefined) return NO_READING;
       const v = localNum ?? (localBool ? 1 : 0);
       return { num: v, text: String(v), history: [v] };
     }
@@ -1350,6 +1342,10 @@
     bannerText?: string,
   ): { num: number | null; text: string; bool?: boolean } {
     if (sourceKey.startsWith("local:")) {
+      if (localNum === undefined && localBool === undefined) {
+        const banner = bannerText?.trim() ?? "";
+        return banner ? { num: null, text: banner } : NO_READING;
+      }
       const txt =
         bannerText?.trim() ||
         (localBool !== undefined && inferDataKind(sourceKey) === "boolean"
@@ -1373,7 +1369,8 @@
     localNum?: number,
   ): boolean | null {
     if (sourceKey.startsWith("local:")) {
-      return Boolean(localBool ?? (localNum !== undefined && localNum > 0));
+      if (localBool !== undefined) return localBool;
+      return localNum !== undefined ? localNum > 0 : null;
     }
     if (boardId) {
       const cell = getLiveCell(`${boardId}|${sourceKey}`, false, false);
@@ -1394,17 +1391,19 @@
 
   // Stable memoized series prop for UnifiedChart so it NEVER resubscribes on telemetry ticks
   function getChartSeries(w: WidgetDef, accent: string): ChartSeries[] {
-    const sig = `${w.boardId}|${w.title}|${w.sourceKey}|${accent}`;
+    const cacheKey = `${w.boardId}|${w.sourceKey}`;
+    // The newest reading is read here too, so a new value makes a new series (the chart takes it in).
+    const latest = w.boardId && !w.sourceKey.startsWith("local:") ? getLiveCell(cacheKey).num : null;
+    const sig = `${w.boardId}|${w.title}|${w.sourceKey}|${accent}|${latest}`;
     const cached = chartSeriesCache.get(w.id);
     if (cached && cached.sig === sig) return cached.series;
-    const cacheKey = `${w.boardId}|${w.sourceKey}`;
     const rawHist = liveRawHist.get(cacheKey);
     const rawVal = liveRawValues.get(cacheKey);
     const seed =
       rawHist && rawHist.length > 1
         ? rawHist.slice()
         : rawVal && rawVal.num !== null
-          ? [rawVal.num, rawVal.num]
+          ? [rawVal.num]
           : [];
     const series: ChartSeries[] = [
       {
@@ -1525,8 +1524,8 @@
       max: def.max ?? 100,
       warn: def.warn,
       color: def.color ?? PALETTE[activePage.widgets.length % PALETTE.length],
-      localBool: def.localBool ?? true,
-      localNum: def.localNum ?? 50,
+      localBool: def.localBool,
+      localNum: def.localNum,
       bannerText: def.bannerText,
       items: isContainerKind(def.kind) ? (def.items ?? defaultContainerItems(boardId)) : def.items,
       carouselIntervalSec: def.kind === "carousel" ? (def.carouselIntervalSec ?? 4) : def.carouselIntervalSec,
@@ -1584,8 +1583,8 @@
       max: preset?.max ?? 100,
       warn: preset?.warn,
       kind: preset?.kind ?? "kpi",
-      localNum: preset?.localNum ?? 42,
-      localBool: preset?.localBool ?? true,
+      localNum: preset?.localNum,
+      localBool: preset?.localBool,
     };
     updateWidget(w.id, { items: [...existing, nextItem] });
   }
@@ -2109,15 +2108,16 @@
         showToast(`Import failed: ${result.error}`, "err");
         return;
       }
-      pages = result.pages;
+      const imported = withoutMadeUp(result.pages);
+      pages = imported;
       activePageId =
-        result.activePageId && result.pages.some((p) => p.id === result.activePageId)
+        result.activePageId && imported.some((p) => p.id === result.activePageId)
           ? result.activePageId
-          : result.pages[0]!.id;
+          : imported[0]!.id;
       selectedWidgetId = "";
-      savePages(result.pages);
-      const totalW = result.pages.reduce((sum, p) => sum + p.widgets.length, 0);
-      showToast(`Imported ${result.pages.length} page(s), ${totalW} widget(s)`, "ok");
+      savePages(imported);
+      const totalW = imported.reduce((sum, p) => sum + p.widgets.length, 0);
+      showToast(`Imported ${imported.length} page(s), ${totalW} widget(s)`, "ok");
     } catch (err) {
       showToast(`Import failed: ${err instanceof Error ? err.message : "Invalid JSON"}`, "err");
     }
@@ -2178,25 +2178,29 @@
           dataKind: "camera",
         });
       }
-      items.push({
-        kind: "imu",
-        boardId: b.id,
-        title: `${b.name} · 3D Pose`,
-        sourceKey: "imu:3d",
-        badge: "Pose",
-        dataKind: "pose",
-      });
-      items.push({
-        kind: "compass",
-        boardId: b.id,
-        title: `${b.name} · Heading`,
-        sourceKey: "imu:yaw",
-        unit: "°",
-        min: -180,
-        max: 180,
-        badge: "Scalar",
-        dataKind: "scalar",
-      });
+      // Pose and heading only for a board that reports an IMU.
+      const hasImu = fastImuBoards.has(b.id) || (cat?.readings ?? []).some((r) => r.sourceKey.startsWith("imu:"));
+      if (hasImu) {
+        items.push({
+          kind: "imu",
+          boardId: b.id,
+          title: `${b.name} · 3D Pose`,
+          sourceKey: "imu:3d",
+          badge: "Pose",
+          dataKind: "pose",
+        });
+        items.push({
+          kind: "compass",
+          boardId: b.id,
+          title: `${b.name} · Heading`,
+          sourceKey: "imu:yaw",
+          unit: "°",
+          min: -180,
+          max: 180,
+          badge: "Scalar",
+          dataKind: "scalar",
+        });
+      }
       for (const r of cat?.readings ?? []) {
         const dk = r.dataKind;
         items.push({
@@ -2219,6 +2223,10 @@
     });
   });
 
+  function boardAnswering(id: string): boolean {
+    return topic<BoardView>(`board:${id}`)?.connection?.live !== false && topic<BoardView>(`board:${id}`) !== undefined;
+  }
+
   // Always-available quick topics in Topics drawer tab
   const localTreeItems = $derived.by(() => {
     if (!drawerOpen || drawerTab !== "topics") return [] as TreeItem[];
@@ -2228,7 +2236,6 @@
       { kind: "bar",     boardId: primary, title: "Supply Rail",      sourceKey: "power:voltage", unit: "V",  min: 0, max: 14,            badge: "V",      dataKind: "scalar" },
       { kind: "chart",   boardId: primary, title: "Bus Power",        sourceKey: "power:power",   unit: "W",  min: 0, max: 15, warn: 12,  badge: "W",      dataKind: "scalar" },
       { kind: "compass", boardId: primary, title: "Heading Gyro",     sourceKey: "imu:yaw",       unit: "°",  min: -180, max: 180,        badge: "°",      dataKind: "scalar" },
-      { kind: "toggle",  boardId: primary, title: "Field Centric",    sourceKey: "local:fc",                                               badge: "Bool",   dataKind: "boolean" },
       { kind: "field",   boardId: primary, title: "Robot Field Pose", sourceKey: "field:pose",                                             badge: "Pose",   dataKind: "pose" },
       { kind: "camera",  boardId: primary, title: "Camera Stream",    sourceKey: "camera:0",                                               badge: "Camera", dataKind: "camera" },
     ];
@@ -2805,13 +2812,13 @@
                   {@const tVal = readTextCell(w.boardId, w.sourceKey, w.localNum, w.localBool, w.bannerText)}
                   <div class="w-text">
                     <span class="w-text-val">{w.sourceKey.startsWith("local:") && w.bannerText ? w.bannerText : tVal.text}</span>
-                    {#if w.unit}<span class="w-text-unit mono">{w.unit}</span>{/if}
+                    {#if shownUnit(w)}<span class="w-text-unit mono">{shownUnit(w)}</span>{/if}
                   </div>
                 {:else if w.kind === "kpi"}
                   {@const kVal = readScalarCell(w.boardId, w.sourceKey, w.localNum, w.localBool)}
                   <div class="w-kpi">
                     <span class="kpi-num mono" style="color:{isWarn ? 'var(--err-fg)' : 'var(--fg)'}">{kVal.text}</span>
-                    {#if w.unit}<span class="kpi-unit">{w.unit}</span>{/if}
+                    {#if shownUnit(w)}<span class="kpi-unit">{shownUnit(w)}</span>{/if}
                   </div>
                 {:else if w.kind === "sparkline"}
                   {@const sVal = readSparkCell(w.boardId, w.sourceKey, w.localNum, w.localBool)}
@@ -2819,7 +2826,7 @@
                   <div class="w-spark-full">
                     <div class="w-spark-hdr mono">
                       <b style="color:{isWarn ? 'var(--err-fg)' : 'var(--fg)'}">{sVal.text}</b>
-                      {#if w.unit}<span class="faint">{w.unit}</span>{/if}
+                      {#if shownUnit(w)}<span class="faint">{shownUnit(w)}</span>{/if}
                     </div>
                     <svg class="w-spark-svg" viewBox="0 0 160 64" preserveAspectRatio="none">
                       {#if sp.warnY !== null}
@@ -2837,7 +2844,7 @@
                   {@const warnPct = w.warn !== undefined && hi > lo ? Math.max(0, Math.min(100, ((w.warn - lo) / (hi - lo)) * 100)) : null}
                   <div class="w-bar">
                     <div class="w-bar-top mono">
-                      <b style="color:{isWarn ? 'var(--err-fg)' : 'var(--fg)'}">{bVal.text}{w.unit ? ` ${w.unit}` : ""}</b>
+                      <b style="color:{isWarn ? 'var(--err-fg)' : 'var(--fg)'}">{bVal.text}{shownUnit(w) ? ` ${shownUnit(w)}` : ""}</b>
                       {#if !isTiny}<span class="faint">{lo}–{hi}</span>{/if}
                     </div>
                     <div class="w-bar-track">
@@ -2854,28 +2861,32 @@
                     {#if !isTiny}<b class="led-lbl mono">{on === null ? "—" : on ? "TRUE" : "FALSE"}</b>{/if}
                   </div>
                 {:else if w.kind === "toggle"}
+                  {@const isLocal = w.sourceKey.startsWith("local:")}
+                  {@const on = isLocal ? (w.localBool ?? null) : readBoolCell(w.boardId, w.sourceKey, w.localBool, w.localNum)}
                   <button
                     type="button"
                     class="w-toggle"
-                    class:on={Boolean(w.localBool)}
+                    class:on={on === true}
                     style="--tog-acc:{accent}"
                     data-no-drag
-                    onclick={() => updateWidget(w.id, { localBool: !w.localBool })}
+                    disabled={!isLocal}
+                    onclick={() => isLocal && updateWidget(w.id, { localBool: !w.localBool })}
                   >
                     <span class="tog-knob"></span>
-                    <b class="mono">{w.localBool ? "ON" : "OFF"}</b>
+                    <b class="mono">{on === null ? "—" : on ? "ON" : "OFF"}</b>
                   </button>
                 {:else if w.kind === "slider"}
+                  {@const isLocal = w.sourceKey.startsWith("local:")}
                   {@const lo = w.min ?? 0}
                   {@const hi = w.max ?? 100}
-                  {@const cur = Math.max(lo, Math.min(hi, w.localNum ?? lo))}
-                  {@const pct = hi > lo ? ((cur - lo) / (hi - lo)) * 100 : 0}
+                  {@const cur = isLocal ? (w.localNum ?? null) : readScalarCell(w.boardId, w.sourceKey, w.localNum, w.localBool).num}
+                  {@const pct = cur === null || hi <= lo ? 0 : ((Math.max(lo, Math.min(hi, cur)) - lo) / (hi - lo)) * 100}
                   <div class="w-slider" data-no-drag>
                     <div class="w-sl-top">
                       {#if isCompact}
                         <b class="ell w-sl-title">{w.title}</b>
                       {/if}
-                      {#if editingSliderId === w.id}
+                      {#if editingSliderId === w.id && isLocal}
                         <input
                           class="w-sl-edit mono"
                           type="number"
@@ -2892,12 +2903,13 @@
                         <button
                           type="button"
                           class="w-sl-val mono"
-                          title="Click to type exact value"
+                          title={isLocal ? "Click to type exact value" : undefined}
+                          disabled={!isLocal}
                           onclick={() => {
                             editingSliderId = w.id;
-                            sliderDraft = String(cur);
+                            sliderDraft = String(cur ?? lo);
                           }}
-                        >{cur}{w.unit ? ` ${w.unit}` : ""}</button>
+                        >{cur === null ? "—" : `${cur}${w.unit ? ` ${w.unit}` : ""}`}</button>
                       {/if}
                       {#if isCompact}
                         <span class="w-sl-acts">
@@ -2927,7 +2939,8 @@
                         min={lo}
                         max={hi}
                         step={hi - lo <= 10 ? 0.1 : 1}
-                        value={cur}
+                        value={cur ?? lo}
+                        disabled={!isLocal}
                         style="--sl-pct:{pct}%; --sl-acc:{accent}"
                         oninput={(e) => updateWidget(w.id, { localNum: Number((e.currentTarget as HTMLInputElement).value) })}
                       />
@@ -2967,7 +2980,7 @@
                       <line x1={wx1} y1={wy1} x2={wx2} y2={wy2} stroke="#f59e0b" stroke-width="2" />
                     {/if}
                     <text x="60" y="55" text-anchor="middle" fill={isWarn ? "var(--err-fg)" : "var(--fg)"} font-size="17" font-weight="700" class="mono">{gVal.text}</text>
-                    <text x="60" y="70" text-anchor="middle" fill="var(--fg-muted)" font-size="9" class="mono">{w.unit ?? ""}</text>
+                    <text x="60" y="70" text-anchor="middle" fill="var(--fg-muted)" font-size="9" class="mono">{shownUnit(w)}</text>
                     {#if !isTiny}
                       <text x="15" y="80" text-anchor="middle" fill="var(--fg-faint)" font-size="8" class="mono">{lo}</text>
                       <text x="105" y="80" text-anchor="middle" fill="var(--fg-faint)" font-size="8" class="mono">{hi}</text>
@@ -3006,7 +3019,7 @@
                         <polygon points={sp.area} fill={accent} fill-opacity="0.2" />
                         <polyline points={sp.line} fill="none" stroke={isWarn ? "#e5484d" : accent} stroke-width="2" vector-effect="non-scaling-stroke" />
                       </svg>
-                      <span class="w-spark-val mono" style="color:{isWarn ? 'var(--err-fg)' : 'var(--fg)'}">{sVal.text}{w.unit ? ` ${w.unit}` : ""}</span>
+                      <span class="w-spark-val mono" style="color:{isWarn ? 'var(--err-fg)' : 'var(--fg)'}">{sVal.text}{shownUnit(w) ? ` ${shownUnit(w)}` : ""}</span>
                     </div>
                   {:else}
                     {@const chartH = Math.max(76, Math.round(gridCellH * w.h - 70))}
@@ -3014,7 +3027,7 @@
                       <UnifiedChart
                         boardId={w.boardId}
                         title=""
-                        unit={w.unit ?? ""}
+                        unit={shownUnit(w)}
                         warnHigh={w.warn ?? null}
                         series={getChartSeries(w, accent)}
                         height={chartH}
@@ -3027,8 +3040,6 @@
                     <line x1="165" y1="4" x2="165" y2="161" stroke="#475569" stroke-dasharray="4 4" />
                     <rect x="4" y="4" width="8" height="157" fill="#2563eb" opacity="0.7" />
                     <rect x="318" y="4" width="8" height="157" fill="#dc2626" opacity="0.7" />
-                    <circle cx="62" cy="82" r="4" fill="#10b981" />
-                    <circle cx="268" cy="82" r="4" fill="#10b981" />
                     <text x="12" y="152" fill="#94a3b8" font-size="9" class="mono">—</text>
                   </svg>
                 {:else if w.kind === "imu"}
@@ -3040,6 +3051,8 @@
                   <div class="w-cam">
                     {#if cf.src}
                       <img src={cf.src} alt={w.title} />
+                    {:else if !widgetCamera(w)}
+                      <span class="faint mono" style="font-size:10.5px">No camera reported</span>
                     {:else}
                       <span class="faint mono" style="font-size:10.5px">Connecting to camera…</span>
                     {/if}
@@ -3252,7 +3265,7 @@
                     class="tree-grp-btn"
                     onclick={() => (collapsedBoards[entry.board.id] = !collapsedBoards[entry.board.id])}
                   >
-                    <span class="dot ok"></span>
+                    <span class="dot" class:ok={boardAnswering(entry.board.id)}></span>
                     <b class="ell">{entry.board.name}</b>
                     <span class="sp"></span>
                     <span class="faint mono">{entry.items.length}</span>

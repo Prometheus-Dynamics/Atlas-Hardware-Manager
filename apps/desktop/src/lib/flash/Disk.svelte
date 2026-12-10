@@ -139,14 +139,14 @@
             {:else if write.phase === "checking" || write.phase === "preparing"}
               Checking {write.file} and {write.name}
             {:else}
-              {percent}% · {size(write.written)} written and read back · {write.file} to {write.name}
+              {percent}% · {size(write.written)} written · {write.file} to {write.name}
             {/if}
           </div>
         </div>
         <button disabled={!!busy} class="btn sm" style="margin-left:8px" onclick={() => ask("disk.cancel")}>Cancel</button>
       {:else if write?.status === "done"}
         <div class="note ok" style="flex:1;white-space:normal;overflow-wrap:anywhere" data-written>
-          {write.file} is on {write.name}: {size(write.report?.bytes_written ?? 0)} written and read back. It can be removed.
+          {write.file} is on {write.name}{write.report ? `: ${size(write.report.bytes_written)} written${write.report.verified ? " and read back" : ", not read back"}` : ""}. It can be removed.
           {#if write.report?.sha256}<span class="mono">SHA-256 {write.report.sha256}</span>{/if}
         </div>
         <button disabled={!!busy} class="btn sm" style="margin-left:8px" onclick={() => ask("disk.dismiss")}>Done</button>

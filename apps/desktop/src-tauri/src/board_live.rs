@@ -102,6 +102,8 @@ async fn stream(core: Core, id: String, which: &'static str, key: String) {
     while wanted() {
         let handle = target(&core, &id).and_then(|target| connected(&core, &target));
         let Ok(handle) = handle else {
+            // The last sample of a lost link is not what the board says now.
+            core.retire(&key);
             tokio::time::sleep(RETRY).await;
             continue;
         };
@@ -128,6 +130,7 @@ async fn stream(core: Core, id: String, which: &'static str, key: String) {
             }
         }
         stop.store(true, Ordering::Relaxed);
+        core.retire(&key);
     }
     lock(&ASKED).remove(&key);
     core.retire(&key);

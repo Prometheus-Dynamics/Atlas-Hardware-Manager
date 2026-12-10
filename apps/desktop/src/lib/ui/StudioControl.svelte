@@ -23,7 +23,8 @@
     onchange,
   }: {
     label: string;
-    value: number;
+    /** Null: the board has not said. The readout is a dash and the track shows no place until a person sets one. */
+    value: number | null;
     min?: number;
     max?: number;
     step?: number;
@@ -42,7 +43,7 @@
   let inputEl = $state<HTMLInputElement | null>(null);
 
   const pct = $derived(
-    max > min ? Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100)) : 0,
+    value !== null && max > min ? Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100)) : 0,
   );
 
   function fmt(v: number): string {
@@ -53,7 +54,7 @@
 
   function startEdit() {
     if (disabled) return;
-    draft = decimals > 0 ? value.toFixed(decimals) : String(value);
+    draft = value === null ? "" : decimals > 0 ? value.toFixed(decimals) : String(value);
     editing = true;
     queueMicrotask(() => {
       inputEl?.focus();
@@ -65,6 +66,7 @@
     if (!editing) return;
     editing = false;
     // A number field binds a number, not text (`draft.trim` threw here, so a typed value was never sent).
+    if (draft === null || String(draft).trim() === "") return;
     const parsed = Number(String(draft).trim());
     if (!Number.isFinite(parsed)) return;
     const clamped = Math.max(min, Math.min(max, parsed));
@@ -88,7 +90,7 @@
   }
 </script>
 
-<div class="sc-wrap" class:sc-disabled={disabled}>
+<div class="sc-wrap" class:sc-disabled={disabled} class:sc-unsaid={value === null}>
   <div class="sc-head">
     <span class="sc-lbl">
       {#if icon}<span class="sc-ico"><Icon name={icon} /></span>{/if}
@@ -119,7 +121,7 @@
         title={disabled ? disabledReason || "Disabled" : "Click to type an exact value"}
         onclick={startEdit}
       >
-        {fmt(value)}
+        {value === null ? "—" : fmt(value)}
       </button>
     {/if}
   </div>
@@ -133,7 +135,7 @@
       {max}
       {step}
       {disabled}
-      value={value}
+      value={value ?? min}
       style="--sc-pct:{pct.toFixed(1)}%"
       oninput={onSliderInput}
       onchange={onSliderChange}
@@ -245,6 +247,9 @@
     background: var(--fg);
     border: 2px solid var(--accent);
     box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+  }
+  .sc-unsaid .sc-range:not(:hover, :focus)::-webkit-slider-thumb {
+    opacity: 0;
   }
   .sc-range:disabled::-webkit-slider-thumb {
     border-color: var(--fg-faint);

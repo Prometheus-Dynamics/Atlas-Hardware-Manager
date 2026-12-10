@@ -358,13 +358,13 @@
   let nt4Loading = $state(false);
   let nt4Saving = $state(false);
   let nt4State = $state<Nt4Config | null>(null);
-  let nt4Team = $state<number | null>(prefs.defaultTeam);
-  let nt4Server = $state(prefs.defaultTeam !== null ? teamToServer(prefs.defaultTeam) : "");
+  let nt4Team = $state<number | null>(null);
+  let nt4Server = $state("");
   let nt4Off = $state(false);
   let nt4Name = $state("");
-  let nt4PeriodMs = $state(20);
-  let nt4PublishText = $state("lemnos.*, styx.*");
-  let nt4AcceptText = $state("robot.*");
+  let nt4PeriodMs = $state<number | null>(null);
+  let nt4PublishText = $state("");
+  let nt4AcceptText = $state("");
   let nt4Note = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
 
   let hostInfo = $state<HostnameInfo | null>(null);
@@ -376,10 +376,9 @@
     nt4State = cfg;
     nt4Off = cfg.mode === "off";
     nt4Server = cfg.server ?? "";
-    const parsedTeam = parseTeamFromServer(cfg.server);
-    if (parsedTeam !== null) nt4Team = parsedTeam;
+    nt4Team = parseTeamFromServer(cfg.server);
     nt4Name = cfg.name ?? "";
-    nt4PeriodMs = cfg.period_ms ?? 20;
+    nt4PeriodMs = cfg.period_ms ?? null;
     nt4PublishText = joinRules(cfg.publish);
     nt4AcceptText = joinRules(cfg.accept);
   }
@@ -390,20 +389,33 @@
     if (!boardId) return;
     nt4Loading = true;
     nt4Note = null;
+    // Blank until this board says: never the last board's, never a default's.
+    nt4State = null;
+    nt4Off = false;
+    nt4Team = null;
+    nt4Server = nt4Name = nt4PublishText = nt4AcceptText = "";
+    nt4PeriodMs = null;
+    hostInfo = null;
+    hostDraft = "";
     try {
       const [cfgRes, hostRes] = await Promise.allSettled([
         getBoardNt4(boardId),
         getBoardHostname(boardId),
       ]);
+      if (boardId !== loadedBoardId) return;
       if (cfgRes.status === "fulfilled" && cfgRes.value) {
         applyNt4ToForm(cfgRes.value);
+      } else if (cfgRes.status === "rejected") {
+        nt4Note = { tone: "err", text: words(cfgRes.reason) };
       }
       if (hostRes.status === "fulfilled" && hostRes.value) {
         hostInfo = hostRes.value;
         hostDraft = hostRes.value.hostname ?? "";
+      } else if (hostRes.status === "rejected" && !nt4Note) {
+        nt4Note = { tone: "err", text: words(hostRes.reason) };
       }
     } finally {
-      nt4Loading = false;
+      if (boardId === loadedBoardId) nt4Loading = false;
     }
   }
 
@@ -412,6 +424,20 @@
     if (!bid || bid === loadedBoardId) return;
     loadedBoardId = bid;
     void loadBoardOrionConfig(bid);
+  });
+  // Whether the board's NT4 is connected is asked again while the page is open; the form keeps what is typed.
+  $effect(() => {
+    const bid = activeBoard?.id ?? "";
+    if (!bid) return;
+    let asking = false;
+    const timer = setInterval(async () => {
+      if (asking || nt4Loading || nt4Saving) return;
+      asking = true;
+      const now = await getBoardNt4(bid).catch(() => null);
+      asking = false;
+      if (bid === loadedBoardId && !nt4Loading && !nt4Saving) nt4State = now;
+    }, 5000);
+    return () => clearInterval(timer);
   });
 
   async function saveNt4Live() {
@@ -424,7 +450,7 @@
       server: nt4Server,
       team: nt4Team,
       name: nt4Name,
-      periodMs: nt4PeriodMs,
+      periodMs: nt4PeriodMs ?? 0,
       publishText: nt4PublishText,
       acceptText: nt4AcceptText,
     });
@@ -474,7 +500,7 @@
     try {
       const res = await setBoardHostname(activeBoard.id, resetToDefault ? "" : hostDraft.trim());
       hostInfo = res;
-      hostDraft = res.hostname;
+      hostDraft = res.hostname ?? "";
       nt4Note = {
         tone: "ok",
         text: res.said
@@ -504,9 +530,9 @@
             {#if nt4State?.connected}
               <span class="chip ok"><span class="dot ok pulse"></span>NT4 Live</span>
             {:else if nt4State?.supported}
-              <span class="chip info">NT4 Ready</span>
+              <span class="chip neu">{nt4State.mode === "off" ? "NT4 Off" : "NT4 not connected"}</span>
             {:else}
-              <span class="chip neu">Local Defaults</span>
+              <span class="chip neu">{nt4Loading ? "Reading…" : "—"}</span>
             {/if}
           {/if}
           <span class="grow"></span>
@@ -562,8 +588,8 @@
                   <div class="nf">
                     <span class="faint">NT4 Client</span>
                     <div class="seg" role="radiogroup" aria-label="NT4 client mode">
-                      <button type="button" role="radio" aria-checked={!nt4Off} class:on={!nt4Off} disabled={nt4Loading || !nt4State} onclick={() => (nt4Off = false)}>On</button>
-                      <button type="button" role="radio" aria-checked={nt4Off} class:on={nt4Off} disabled={nt4Loading || !nt4State} onclick={() => (nt4Off = true)}>Off</button>
+                      <button type="button" role="radio" aria-checked={nt4State !== null && !nt4Off} class:on={nt4State !== null && !nt4Off} disabled={nt4Loading || !nt4State} onclick={() => (nt4Off = false)}>On</button>
+                      <button type="button" role="radio" aria-checked={nt4State !== null && nt4Off} class:on={nt4State !== null && nt4Off} disabled={nt4Loading || !nt4State} onclick={() => (nt4Off = true)}>Off</button>
                     </div>
                   </div>
                   <label class="nf">
@@ -574,7 +600,7 @@
                       min="1"
                       max="25599"
                       aria-label="NT4 FRC Team Number"
-                      disabled={nt4Loading}
+                      disabled={nt4Loading || !nt4State}
                       bind:value={nt4Team}
                       oninput={() => {
                         // A team or server typed is the client on.
@@ -591,7 +617,7 @@
                       class="inp mono"
                       placeholder="10.TE.AM.2"
                       aria-label="NT4 Server Address"
-                      disabled={nt4Loading}
+                      disabled={nt4Loading || !nt4State}
                       bind:value={nt4Server}
                       oninput={() => (nt4Off = false)}
                     />
@@ -603,7 +629,7 @@
                       class="inp mono"
                       placeholder={nameOf(activeBoard)}
                       aria-label="NT4 Identity Name"
-                      disabled={nt4Loading}
+                      disabled={nt4Loading || !nt4State}
                       bind:value={nt4Name}
                     />
                   </label>
@@ -616,7 +642,7 @@
                       max="5000"
                       step="5"
                       aria-label="NT4 Publish Period ms"
-                      disabled={nt4Loading}
+                      disabled={nt4Loading || !nt4State}
                       bind:value={nt4PeriodMs}
                     />
                   </label>
@@ -627,7 +653,7 @@
                       class="inp mono"
                       placeholder="lemnos.*, styx.*"
                       aria-label="NT4 Publish Rules"
-                      disabled={nt4Loading}
+                      disabled={nt4Loading || !nt4State}
                       bind:value={nt4PublishText}
                     />
                   </label>
@@ -638,7 +664,7 @@
                       class="inp mono"
                       placeholder="robot.*"
                       aria-label="NT4 Accept Rules"
-                      disabled={nt4Loading}
+                      disabled={nt4Loading || !nt4State}
                       bind:value={nt4AcceptText}
                     />
                   </label>
@@ -680,7 +706,7 @@
                       type="text"
                       class="inp mono"
                       style="flex:1"
-                      placeholder={hostInfo?.default_hostname ?? nameOf(activeBoard)}
+                      placeholder={hostInfo?.default_hostname ?? ""}
                       aria-label="Board Hostname"
                       disabled={nt4Loading}
                       bind:value={hostDraft}
@@ -697,7 +723,7 @@
                     type="button"
                     class="btn sm pri"
                     data-hostname-apply
-                    disabled={hostSaving || nt4Loading}
+                    disabled={hostSaving || nt4Loading || !hostDraft.trim()}
                     onclick={() => saveHostname(false)}
                   >
                     <Icon name="check" />{hostSaving ? "Saving…" : "Apply Hostname"}
@@ -713,8 +739,8 @@
                 </div>
 
                 <div class="id-kv mono">
-                  <div><span class="faint">Orion Endpoint</span><span>{activeBoard.ip ? `orion+tcp://${activeBoard.ip}:9200` : "Local Board"}</span></div>
-                  <div><span class="faint">Active mDNS</span><span>{hostInfo?.hostname ? `${hostInfo.hostname}.local` : activeBoard.mdns_host ?? "—"}</span></div>
+                  <div><span class="faint">Orion Endpoint</span><span>{activeBoard.identity.address || "—"}</span></div>
+                  <div><span class="faint">Active mDNS</span><span>{hostInfo?.hostname ? `${hostInfo.hostname}.local` : "—"}</span></div>
                   <div><span class="faint">Image Default</span><span>{hostInfo?.default_hostname ? `${hostInfo.default_hostname}.local` : "—"}</span></div>
                 </div>
               </div>

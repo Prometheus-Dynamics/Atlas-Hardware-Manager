@@ -69,6 +69,10 @@
     (selectedCamId || parsed.camId) === "pipeline.preview",
   );
   const realCameras = $derived(filterRealCameras(cameras));
+  // A stream with no frame for this long is shown as waiting, not live (same window as the Field3D tracking).
+  const LIVE_STALE_MS = 2500;
+  // Time of the last live frame from startCameraStream; not reactive.
+  let lastFrameAt = 0;
   const availableStreams = $derived.by(() => {
     if (parsed.camId === "pipeline.preview" || selectedCamId === "pipeline.preview") {
       return [PIPELINE_PREVIEW_CAM, ...realCameras];
@@ -79,8 +83,13 @@
   const activeCamera = $derived.by((): BoardCamera | null => {
     const wanted = selectedCamId || parsed.camId;
     if (wanted === "pipeline.preview") return PIPELINE_PREVIEW_CAM;
-    return realCameras.find((c) => c.id === wanted) ?? realCameras[0] ?? null;
+    if (!wanted) return realCameras[0] ?? null;
+    return realCameras.find((c) => c.id === wanted) ?? null;
   });
+  // A named camera that the board's list does not have (checked once the board has answered).
+  const camNotFound = $derived(
+    !activeCamera && Boolean(selectedCamId || parsed.camId) && board !== undefined,
+  );
 
   let loopbackUrl = $state<string | null>(null);
   let loopbackKey = $state("");
@@ -126,25 +135,18 @@
   );
   const displaySrc = $derived(paused ? frozenSrc : camSrc);
 
+  // The board's own numbers when it reports them (a zero is a zero); else the stream's measured ones.
   const effectiveFps = $derived(
-    styxStats?.achievedFps !== undefined && styxStats.achievedFps > 0
-      ? Math.round(styxStats.achievedFps)
-      : fps,
+    styxStats?.achievedFps !== undefined ? Math.round(styxStats.achievedFps) : fps,
   );
   const effectiveBytesPerSec = $derived(
-    styxStats?.bytesPerSec !== undefined && styxStats.bytesPerSec > 0
-      ? styxStats.bytesPerSec
-      : bytesPerSec,
+    styxStats?.bytesPerSec !== undefined ? styxStats.bytesPerSec : bytesPerSec,
   );
   const effectiveMbps = $derived(
-    styxStats?.mbps !== undefined && styxStats.mbps > 0
-      ? styxStats.mbps
-      : (effectiveBytesPerSec * 8) / 1_000_000,
+    styxStats?.mbps !== undefined ? styxStats.mbps : (effectiveBytesPerSec * 8) / 1_000_000,
   );
   const effectiveFrameBytes = $derived(
-    styxStats?.avgFrameBytes !== undefined && styxStats.avgFrameBytes > 0
-      ? styxStats.avgFrameBytes
-      : frameBytes,
+    styxStats?.avgFrameBytes !== undefined ? styxStats.avgFrameBytes : frameBytes,
   );
   const bandwidthText = $derived.by(() => {
     if (effectiveBytesPerSec <= 0) return "";
@@ -184,9 +186,12 @@
             avgFrameBytes: typeof match.preview_avg_frame_bytes === "number" ? match.preview_avg_frame_bytes : undefined,
             achievedFps: typeof match.preview_achieved_fps === "number" ? match.preview_achieved_fps : undefined,
           };
+        } else {
+          styxStats = null;
         }
       } catch {
-        // Optional live stats poll
+        // Optional live stats poll; a failed read leaves no numbers on screen.
+        if (alive) styxStats = null;
       }
     };
     void poll();
@@ -220,13 +225,36 @@
       };
     }
     usingDirectMjpeg = false;
+    camStatus = "waiting";
+    fps = 0;
+    frameBytes = 0;
+    bytesPerSec = 0;
+    camSrc = null;
+    lastFrameAt = 0;
     return startCameraStream(bid, cam, (u) => {
-      if (u.src) camSrc = u.src;
+      camSrc = u.src || null;
       fps = u.fps;
       frameBytes = u.bytes;
       bytesPerSec = u.bytesPerSec;
       camStatus = u.status;
+      if (u.status === "live") lastFrameAt = performance.now();
     });
+  });
+
+  // A stream that goes silent drops back to waiting, with no fps, rate or frozen frame left.
+  $effect(() => {
+    if (!activeCamKey) return;
+    const timer = window.setInterval(() => {
+      if (camStatus !== "live" || lastFrameAt === 0) return;
+      if (performance.now() - lastFrameAt <= LIVE_STALE_MS) return;
+      lastFrameAt = 0;
+      camStatus = "waiting";
+      fps = 0;
+      frameBytes = 0;
+      bytesPerSec = 0;
+      camSrc = null;
+    }, 500);
+    return () => clearInterval(timer);
   });
 
   function captureImg(): string | null {
@@ -427,13 +455,15 @@
     {:else}
       <div class="sw-empty">
         <Icon name="camera" sm={false} />
-        <div>Waiting for live stream from {activeCamera?.name ?? parsed.boardId}…</div>
+        <div>
+          {camNotFound ? "Camera not found" : `Waiting for live stream from ${activeCamera?.name ?? parsed.boardId}…`}
+        </div>
       </div>
     {/if}
   </main>
 
   <footer class="sw-foot mono">
-    <span>{statusMsg || (activeCamera ? (activeCamera.kind === "http" ? activeCamera.url : `${activeCamera.topic}.${activeCamera.field}`) : "No camera selected")}</span>
+    <span>{statusMsg || (camNotFound ? "Camera not found" : activeCamera ? (activeCamera.kind === "http" ? activeCamera.url : `${activeCamera.topic}.${activeCamera.field}`) : "No camera selected")}</span>
     <span class="sp"></span>
     <span>{isPipelinePreviewTarget ? "Pipeline Preview Stream · Atlas" : "Unobstructed Live Stream · Atlas"}</span>
   </footer>

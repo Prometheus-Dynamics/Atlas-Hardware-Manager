@@ -77,7 +77,8 @@
   let selectedCamId = $state("");
   let camSrc = $state<string | null>(null);
   let camStatus = $state<"waiting" | "live" | "error">("waiting");
-  let streamFps = $state(0);
+  /** The frame rate of the stream while it is live; null when it is not. */
+  let streamFps = $state<number | null>(null);
   let naturalRes = $state("");
   let imgEl = $state<HTMLImageElement | null>(null);
   let stageEl = $state<HTMLDivElement | null>(null);
@@ -125,10 +126,16 @@
     const cam = untrack(() => activeCamera);
     const bid = untrack(() => selectedBoardId);
     if (!cam || !bid) return;
+    // A new camera starts with nothing shown until its own frames arrive.
+    camSrc = null;
+    naturalRes = "";
+    streamFps = null;
+    camStatus = "waiting";
     return startCameraStream(bid, cam, (u) => {
-      if (u.src) camSrc = u.src;
-      streamFps = u.fps;
       camStatus = u.status;
+      streamFps = u.status === "live" ? u.fps : null;
+      if (u.status === "live" && u.src) camSrc = u.src;
+      else if (u.status !== "live") camSrc = null;
     });
   });
 
@@ -159,7 +166,8 @@
   // The page draws nothing over the picture: what the camera sends is what is shown. Gamma and a colour matrix are
   // not on it: Styx has no control for either.
   type Wb = {
-    awb: boolean;
+    /** Auto white balance as the board reports it; undefined when it does not say. */
+    awb?: boolean;
     /** Red and blue gains in force, in thousandths of green's (`wb_gains`). */
     redMilli?: number;
     blueMilli?: number;
@@ -180,45 +188,49 @@
     return typeof n === "number" && Number.isFinite(n) ? n : undefined;
   };
 
-  /** Reads the board's white balance and tone into `wb`; a failed read leaves what was shown. */
-  async function readWb(): Promise<void> {
+  /** Reads the board's white balance and tone into `wb`. A failed read clears it: nothing is shown that the board did
+   *  not say in this read. Returns whether the read came back. */
+  async function readWb(): Promise<boolean> {
     const board = selectedBoardId;
     const camera = styxTargetId;
     if (!board || !camera) {
       wb = null;
-      return;
+      return false;
     }
     try {
       const [controlsRaw, listRaw] = await Promise.all([
         call<string>("board.action", { id: board, action: "styx.controls", args: JSON.stringify({ camera }) }),
         call<string>("board.action", { id: board, action: "styx.list", args: "{}" }),
       ]);
-      if (board !== selectedBoardId || camera !== styxTargetId) return;
+      if (board !== selectedBoardId || camera !== styxTargetId) return false;
       const parse = (raw: unknown) => (typeof raw === "string" ? JSON.parse(raw) : raw) as any;
       const standard: any[] = parse(controlsRaw)?.standard ?? [];
       const held = (name: string) => standard.find((c) => c?.name === name)?.value;
       const summary = (parse(listRaw)?.cameras ?? []).find((c: any) => c?.id === camera);
       const gains = Array.isArray(summary?.wb_gains) ? summary.wb_gains : [];
       const manualMilli = (name: string) => (held(name)?.kind === "manual" ? num(held(name)?.value) : undefined);
+      const awbHeld = held("awb")?.value;
       wb = {
-        awb: held("awb")?.value === true,
+        awb: typeof awbHeld === "boolean" ? awbHeld : undefined,
         redMilli: num(gains[0]) ?? manualMilli("red_gain"),
         blueMilli: num(gains[1]) ?? manualMilli("blue_gain"),
         tempK: num(summary?.colour_temperature) ?? num(held("colour_temperature")?.value),
         saturation: num(held("saturation")?.value),
         contrast: num(held("contrast")?.value),
       };
+      return true;
     } catch {
-      // Shown as it was; the next read tries again.
+      // The next read tries again.
+      wb = null;
+      return false;
     }
   }
 
   // Read while the page is open on a Styx camera, once a second, as the Cameras page reads its listing.
   $effect(() => {
-    if (!selectedBoardId || !styxTargetId) {
-      wb = null;
-      return;
-    }
+    // Another camera's values are not kept: clear until this camera's read comes back.
+    wb = null;
+    if (!selectedBoardId || !styxTargetId) return;
     void readWb();
     const timer = window.setInterval(() => {
       if (!wbBusy) void readWb();
@@ -240,8 +252,8 @@
           args: JSON.stringify({ camera: styxTargetId, name, value }),
         });
       }
-      await readWb();
-      notice = { tone: "ok", text: said() };
+      const back = await readWb();
+      notice = back ? { tone: "ok", text: said() } : { tone: "err", text: "The board did not read its controls back." };
     } catch (e) {
       notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
       await readWb();
@@ -251,6 +263,7 @@
   }
 
   const gainText = (milli?: number) => (milli === undefined ? "—" : `${(milli / 1000).toFixed(2)}×`);
+  const fixed2 = (v?: number) => (v === undefined ? "—" : v.toFixed(2));
   const GAIN_MIN = 250;
   const GAIN_MAX = 8000;
   const clampGain = (milli: number) => Math.round(Math.max(GAIN_MIN, Math.min(GAIN_MAX, milli)));
@@ -440,7 +453,7 @@
         ["saturation", { kind: "float", value: 1 }],
         ["contrast", { kind: "float", value: 1 }],
       ],
-      () => `White balance back to AWB${wb?.tempK !== undefined ? ` (board reports ${wb.tempK} K)` : ""}; saturation and contrast 1.00.`,
+      () => `AWB ${wb?.awb === undefined ? "—" : wb.awb ? "on" : "off"}; saturation ${fixed2(wb?.saturation)}, contrast ${fixed2(wb?.contrast)}.`,
     );
   }
 
@@ -469,12 +482,18 @@
   {#snippet chips()}
     <span class="chip {camStatus === 'live' ? 'ok' : 'neu'} mono">
       <span class="dot {camStatus === 'live' ? 'ok pulse' : 'off'}"></span>
-      {camStatus === "live" ? `Live · ${streamFps} fps` : activeCamera ? "Connecting…" : "Select camera"}
+      {camStatus === "live"
+        ? `Live · ${streamFps === null ? "—" : streamFps} fps`
+        : camStatus === "error"
+          ? "Stream error"
+          : activeCamera
+            ? "Connecting…"
+            : "Select camera"}
     </span>
     {#if naturalRes}
       <span class="chip neu mono">{naturalRes}</span>
     {/if}
-    {#if hasStyxSetControl}
+    {#if hasStyxSetControl && wb}
       <span class="chip ok mono">Styx Live WB</span>
     {/if}
   {/snippet}
@@ -700,8 +719,8 @@
           <input
             type="checkbox"
             data-wb-awb
-            checked={wb?.awb ?? false}
-            disabled={!wb || wbBusy}
+            checked={wb?.awb === true}
+            disabled={!wb || wb.awb === undefined || wbBusy}
             onchange={(e) => {
               const on = (e.currentTarget as HTMLInputElement).checked;
               void setControls([["awb", { kind: "bool", value: on }]], () =>
@@ -710,6 +729,7 @@
             }}
           />
           <span>Auto white balance</span>
+          {#if wb && wb.awb === undefined}<span class="faint mono">—</span>{/if}
         </label>
         <div class="faint mono" data-wb-board>
           Board reports {wb?.tempK !== undefined ? `${wb.tempK} K` : "—"} · red {gainText(wb?.redMilli)} · blue {gainText(wb?.blueMilli)}
@@ -718,7 +738,7 @@
         <StudioControl
           label="Color Temp"
           help="Sets the white balance to this temperature on the board; that turns AWB off. Auto white balance gives it back."
-          value={wb?.tempK ?? 5000}
+          value={wb?.tempK ?? null}
           min={1000}
           max={20000}
           step={50}
@@ -733,7 +753,7 @@
         <StudioControl
           label="Red Gain"
           help="The red channel's gain relative to green, set on the board."
-          value={(wb?.redMilli ?? 1000) / 1000}
+          value={wb?.redMilli === undefined ? null : wb.redMilli / 1000}
           min={GAIN_MIN / 1000}
           max={GAIN_MAX / 1000}
           step={0.01}
@@ -747,7 +767,7 @@
         <StudioControl
           label="Blue Gain"
           help="The blue channel's gain relative to green, set on the board."
-          value={(wb?.blueMilli ?? 1000) / 1000}
+          value={wb?.blueMilli === undefined ? null : wb.blueMilli / 1000}
           min={GAIN_MIN / 1000}
           max={GAIN_MAX / 1000}
           step={0.01}
@@ -760,7 +780,7 @@
         />
         <StudioControl
           label="Saturation"
-          value={wb?.saturation ?? 1}
+          value={wb?.saturation ?? null}
           min={0}
           max={4}
           step={0.05}
@@ -773,7 +793,7 @@
         />
         <StudioControl
           label="Contrast"
-          value={wb?.contrast ?? 1}
+          value={wb?.contrast ?? null}
           min={0}
           max={4}
           step={0.05}

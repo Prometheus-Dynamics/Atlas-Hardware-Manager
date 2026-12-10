@@ -410,7 +410,7 @@
                 {@const badge = productBadge(device)}
                 {@const ccol = customColorOf(device.id)}
                 {@const reached = reachedBy(device, links, nameById)}
-                {@const version = device.default_version ?? device.identity.versions["os"] ?? device.identity.versions["firmware"] ?? "—"}
+                {@const version = device.identity.versions["os"] ?? device.identity.versions["firmware"] ?? "—"}
                 {@const subLine =
                   device.presence === "offline"
                     ? `Last seen ${when(device.last_seen_ms, app.now)}`

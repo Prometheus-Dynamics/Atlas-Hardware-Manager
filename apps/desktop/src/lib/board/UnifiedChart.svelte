@@ -4,7 +4,7 @@
   // - Clickable per-series toggle pills + Combined vs Split view toggle on multi-series charts
   // - Interactive hover crosshair + exact numeric tooltip & relative timestamp
   // - Subscribes directly to 30 Hz `board_fast:<id>` outside Svelte reactivity (zero DOM churn)
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { subscribeFast } from "../stores/app.svelte";
 
   export type ChartSeries = {
@@ -156,10 +156,22 @@
     return latest;
   }
 
+  // A series with no sample for this long is not live: its pill shows "—" and the time axis runs on from now.
+  const STALE_MS = 3000;
+  let clock = $state(Date.now());
+  $effect(() => {
+    const id = setInterval(() => (clock = Date.now()), 1000);
+    return () => clearInterval(id);
+  });
+  function seriesStale(key: string, at: number): boolean {
+    const b = buffers.get(key);
+    return !b || b.len === 0 || at - ringLastTs(b) > STALE_MS;
+  }
+
   function rightEdgeTs(laneSeries: ChartSeries[]): number {
     const latest = latestBufferTs(laneSeries);
     const now = Date.now();
-    if (latest <= 0) return now;
+    if (latest <= 0 || now - latest > STALE_MS) return now;
     // Smoothly glide right edge between 30 Hz frames without drifting away when a stream pauses
     return Math.max(latest, Math.min(now, latest + 120));
   }
@@ -237,27 +249,22 @@
 
   let invalidateChartFn: (() => void) | null = null;
 
+  // The newest value of a seed is taken as received now: a board's history has no times of its own.
+  // A seed that moved on (a counter the app computes) adds its new value; the same value adds nothing.
+  const seedSeen = new Map<string, number>();
   function ensureBuffers() {
     const now = Date.now();
     for (const s of series) {
       let b = buffers.get(s.scalarKey);
       if (!b) {
         b = createRing();
-        if (s.seed && s.seed.length > 0) {
-          const start = Math.max(0, s.seed.length - MAX_SAMPLES);
-          const count = s.seed.length - start;
-          for (let i = 0; i < count; i++) {
-            ringPush(b, s.seed[start + i]!, now - (count - 1 - i) * 1000);
-          }
-        }
         buffers.set(s.scalarKey, b);
-      } else if (b.len === 0 && s.seed && s.seed.length > 0) {
-        const start = Math.max(0, s.seed.length - MAX_SAMPLES);
-        const count = s.seed.length - start;
-        for (let i = 0; i < count; i++) {
-          ringPush(b, s.seed[start + i]!, now - (count - 1 - i) * 1000);
-        }
       }
+      if (!s.seed || s.seed.length === 0) continue;
+      const last = s.seed[s.seed.length - 1]!;
+      if (seedSeen.get(s.scalarKey) === last) continue;
+      seedSeen.set(s.scalarKey, last);
+      ringPush(b, last, now);
     }
   }
 
@@ -272,11 +279,19 @@
     invalidateChartFn?.();
   });
 
+  let chartBoard = "";
   $effect(() => {
     if (!boardId) return;
-    ensureBuffers();
+    if (chartBoard !== boardId) {
+      // Another board's trace must not carry over.
+      chartBoard = boardId;
+      buffers.clear();
+      seedSeen.clear();
+    }
+    untrack(() => ensureBuffers());
     let lastHud = 0;
     return subscribeFast(boardId, (frame) => {
+      if (!frame.live) return;
       let updated = false;
       for (const s of series) {
         const v = frame.scalars[s.scalarKey];
@@ -698,7 +713,7 @@
         >
           <span class="uc-sw" style="background:{s.color}"></span>
           <span>{s.label}</span>
-          <b>{fmtVal(latestVals[s.scalarKey] ?? null)}</b>
+          <b>{fmtVal(seriesStale(s.scalarKey, clock) ? null : (latestVals[s.scalarKey] ?? null))}</b>
         </button>
       {/each}
     </div>

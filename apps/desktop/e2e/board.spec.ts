@@ -114,14 +114,14 @@ test("Workbench bar switches cleanly across Cameras & Pipelines, Results, Calibr
   await expect(app.locator('[data-workspace="field"]')).toBeVisible(SETTLE);
   // Localization never fabricates poses, detections, map points, or depth points when idle.
   await expect(app.locator('[data-workspace="field"] [data-loc-status="standby"]')).toBeVisible();
-  await expect(app.locator('[data-workspace="field"] [data-det-count]')).toHaveText("0");
+  await expect(app.locator('[data-workspace="field"] [data-det-count]')).toHaveText("—");
   await expect(app.locator('[data-workspace="field"] [data-loc-standby]')).toBeVisible();
   const mapping = app.locator('[data-workspace="field"] [data-mapping-panel]');
   await expect(mapping).toBeVisible();
   await expect(app.locator('[data-workspace="field"] [data-rig-panel]')).toBeVisible();
-  await expect(mapping.locator("[data-map-pts]")).toHaveText("0");
-  await expect(mapping.locator("[data-depth-pts]")).toHaveText("0");
-  await expect(mapping.locator("[data-traj-pts]")).toHaveText("0");
+  await expect(mapping.locator("[data-map-pts]")).toHaveText("—");
+  await expect(mapping.locator("[data-depth-pts]")).toHaveText("—");
+  await expect(mapping.locator("[data-traj-pts]")).toHaveText("—");
   // Layer toggles (Field, 3D Map, Depth Cloud, Trajectory) toggle cleanly by pointer click.
   for (const layer of ["field", "map", "depth", "trajectory"]) {
     const btn = app.locator(`[data-loc-layers] [data-layer="${layer}"]`);

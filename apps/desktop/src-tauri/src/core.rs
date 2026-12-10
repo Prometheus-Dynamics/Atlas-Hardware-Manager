@@ -804,8 +804,12 @@ impl Core {
         for device in &mut view.devices {
             device.default_version = defaults.get(&device.id).cloned();
             if device.role == Some("controller") {
-                device.orion_ready =
-                    controller_orion_ready(device.orion_ready, ready_map.get(&device.id).copied());
+                // A simulated controller is not probed: it has no Orion until it is given one.
+                let probed = ready_map
+                    .get(&device.id)
+                    .copied()
+                    .or((*self.mode() == Mode::Sim).then_some(false));
+                device.orion_ready = controller_orion_ready(device.orion_ready, probed);
             }
         }
         self.publish_as(topic::INVENTORY, &view);
