@@ -7,6 +7,7 @@
   //   smooth `fade` / `cut` transition interpolation, scrub playhead, and live playback over `board.ring.set` (`pixels/1`)
   import { onDestroy } from "svelte";
   import { call } from "../api/client";
+  import AddonIcon, { type Iconed } from "./AddonIcon.svelte";
   import { go } from "../stores/route.svelte";
   import Icon from "../ui/Icon.svelte";
   import StudioControl from "../ui/StudioControl.svelte";
@@ -32,7 +33,7 @@
     liveLocating = false,
     stateSource = "not_reported",
     online = true,
-    ringHolder = "",
+    ringHolder = null,
     compact = false,
     onNotice,
   }: {
@@ -47,13 +48,15 @@
     stateSource?: "lemnos" | "synced" | "not_reported";
     online?: boolean;
     /** The add-on that holds the board's LED ring (its `led-ring` claim), or none: Atlas then drives it freely. */
-    ringHolder?: string;
+    /** The running add-on that drives the ring (its `led-ring` claim), as the board lists it: named with its icon. */
+    ringHolder?: (Iconed & { title?: string }) | null;
     compact?: boolean;
     onNotice?: (tone: "ok" | "err" | "info", text: string) => void;
   } = $props();
 
   const count = $derived(Math.max(4, Math.min(64, pixelCount || 16)));
   let overrideOwner = $state(false);
+  const holderName = $derived(ringHolder ? ringHolder.title || ringHolder.name : "");
   const canWriteRing = $derived(online && (!ringHolder || overrideOwner));
 
   const blankFrame = (n: number): RgbaPixel[] => Array.from({ length: n }, () => [0, 0, 0, 0]);
@@ -490,10 +493,10 @@
       <span class="chip acc"><span class="dot acc pulse"></span>Locating</span>
     {/if}
     {#if ringHolder}
-      <span class="chip {overrideOwner ? 'warn' : 'info'}" data-ring-holder={ringHolder}>
-        {overrideOwner ? "Override active" : `Managed by ${ringHolder}`}
+      <span class="chip {overrideOwner ? 'warn' : 'info'}" data-ring-holder={holderName}>
+        {#if !overrideOwner}<AddonIcon {boardId} addon={ringHolder} />{/if}{overrideOwner ? "Override active" : `Managed by ${holderName}`}
       </span>
-      <label class="ovr-chk" title={`Temporarily override ${ringHolder}'s ring control from Atlas`}>
+      <label class="ovr-chk" title={`Temporarily override ${holderName}'s ring control from Atlas`}>
         <input type="checkbox" bind:checked={overrideOwner} />
         <span>Override Ring</span>
       </label>

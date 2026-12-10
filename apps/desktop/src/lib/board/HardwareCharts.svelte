@@ -10,6 +10,7 @@
   import Lazy from "../ui/Lazy.svelte";
   import Notice from "../ui/Notice.svelte";
   import type { BoardAction, BoardDevice, BoardReading, BoardRing } from "./types";
+  import type { Iconed } from "./AddonIcon.svelte";
   import ImuViewer from "./ImuViewer.svelte";
   import UnifiedChart, { type ChartSeries } from "./UnifiedChart.svelte";
 
@@ -23,7 +24,7 @@
     actions = [],
     ring = null,
     stale = false,
-    ringHolder = "",
+    ringHolder = null,
     showImu = true,
     showRing = true,
     showBoardControls = true,
@@ -37,7 +38,8 @@
     ring?: BoardRing | null;
     stale?: boolean;
     /** The add-on that drives the LED ring (its claim), or none. */
-    ringHolder?: string;
+    /** The running add-on that drives the LED ring (its `led-ring` claim), as the board lists it. */
+    ringHolder?: (Iconed & { title?: string }) | null;
     showImu?: boolean;
     showRing?: boolean;
     showBoardControls?: boolean;

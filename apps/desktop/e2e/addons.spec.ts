@@ -275,6 +275,8 @@ test("an add-on is installed and updated from a file, and a bad file is refused 
     ["tampered", "does not match its hash"],
     ["untrusted", "which this board does not trust"],
     ["not-a-package", "not an add-on package"],
+    // An icon past the rules is refused by HeliOS's own check, before a byte is sent (HeliOS 7a9bb05c).
+    ["icon-refused", "the icon icon.png is refused: data after the PNG's end (IEND)"],
   ] as const) {
     await bridge.call("sim.pick_addon", { kind });
     await app.locator("[data-addon-install]").click();
@@ -338,4 +340,101 @@ test("an add-on that fails by itself shows as failed at once, from the board's a
   await expect(stateOf(app, "every-part")).toHaveAttribute("data-addon-state", "stopped", SETTLE);
   await entry(app).locator("[data-addon-enable]").click();
   await expect(stateOf(app, "every-part")).toHaveAttribute("data-addon-state", "running", SETTLE);
+});
+
+/** Counts the page's `board.addon.icon` calls and holds them back until `release` is called (when `hold`). */
+async function iconCalls(app: Page, hold = false) {
+  const seen: string[] = [];
+  let release!: () => void;
+  const held = new Promise<void>((done) => (release = done));
+  if (!hold) release();
+  await app.route("**/call", async (route) => {
+    const body = route.request().postDataJSON() as { name?: string; args?: { addon?: string; variant?: string } } | null;
+    if (body?.name === "board.addon.icon") {
+      seen.push(`${body.args?.addon} ${body.args?.variant}`);
+      await held;
+    }
+    await route.continue();
+  });
+  return { seen, release };
+}
+
+/** Whether the icon in `scope` is drawn: an image the browser decoded, or the app's default. */
+const icon = (scope: Locator) => scope.locator("[data-addon-icon]").first();
+async function decoded(scope: Locator) {
+  return icon(scope)
+    .locator("img")
+    .evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0);
+}
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`each add-on shows its own icon in its list entry and header, the dark one in a dark theme, the default without one (${colorScheme})`, async ({
+    app,
+    bridge,
+  }) => {
+    await app.emulateMedia({ colorScheme });
+    const calls = await iconCalls(app);
+    await openAddons(app, bridge);
+    // every-part has a light and a dark icon; own-ui only a light one, shown in both themes; keys-only none.
+    await expect(icon(row(app, "every-part"))).toHaveAttribute("data-addon-icon", colorScheme, SETTLE);
+    await expect(icon(row(app, "own-ui"))).toHaveAttribute("data-addon-icon", "light", SETTLE);
+    await expect(icon(row(app, "keys-only"))).toHaveAttribute("data-addon-icon", "default");
+    expect(await decoded(row(app, "every-part"))).toBe(true);
+    expect(await decoded(row(app, "own-ui"))).toBe(true);
+    await expect(icon(row(app, "keys-only")).locator("img")).toHaveCount(0);
+    // Drawn as an image, never as the board's markup in the page.
+    await expect(app.locator('[data-panel="addons"] [data-addon-icon] svg:not(.i)')).toHaveCount(0);
+
+    // The header shows the same icon, fetched once per hash: choosing again and the board's lists ask nothing more.
+    await choose(app, "every-part");
+    await expect(icon(entry(app).locator(".ph"))).toHaveAttribute(
+      "data-addon-icon-hash",
+      (await icon(row(app, "every-part")).getAttribute("data-addon-icon-hash"))!,
+    );
+    await choose(app, "own-ui");
+    await choose(app, "every-part");
+    expect(calls.seen.sort()).toEqual([`every-part ${colorScheme}`, "own-ui light"]);
+  });
+}
+
+test("an update or a rollback shows that version's icon, and an icon the board refuses leaves the default", async ({ app, bridge }) => {
+  await openAddons(app, bridge);
+  await choose(app, "every-part");
+  const hash = () => icon(row(app, "every-part")).getAttribute("data-addon-icon-hash");
+  await expect(icon(row(app, "every-part"))).not.toHaveAttribute("data-addon-icon-hash", "", SETTLE);
+  const at020 = await hash();
+  await entry(app).locator("[data-addon-rollback]").click();
+  await expect(row(app, "every-part")).toContainText("0.1.0", SETTLE);
+  await expect(icon(row(app, "every-part"))).not.toHaveAttribute("data-addon-icon-hash", at020!, SETTLE);
+  expect(await decoded(row(app, "every-part"))).toBe(true);
+
+  // Asked for an icon it does not have, the board says so in its words; the list never asks for one.
+  const refused = await bridge.call("board.addon.icon", { id: BOARD.id, addon: "keys-only" }).then(
+    () => "",
+    (e: unknown) => String(e),
+  );
+  expect(refused).toContain("has no light icon");
+});
+
+test("an icon that arrives late or never moves nothing in the list, the header or the LED ring", async ({ app, bridge }) => {
+  const calls = await iconCalls(app, true);
+  await openAddons(app, bridge);
+  await choose(app, "own-ui");
+  const name = row(app, "every-part").locator(".aw-name");
+  const title = entry(app).locator(".ph h2");
+  await expect(icon(row(app, "every-part"))).toHaveAttribute("data-addon-icon", "default");
+  const before = { name: await name.boundingBox(), title: await title.boundingBox(), row: await row(app, "every-part").boundingBox() };
+  calls.release();
+  await expect(icon(row(app, "own-ui"))).toHaveAttribute("data-addon-icon", "light", SETTLE);
+  await expect(icon(row(app, "every-part"))).not.toHaveAttribute("data-addon-icon", "default", SETTLE);
+  expect({ name: await name.boundingBox(), title: await title.boundingBox(), row: await row(app, "every-part").boundingBox() }).toEqual(before);
+  await expectNoOverflow(app);
+
+  // The LED ring's holder is named with its icon.
+  await bridge.call("sim.node", { enable_device: "ring" });
+  await app.locator('[data-ws="system"]').click();
+  await app.locator('[data-ws="hardware"]').click();
+  const holder = app.locator('[data-panel="led-ring"] [data-ring-holder]');
+  await expect(holder).toHaveText("Managed by Own UI", SETTLE);
+  await expect(icon(holder)).toHaveAttribute("data-addon-icon", "light", SETTLE);
 });

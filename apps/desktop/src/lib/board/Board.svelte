@@ -22,6 +22,7 @@
   import Skel from "../ui/Skel.svelte";
   import Notice from "../ui/Notice.svelte";
   import AddonsWorkspace from "./AddonsWorkspace.svelte";
+  import type { IconRef } from "./AddonIcon.svelte";
   import Lazy from "../ui/Lazy.svelte";
   import { call } from "../api/client";
   import { IS_WEB_MODE } from "../api/mode";
@@ -866,17 +867,24 @@
   // Who drives the LED ring: the running add-on holding the `led-ring` hardware claim (HeliOS docs/addons.md 4.5),
   // from the board's add-on list (read when the Hardware page opens, then its `addons` topic). Atlas names no
   // add-on: the holder's title is the board's.
-  type ListedAddon = { title?: string; name: string; state: string; claims?: { kind: string; value?: unknown; met: boolean }[] };
-  function ringHolderOf(list: ListedAddon[] | null | undefined): string {
+  type ListedAddon = {
+    title?: string;
+    name: string;
+    state: string;
+    claims?: { kind: string; value?: unknown; met: boolean }[];
+    icon?: IconRef;
+    icon_dark?: IconRef;
+  };
+  function ringHolderOf(list: ListedAddon[] | null | undefined): ListedAddon | null {
     // A running add-on drives what it holds; a stopped one drives nothing.
     const holder = (list ?? []).find(
       (a) =>
         a.state === "running" &&
         (a.claims ?? []).some((c) => c.kind === "hardware" && c.value === "led-ring" && c.met),
     );
-    return holder ? holder.title || holder.name : "";
+    return holder ?? null;
   }
-  let ringHolder = $state("");
+  let ringHolder = $state<ListedAddon | null>(null);
   $effect(() => {
     const activeId = id;
     if (!online || !addonsOffered || workspace !== "hardware") return;

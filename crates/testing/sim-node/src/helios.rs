@@ -54,7 +54,7 @@ use serde_json::{Value, json};
 /// The program name it connects as (a board's is `helios-api`).
 pub const PROGRAM: &str = "helios-api";
 /// The calls it offers.
-pub const CALLS: [&str; 48] = [
+pub const CALLS: [&str; 49] = [
     "board.journal",
     "board.journal.units",
     "board.software.restart",
@@ -99,6 +99,7 @@ pub const CALLS: [&str; 48] = [
     "addon.verify",
     "addon.logs",
     "addon.describe",
+    "addon.icon",
     "addon.settings.get",
     "addon.settings.set",
     "addon.claims.get",

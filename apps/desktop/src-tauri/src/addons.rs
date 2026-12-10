@@ -8,6 +8,10 @@
 //!   own reader (`helios_addons::package::verify`) against the keys the board trusts (`addon.keys`), so a bad file is
 //!   refused with the words the board would give (section 14). Then it goes in chunks (`addon.upload`, at most 48 KiB
 //!   each), and `addon.install` checks it again on the board. Its progress is the topic `addon_install:<board id>`.
+//! - **Icons** (`board.addon.icon`): the board's `addon.icon`, kept here by its SHA-256, so an icon is fetched once per
+//!   hash (`addon.list` gives each add-on's `icon`/`icon_dark` hash; an update or a rollback names another). The bytes
+//!   are checked against their hash and by HeliOS's own icon rules (`helios_addons::icon::check`) before the UI draws
+//!   them, as an image, never inline.
 //! - **An add-on's own calls** (`board.addon.call`): only a call the installed add-on's page declares
 //!   (`addon.describe`), with only its declared arguments, each of its type, every required one there: the same
 //!   strictness as the board's own calls ([`crate::contract::check_described`]). It is sent as the action of that name
@@ -168,8 +172,79 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             serde_json::from_slice(&output)
                 .map_err(|e| CallError(format!("{call}: {addon}'s answer is not JSON: {e}")))
         }
+        "board.addon.icon" => {
+            #[derive(Deserialize)]
+            struct Icon {
+                id: String,
+                addon: String,
+                #[serde(default = "light")]
+                variant: String,
+                /// The hash `addon.list` gave: an icon kept under it is answered without asking the board.
+                #[serde(default)]
+                sha256: Option<String>,
+            }
+            fn light() -> String {
+                "light".into()
+            }
+            let Icon {
+                id,
+                addon,
+                variant,
+                sha256,
+            } = args(name, arguments)?;
+            if let Some(kept) = sha256
+                .as_deref()
+                .and_then(|hash| lock(icons()).get(hash).cloned())
+            {
+                return Ok(kept);
+            }
+            let handle = connected(core, &target(core, &id)?)?;
+            let answer = crate::helios::call(
+                &handle,
+                &id,
+                "addon.icon",
+                &json!({ "name": addon, "variant": variant }),
+            )
+            .await
+            .map_err(CallError)?;
+            let icon = checked_icon(&addon, &answer).map_err(CallError)?;
+            lock(icons()).insert(
+                icon["sha256"].as_str().unwrap_or_default().to_owned(),
+                icon.clone(),
+            );
+            Ok(icon)
+        }
         _ => Err(CallError(format!("{name} is not a call of Atlas"))),
     }
+}
+
+/// The icons read so far, by SHA-256: an icon's bytes are its hash's, whichever board or add-on gave them.
+fn icons() -> &'static Mutex<HashMap<String, Value>> {
+    static ICONS: OnceLock<Mutex<HashMap<String, Value>>> = OnceLock::new();
+    ICONS.get_or_init(Mutex::default)
+}
+
+/// The board's `addon.icon` answer, taken only when its bytes have the hash it names and pass HeliOS's icon rules
+/// (the board checked them at install; the UI draws only what is checked here too).
+fn checked_icon(addon: &str, answer: &Value) -> Result<Value, String> {
+    use base64::Engine as _;
+    let text = |key: &str| {
+        answer[key]
+            .as_str()
+            .ok_or_else(|| format!("{addon}'s icon: the board's answer has no {key}"))
+    };
+    let (kind, hash, data) = (text("type")?, text("sha256")?, text("data_base64")?);
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map_err(|e| format!("{addon}'s icon is not base64: {e}"))?;
+    let got = package::hex(&package::sha256(&bytes));
+    if got != hash {
+        return Err(format!(
+            "{addon}'s icon does not have the hash the board names ({hash}; its bytes are {got})"
+        ));
+    }
+    let checked = helios_addons::icon::check(&format!("icon.{kind}"), &bytes)?;
+    Ok(json!({ "type": checked, "sha256": hash, "data_base64": data }))
 }
 
 /// How often the board's `addons` topic is looked at: a read of the newest sample Orion already holds here, no

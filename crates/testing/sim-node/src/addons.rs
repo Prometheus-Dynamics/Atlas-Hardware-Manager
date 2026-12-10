@@ -292,10 +292,36 @@ fn spec(name: &str, version: &str) -> Option<Spec> {
     })
 }
 
-/// Builds the package of test add-on `name` at `version`, signed with `seed`, under `dir`.
+/// Builds the package of test add-on `name` at `version`, signed with `seed`, under `dir`, with its icons
+/// ([`crate::addon_icons::of`]).
 fn build(dir: &Path, name: &str, version: &str, seed: &[u8; 32]) -> Result<Vec<u8>, String> {
+    build_with(
+        dir,
+        name,
+        version,
+        seed,
+        crate::addon_icons::of(name, version),
+    )
+}
+
+/// [`build`] with the icons given: `(manifest key, file name, bytes)`.
+fn build_with(
+    dir: &Path,
+    name: &str,
+    version: &str,
+    seed: &[u8; 32],
+    icons: Vec<(&'static str, &'static str, Vec<u8>)>,
+) -> Result<Vec<u8>, String> {
     use std::os::unix::fs::PermissionsExt;
-    let spec = spec(name, version).ok_or_else(|| format!("no test add-on {name}"))?;
+    let mut spec = spec(name, version).ok_or_else(|| format!("no test add-on {name}"))?;
+    // The icon keys belong to [addon], before the first [[run]].
+    let keys: String = icons
+        .iter()
+        .map(|(key, file, _)| format!("{key} = \"{file}\"\n"))
+        .collect();
+    spec.manifest = spec
+        .manifest
+        .replacen("\n\n[[run]]", &format!("\n{keys}\n[[run]]"), 1);
     let tree = dir.join(format!(".tree-{name}-{version}"));
     let _ = fs::remove_dir_all(&tree);
     fs::create_dir_all(tree.join("bin")).map_err(|e| e.to_string())?;
@@ -308,6 +334,9 @@ fn build(dir: &Path, name: &str, version: &str, seed: &[u8; 32]) -> Result<Vec<u
     let mut members = vec![("addon.toml", spec.manifest.into_bytes())];
     if let Some(page) = spec.page {
         members.push(("page.toml", page.as_bytes().to_vec()));
+    }
+    for (_, file, bytes) in icons {
+        members.push((file, bytes));
     }
     let built =
         package::build(spec.name, version, &members, &tree, seed).map_err(|e| e.to_string());
@@ -322,6 +351,7 @@ fn build(dir: &Path, name: &str, version: &str, seed: &[u8; 32]) -> Result<Vec<u
 /// - `older`: `every-part` 0.1.0, older than the installed one;
 /// - `tampered`: `tag-logger` with one byte of its payload changed after signing;
 /// - `untrusted`: `tag-logger` signed with a key the board does not trust;
+/// - `icon-refused`: `tag-logger` 0.1.0 whose icon has bytes after its PNG end;
 /// - `not-a-package`: a text file.
 ///
 /// # Errors
@@ -355,6 +385,16 @@ pub fn package_file(kind: &str, dir: &Path) -> Result<PathBuf, String> {
         "untrusted" => (
             "tag-logger-0.1.0-untrusted.addon",
             build(dir, "tag-logger", "0.1.0", &UNTRUSTED_SEED)?,
+        ),
+        "icon-refused" => (
+            "tag-logger-0.1.0-icon.addon",
+            build_with(
+                dir,
+                "tag-logger",
+                "0.1.0",
+                &SEED,
+                vec![("icon", "icon.png", crate::addon_icons::after_iend())],
+            )?,
         ),
         "not-a-package" => ("notes.addon", b"not an add-on\n".to_vec()),
         other => return Err(format!("no test package {other}")),
@@ -819,6 +859,31 @@ mod tests {
             .iter()
             .find(|item| item["name"] == name)
             .unwrap_or_else(|| panic!("{name} is not in {list}"))
+    }
+
+    /// Each add-on's icons are listed by hash and served; one without an icon is refused in the board's words.
+    #[test]
+    fn the_icons_are_listed_by_hash_and_served_by_the_board() {
+        let (_dir, mut addons) = store();
+        let list = addons.call("addon.list", &json!({})).unwrap();
+        let every = item(&list, "every-part");
+        assert_eq!(every["icon"]["type"], "svg", "{every}");
+        assert_eq!(every["icon_dark"]["type"], "svg", "{every}");
+        let own = item(&list, "own-ui");
+        assert_eq!(own["icon"]["type"], "png", "{own}");
+        assert!(own["icon_dark"].is_null(), "{own}");
+        assert!(item(&list, "keys-only")["icon"].is_null());
+        let dark = addons
+            .call(
+                "addon.icon",
+                &json!({ "name": "every-part", "variant": "dark" }),
+            )
+            .unwrap();
+        assert_eq!(dark["sha256"], every["icon_dark"]["sha256"]);
+        let none = addons
+            .call("addon.icon", &json!({ "name": "keys-only" }))
+            .unwrap_err();
+        assert!(none.contains("has no light icon"), "{none}");
     }
 
     /// The six test add-ons install, each in the case it stands for.

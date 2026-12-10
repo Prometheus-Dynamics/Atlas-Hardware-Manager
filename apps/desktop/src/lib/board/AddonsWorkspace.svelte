@@ -11,6 +11,7 @@
   import Icon from "../ui/Icon.svelte";
   import Notice from "../ui/Notice.svelte";
   import StudioControl from "../ui/StudioControl.svelte";
+  import AddonIcon, { type IconRef } from "./AddonIcon.svelte";
   import AddonPage from "./AddonPage.svelte";
 
   type Interface = { name: string; range: string; offered?: string | null; met: boolean };
@@ -29,6 +30,8 @@
     interfaces?: Interface[];
     claims?: Claim[];
     warnings?: string[];
+    icon?: IconRef;
+    icon_dark?: IconRef;
   };
   type Decl = { name: string; args: { name: string; type: string; default?: unknown }[]; ok: string; policy: string };
   type Described = { name: string; page_kind: string; page?: Record<string, unknown> | null; page_sha256?: string | null; calls?: Decl[]; url?: string | null };
@@ -277,6 +280,7 @@
           data-addon={a.name}
           onclick={() => choose(a.name)}
         >
+          <AddonIcon {boardId} addon={a} />
           <span class="aw-name"><b>{a.title || a.name}</b><span class="sub2 mono">{a.version}</span></span>
           <span class="chip {STATE_TONE[a.state] ?? 'off'}" data-addon-state={a.state}>{a.state === "needs_update" ? "Needs update" : (STATE_WORDS[a.state] ?? a.state)}</span>
         </button>
@@ -287,6 +291,7 @@
   <section class="panel aw-entry" data-addon-entry={item?.name ?? ""}>
     {#if item}
       <div class="ph">
+        <AddonIcon {boardId} addon={item} />
         <h2>{item.title || item.name}</h2>
         <span class="chip {STATE_TONE[item.state] ?? 'off'}" data-addon-entry-state={item.state}>{STATE_WORDS[item.state] ?? item.state}</span>
         <span class="grow"></span>
@@ -381,7 +386,12 @@
                 <div class="tr aw-claim" class:warnrow={!c.met} data-addon-claim={c.name}>
                   <span class="mono">{c.name}</span>
                   <span>{c.kind}</span>
-                  <span class="mono" data-addon-claim-value>{c.met ? show(c.value) : c.holder ? `unmet: held by ${c.holder}` : "unmet"}</span>
+                  <span class="mono aw-claim-val" data-addon-claim-value
+                    >{#if !c.met && c.holder && (list ?? []).some((a) => a.name === c.holder)}<AddonIcon
+                        {boardId}
+                        addon={(list ?? []).find((a) => a.name === c.holder)!}
+                      />{/if}{c.met ? show(c.value) : c.holder ? `unmet: held by ${c.holder}` : "unmet"}</span
+                  >
                   <span class="aw-claim-change">
                     {#if !c.met && c.holder}
                       <button
@@ -540,7 +550,8 @@
     min-height: 0;
   }
   .aw-row {
-    grid-template-columns: minmax(0, 1fr) max-content;
+    grid-template-columns: max-content minmax(0, 1fr) max-content;
+    column-gap: 8px;
     width: 100%;
     border: 0;
     border-bottom: 1px solid var(--hairline);
@@ -563,6 +574,11 @@
   }
   .aw .aw-row:not(.sel) {
     background: transparent;
+  }
+  .aw-claim-val {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
   }
   .aw-name {
     display: flex;
