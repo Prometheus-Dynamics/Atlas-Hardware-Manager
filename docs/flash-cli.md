@@ -7,8 +7,30 @@ off read-only. It needs no root and no sudo. Installing the package is the only 
 ## Write an image
 
 ```
-atlas flash --image <file.img | file.img.xz> --board <serial | /dev/disk/by-id/…> [--sha256 <hex>] [--no-restart] [--json]
+atlas flash --image <file.flash | file.img.xz> --board <serial> [--lemnos-flasher <folder>] [--sha256 <hex>] [--no-restart] [--json]
 ```
+
+The whole disk is written through **the Lemnos flasher**: a small system `atlas` starts in the board's RAM, which says
+which kind of board it is for, refuses an image for another kind, writes the disk and verifies it on the board. Its
+folder (`boot.img`, `config.txt`, `bootfiles.bin`) is made by the image's build. `atlas` takes the first of these, and
+refuses before anything is sent when there is none (`crates/board/first-flash/src/folder.rs`):
+
+1. `--lemnos-flasher <folder>`, or `ATLAS_LEMNOS_FLASHER_DIR`;
+2. `lemnos-flasher` beside the image, or beside the folder it is in;
+3. `lemnos-flasher` in `~/.local/share/atlas` (`$XDG_DATA_HOME/atlas`);
+4. `/usr/lib/atlas-hardware-manager/usbboot/lemnos-flasher`.
+
+The app's Flash page looks in the same places, except beside the image, when it starts; with none it shows the board
+and refuses the flash. No Atlas package carries a flasher yet.
+
+### For recovery: the storage gadget
+
+```
+atlas flash --storage-gadget --image <file.img | file.img.xz> --board <serial | /dev/disk/by-id/…> [--wipe] [--boot-files <folder>]
+```
+
+**No board check is made**: none of our code runs on the board, so an image for another board is written all the same.
+Only `--storage-gadget` chooses it; `--wipe`, `--boot-files` and a by-id disk name are refused without it.
 
 1. The user holds the board's boot button and plugs it in, so it shows as a USB boot ROM.
 2. `atlas` boots the ROM into the storage gadget, Raspberry Pi's `mass-storage-gadget64`. Its files come from
@@ -59,8 +81,7 @@ boot (its boot ROM or its storage gadget) on this computer. `crates/tools/cli/sr
   with another key, is refused (exit 3) and nothing is written. The LED ring is dark while the install and the trial
   run, and put back after (below).
 - **The whole disk.** A board in USB boot, one that answers as the Lemnos flasher, a running board of another product
-  than the image's (unless `--keep-data`), and any board with `--fresh`, takes the first flash above (or the Lemnos
-  flasher's). A `.flash` image is the whole disk, its data partition included: what the eMMC held is replaced, `/data` and the Orion
+  than the image's (unless `--keep-data`), and any board with `--fresh`, takes the first flash above. A `.flash` image is the whole disk, its data partition included: what the eMMC held is replaced, `/data` and the Orion
   identity with it. One line says so before the write, naming the slot the board runs and its key's fingerprint when it
   answered. Nothing asks. A running board is restarted into its boot ROM first (`atlas usb-boot`), and `atlas` waits up
   to 90 s for it there.
@@ -68,6 +89,15 @@ boot (its boot ROM or its storage gadget) on this computer. `crates/tools/cli/sr
   `--fresh` does not lift it. And a board that leaves out a fact the whole disk would follow from: no answer, no
   serial, no state, no board, or no `system.slots` in what it offers. A missing fact never chooses the whole disk; the
   table in `flash_choice.rs` has each fact, with a test. `--fresh` lifts it, except for the serial and the board.
+
+Whether the image is for the board, when the board is in USB boot:
+
+- **The Lemnos flasher** says which kind of board it is (`family`, its board file's `[board] id`). Atlas sends nothing
+  until it has, and refuses when the image is for another kind; the flasher refuses such an image itself too. But that
+  is the board the flasher was built for, not the one it runs on: started on another board with the same chip, it still
+  says its own. **Not covered yet**; Lemnos is to have the flasher prove it by the board's own chips (2026-12-10).
+- **The storage gadget** says nothing about the board, so there **nothing checks it**. That is why only
+  `--storage-gadget` chooses it.
 
 ## The LED ring dark during board work
 

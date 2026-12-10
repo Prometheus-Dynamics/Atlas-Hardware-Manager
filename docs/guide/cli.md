@@ -55,22 +55,20 @@ Lists every board currently in USB boot ROM or exposing its storage gadget, with
 ### Flash an image (`atlas flash`)
 
 ```bash
-# Standard storage-gadget flash (auto-selects when one board is in USB boot)
-atlas flash --image <file.flash | file.img.xz | file.img> [--device <serial | by-id>] [--sha256 <hex>] [--no-restart] [--json]
+# Through the Lemnos flasher, which checks that the image is for the board (picks the one board in USB boot)
+atlas flash --image <file.flash | file.img.xz> [--device <serial>] [--lemnos-flasher <folder>] [--sha256 <hex>] [--no-restart] [--json]
 
-# Opt-in full eMMC wipe past a compact image (default is off)
-atlas flash --image <file.flash> --device <serial> --wipe
-
-# End-to-end D6 Lemnos RAM flasher over Orion (system.flash/1)
-atlas flash --image <file.flash> --device <serial> --lemnos-flasher <boot-set-dir>
+# Recovery only: through the storage gadget. No check that the image is for the board
+atlas flash --storage-gadget --image <file> --device <serial | by-id> [--wipe]
 ```
 
 Key safety guarantees:
+- The Lemnos flasher's folder is looked for beside the image, in `~/.local/share/atlas` and in the installed package; with none the flash is refused (see [flash-cli.md](../flash-cli.md)).
 - `/dev/sdX` paths are refused; only a verified USB port + matching serial + catalog gadget ID is accepted.
 - Mounted or non-removable disks are refused before writing a single byte.
 - `.xz` / `.flash` images stream-decode during write and are verified by full read-back SHA-256.
 - **No automatic backup:** `atlas flash` never writes a backup unless you explicitly run `--backup-data`.
-- **`--wipe`:** Compact MBR/GPT images skip trailing zero padding (~31 MiB compressed / ~255 MiB raw instead of 14.56 GiB). Pass `--wipe` only when you explicitly want to zero residual eMMC sectors past the image end.
+- **`--wipe`** (with `--storage-gadget`): Compact MBR/GPT images skip trailing zero padding (~31 MiB compressed / ~255 MiB raw instead of 14.56 GiB). Pass `--wipe` only when you explicitly want to zero residual eMMC sectors past the image end.
 
 ### Read-only data backup (`atlas flash --backup-data`)
 

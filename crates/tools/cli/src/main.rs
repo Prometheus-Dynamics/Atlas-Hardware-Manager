@@ -24,10 +24,9 @@ mod linux {
     const USAGE: &str = "usage:
   atlas ls [--gateway <orion-addr>...] [--json]              every board in USB boot or running its storage gadget
                                                             on this computer or behind listed gateways
-  atlas flash --image <file.img[.xz]> [--device <serial | path | by-id>] [--gateway <orion-addr>...] [--sha256 <hex>] [--fresh | --keep-data] [--wipe] [--no-restart] [--json]
+  atlas flash --image <file.img[.xz]> [--device <serial | path | by-id>] [--gateway <orion-addr>...] [--sha256 <hex>] [--fresh | --keep-data] [--lemnos-flasher <folder>] [--no-restart] [--json]
                                                             with no --device: the one board in USB boot flashes; with
-                                                            several, name one with --device; --wipe zeroes residual
-                                                            eMMC past the compact image (off by default). With --device
+                                                            several, name one with --device. With --device
                                                             <serial>, the board's state chooses: a running board of the
                                                             image's board takes the image's slot (its /data stays); a
                                                             board in USB boot, or --fresh, the whole disk; one that
@@ -59,7 +58,6 @@ mod linux {
   <device> for slots, last-boot and rollback is the board's Orion address (orion+tcp://host:port); behind a gateway
   use <gateway>/<port> or serial with --gateway <orion-addr>.
   atlas flash --backup-data <new dir> --board <serial | by-id> [--path /data/<dir>] [--data-label <label> | --data-part <n>] [--json]
-  atlas flash --backup-data <new dir> --board <serial | by-id> [--path /data/<dir>] [--data-label <label> | --data-part <n>] [--json]
   atlas doctor usb [--watch <seconds>]                      why a board does not show on USB: each port's state, the
                                                             kernel's view where this user can read it, and what to do
   atlas console --board <serial> slots|watchdog|uptime       read a running board's state on its gadget's serial
@@ -72,20 +70,25 @@ options:
   --board        the board's boot ROM serial (it is in USB boot), or its storage gadget: the serial, or the
                  /dev/disk/by-id/ link or name of the gadget's disk. Never /dev/sdX. --device is the same.
   --sha256       the SHA-256 of the decoded image; the read-back must equal it
-  --boot-files   a folder of the storage gadget's boot files: the three pinned files as downloaded (boot.img,
+  --boot-files   with --storage-gadget or --backup-data: a folder of the storage gadget's boot files: the three pinned files as downloaded (boot.img,
                  config.txt, bootfiles.bin; checked by SHA-256) or an unpacked set (default: ATLAS_USBBOOT_DIR,
                  else Raspberry Pi's pinned set, fetched on the first flash into $XDG_CACHE_HOME/atlas/usbboot,
                  ~/.cache/atlas/usbboot when XDG_CACHE_HOME is unset)
   --lemnos-flasher
-                 a folder holding the Lemnos RAM flasher boot set (bootfiles.bin, boot.img, config.txt); flashes
-                 end-to-end over Orion through system.flash/1 (or set ATLAS_LEMNOS_FLASHER_DIR)
+                 the folder of the Lemnos flasher (boot.img, config.txt, bootfiles.bin), which writes the whole disk
+                 and first checks that the image is for the board. Default: ATLAS_LEMNOS_FLASHER_DIR, else the folder
+                 lemnos-flasher beside the image or its folder, in ~/.local/share/atlas, or in
+                 /usr/lib/atlas-hardware-manager/usbboot; with none of them the whole disk is refused
+  --storage-gadget
+                 for recovery: write the whole disk through Raspberry Pi's storage gadget instead. NO BOARD CHECK IS
+                 MADE: it runs none of our code on the board, so an image for another board is written all the same
   --fresh        write the whole disk even to a running board that could take the slot: the board restarts into
                  its boot ROM first; its data partition (/data) and its Orion identity are replaced (said, not asked).
                  A running board of another product than the image's takes the whole disk without it: a slot would
                  keep one product's data under another's
   --keep-data    install the slot on a running board even when it runs another product than the image's, keeping
                  its data partition (/data) under the new product
-  --wipe         opt-in full-disk wipe: zero all residual eMMC bytes past the written compact image (default: off)
+  --wipe         with --storage-gadget: zero all residual eMMC bytes past the written compact image (default: off)
   --path         with --backup-data: what to copy (default /data: all of it)
   --data-label   with --backup-data: the data filesystem's ext4 label (default lemnos-data)
   --data-part    with --backup-data: the data partition's number, in place of the label
@@ -95,7 +98,10 @@ options:
     #[derive(Debug)]
     struct Args {
         options: Options,
+        /// The Lemnos flasher named on the command line or in the environment.
         lemnos_flasher: Option<PathBuf>,
+        /// The whole disk through the storage gadget instead, which checks nothing about the board (`--storage-gadget`).
+        storage_gadget: bool,
         gateways: Vec<String>,
         json: bool,
         fresh: bool,
@@ -114,7 +120,7 @@ options:
         let (mut path, mut label, mut part, mut timeout) = (None, None, None, None);
         let mut gateways: Vec<String> = Vec::new();
         let (mut restart, mut wipe, mut json, mut fresh) = (true, false, false, false);
-        let mut keep_data = false;
+        let (mut keep_data, mut storage_gadget) = (false, false);
         while let Some(arg) = it.next() {
             let mut value = || {
                 it.next()
@@ -147,6 +153,7 @@ options:
                 }
                 "--no-restart" => restart = false,
                 "--wipe" => wipe = true,
+                "--storage-gadget" => storage_gadget = true,
                 "--fresh" => fresh = true,
                 "--keep-data" => keep_data = true,
                 "--json" => json = true,
@@ -157,21 +164,32 @@ options:
         if fresh && keep_data {
             return Err("give --fresh (the whole disk, /data replaced) or --keep-data (the slot over /data), not both".into());
         }
-        if lemnos_flasher.is_some() && boot_files.is_some() {
-            return Err("give --lemnos-flasher or --boot-files, not both".into());
+        if lemnos_flasher.is_some() && storage_gadget {
+            return Err("give --lemnos-flasher or --storage-gadget, not both".into());
+        }
+        if storage_gadget && dest.is_some() {
+            return Err("--backup-data reads only; it takes no --storage-gadget".into());
+        }
+        if storage_gadget && !gateways.is_empty() {
+            return Err(
+                "--storage-gadget is for a board on this computer's USB, not behind a --gateway"
+                    .into(),
+            );
+        }
+        if boot_files.is_some() && dest.is_none() && !storage_gadget {
+            return Err("--boot-files are the storage gadget's, and an image goes through the Lemnos flasher; --storage-gadget writes through the gadget, with no check that the image is for the board".into());
         }
         if lemnos_flasher.is_some() && dest.is_some() {
             return Err("--lemnos-flasher cannot be combined with --backup-data".into());
         }
-        let lemnos_flasher = if dest.is_none() && boot_files.is_none() {
-            lemnos_flasher
-                .or_else(|| std::env::var_os("ATLAS_LEMNOS_FLASHER_DIR").map(PathBuf::from))
-        } else {
-            None
-        };
-        if wipe && lemnos_flasher.is_some() {
+        let lemnos_flasher = lemnos_flasher.or_else(|| {
+            std::env::var_os(atlas_first_flash::FLASHER_DIR_VAR)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        });
+        if wipe && dest.is_none() && !storage_gadget {
             return Err(
-                "--wipe is not supported with --lemnos-flasher yet (Lemnos system.flash/1 has no whole-disk wipe method); omit --lemnos-flasher to wipe through the storage gadget"
+                "--wipe needs --storage-gadget: the Lemnos flasher cannot wipe past the image yet (system.flash/1 has no such method), and the storage gadget makes no check that the image is for the board"
                     .into(),
             );
         }
@@ -187,6 +205,11 @@ options:
         {
             return Err(format!(
                 "--board {board}: a /dev/sdX name can be any disk; give the board's serial or its /dev/disk/by-id/ link"
+            ));
+        }
+        if flash::is_by_id(&board) && dest.is_none() && !storage_gadget && gateways.is_empty() {
+            return Err(format!(
+                "--board {board} is the storage gadget's disk: give the board's serial, or --storage-gadget to write through it with no check that the image is for the board"
             ));
         }
         let backup = match dest {
@@ -239,6 +262,7 @@ options:
                 gadget_timeout: Duration::from_secs(timeout.unwrap_or(90)),
             },
             lemnos_flasher,
+            storage_gadget,
             gateways,
             json,
             fresh,
@@ -412,7 +436,13 @@ options:
     /// Chooses the way an image goes on the board named by its serial, from the board's state (see `flash_choice`),
     /// and runs the slot install when that is the way. A running board that is to take the whole disk is restarted
     /// into its boot ROM first. A name that is not a board serial (a disk) is left to the whole-disk ways.
-    async fn choose_way(ids: &Ids, options: &Options, fresh: bool, keep_data: bool) -> Next {
+    async fn choose_way(
+        ids: &Ids,
+        options: &Options,
+        fresh: bool,
+        keep_data: bool,
+        no_flasher: Option<&str>,
+    ) -> Next {
         use atlas_cli::boot_rom::{in_boot_rom, wait_boot_rom};
         use atlas_cli::flash_choice::{Seen, Way, choose, replaces_line};
 
@@ -553,6 +583,11 @@ options:
                 Next::Exit(status(code))
             }
             Way::WholeDisk { running, why } => {
+                // Before the board is restarted for it.
+                if let Some(no_flasher) = no_flasher {
+                    eprintln!("atlas: the image goes on as the whole disk ({why}): {no_flasher}");
+                    return Next::Exit(1);
+                }
                 println!("board: {why}: the image goes on as the whole disk");
                 if let Some(line) = replaces_line(&way) {
                     println!("{line}");
@@ -843,6 +878,7 @@ options:
         let Args {
             options,
             lemnos_flasher,
+            storage_gadget,
             gateways,
             json,
             fresh,
@@ -878,7 +914,32 @@ options:
         }
         let host = Host::system();
         let ids = Ids::embedded();
-        let runtime = match if lemnos_flasher.is_some() {
+        // What writes the whole disk: the Lemnos flasher, or with --storage-gadget (and for the read-only copy) none.
+        let flasher = match &options.image {
+            Some(image) if !storage_gadget => atlas_first_flash::find_flasher(
+                lemnos_flasher.as_deref(),
+                &atlas_first_flash::flasher_places(Some(image)),
+            )
+            .map(Some)
+            .map_err(|why| {
+                format!(
+                    "{why}, or in --lemnos-flasher. --storage-gadget writes without it and without that check"
+                )
+            }),
+            _ => Ok(None),
+        };
+        let refuse = |why: &str| {
+            eprintln!("atlas: {why}");
+            if json {
+                println!("{}", json_line(false, &Outcome::default(), Some(why)));
+            }
+            ExitCode::FAILURE
+        };
+        // Known to be the whole disk: refused before the board is looked for.
+        if fresh && let Err(why) = &flasher {
+            return refuse(why);
+        }
+        let runtime = match if matches!(flasher, Ok(Some(_))) {
             tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_all()
@@ -900,15 +961,19 @@ options:
         // it replaces.
         if options.backup.is_none() && !options.board.is_empty() && !flash::is_by_id(&options.board)
         {
-            match runtime.block_on(choose_way(&ids, &options, fresh, keep_data)) {
+            let no_flasher = flasher.as_ref().err().map(String::as_str);
+            match runtime.block_on(choose_way(&ids, &options, fresh, keep_data, no_flasher)) {
                 Next::Exit(code) => return ExitCode::from(code),
                 Next::WholeDisk => {}
             }
         }
-        if options.backup.is_none() && (lemnos_flasher.is_none() || options.board.is_empty()) {
+        let flasher_may_run = matches!(flasher, Ok(Some(_)))
+            && atlas_first_flash::Scheme::built_in()
+                .is_ok_and(|scheme| scheme.peer(&options.board).is_ok());
+        if options.backup.is_none() && !flasher_may_run {
             // Which board: the one named, or the one board in USB boot. Several with none named, or none, refuse here
-            // before a byte is sent (exit 3). With --lemnos-flasher and an explicit --device, skip ls::pick so an
-            // already-running Lemnos flasher on Orion can be reached even after leaving USB boot ROM.
+            // before a byte is sent (exit 3). A board named by its serial that the flasher writes is not picked here,
+            // so a Lemnos flasher already running on it, out of its boot ROM, can be reached over Orion.
             let bus = atlas_usb::NusbBus::new();
             let named = options.board.clone();
             let picked: Result<String, (i32, String)> = runtime.block_on(async {
@@ -937,10 +1002,14 @@ options:
                 }
             }
         }
+        let flasher = match flasher {
+            Ok(flasher) => flasher,
+            Err(why) => return refuse(&why),
+        };
         let mut say = |line: String| println!("{line}");
         let result = runtime.block_on(async {
             let bus = atlas_usb::NusbBus::new();
-            if let Some(boot_set) = lemnos_flasher {
+            if let Some(boot_set) = flasher {
                 let image = options
                     .image
                     .clone()
@@ -1108,16 +1177,15 @@ options:
             assert_eq!(parsed.options.board, "b00a37bc");
             assert_eq!(parsed.options.image, Some(PathBuf::from("/tmp/out.flash")));
 
-            let conflict_boot = parse(&strs(&[
+            let conflict_gadget = parse(&strs(&[
                 "flash",
                 "--lemnos-flasher",
                 "/tmp/boot-set",
-                "--boot-files",
-                "/tmp/usbboot",
+                "--storage-gadget",
                 "--image",
                 "/tmp/out.flash",
             ]));
-            assert!(conflict_boot.is_err());
+            assert!(conflict_gadget.is_err());
 
             let conflict_backup = parse(&strs(&[
                 "flash",
@@ -1150,9 +1218,11 @@ options:
                 "--device",
                 "b00a37bc",
                 "--wipe",
+                "--storage-gadget",
             ]))
             .expect("opt-in --wipe args");
             assert!(wipe_args.options.wipe);
+            assert!(wipe_args.storage_gadget);
 
             let conflict_backup = parse(&strs(&[
                 "flash",
@@ -1167,21 +1237,36 @@ options:
                     .unwrap_err()
                     .contains("cannot be combined with --wipe")
             );
+        }
 
-            let conflict_lemnos = parse(&strs(&[
-                "flash",
-                "--lemnos-flasher",
-                "/tmp/boot-set",
-                "--image",
-                "/tmp/compact.img.xz",
-                "--device",
-                "b00a37bc",
-                "--wipe",
-            ]));
+        /// The storage gadget checks nothing about the board, so nothing but its own flag chooses it: not a wipe, its
+        /// boot files or its disk's name.
+        #[test]
+        fn parse_takes_the_storage_gadget_only_by_its_flag() {
+            let image = ["flash", "--image", "/tmp/out.flash"];
+            let plain = parse(&strs(&image)).expect("an image");
+            assert!(!plain.storage_gadget);
+            for implied in [
+                &["--wipe"][..],
+                &["--boot-files", "/tmp/usbboot"],
+                &[
+                    "--board",
+                    "/dev/disk/by-id/usb-Example_0123456789abcdef-0:0",
+                ],
+            ] {
+                let mut line = strs(&image);
+                line.extend(strs(implied));
+                let why = parse(&line).unwrap_err();
+                assert!(
+                    why.contains("--storage-gadget") && why.contains("no check"),
+                    "{implied:?}: {why}"
+                );
+                line.push("--storage-gadget".into());
+                assert!(parse(&line).expect("by its flag").storage_gadget);
+            }
             assert!(
-                conflict_lemnos
-                    .unwrap_err()
-                    .contains("--wipe is not supported with --lemnos-flasher")
+                USAGE.contains("NO BOARD CHECK IS\n                 MADE"),
+                "the help says it"
             );
         }
     }

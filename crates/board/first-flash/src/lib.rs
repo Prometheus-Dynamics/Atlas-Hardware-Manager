@@ -20,6 +20,7 @@
 
 mod address;
 mod bridge;
+mod folder;
 mod indicator;
 mod orion;
 pub mod wire;
@@ -29,5 +30,8 @@ pub use bridge::{
     BridgeFlash, Bytes, CallError, FLASH_DEVICE, FlasherBoard, INDICATOR_SET, INDICATOR_STATES,
     REBOOT, VERIFY,
 };
+pub use folder::{FLASHER_DIR_VAR, FLASHER_FOLDER, find_flasher, flasher_places};
 pub use indicator::{FLASH_STATES, NO_PROGRESS, Throttle, missing_states, per_mille, set_words};
-pub use orion::{FLASHER_STATE, OrionBoard, OrionFlasher, Reach, SERIAL_FACT, is_flasher_of};
+pub use orion::{
+    FAMILY_FACT, FLASHER_STATE, OrionBoard, OrionFlasher, Reach, SERIAL_FACT, is_flasher_of,
+};

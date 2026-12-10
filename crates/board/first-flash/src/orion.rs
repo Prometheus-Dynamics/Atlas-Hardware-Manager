@@ -16,6 +16,9 @@ use crate::bridge::{BridgeFlash, Bytes, CallError, FlasherBoard};
 pub const FLASHER_STATE: &str = "flasher";
 /// The hello fact that names the board (Lemnos's identity, `system.identity/1`).
 pub const SERIAL_FACT: &str = "serial";
+/// The hello fact that says which kind of board it is: the board file's `[board] id`, which an image names too
+/// (Lemnos `docs/identity.md`).
+pub const FAMILY_FACT: &str = "family";
 /// Orion's field type number for text.
 const TEXT: u8 = 4;
 
@@ -216,8 +219,9 @@ fn serial_matches(reported: &str, wanted: &str) -> bool {
         && reported[reported.len() - 8..].eq_ignore_ascii_case(wanted)
 }
 
-/// Whether a node's hello makes it `target`'s flasher. Another board is refused (it does not change by waiting); a
-/// node not yet in the flasher state is waited for.
+/// Whether a node's hello makes it `target`'s flasher. Another board, or a flasher for another kind of board than the
+/// image's, is refused (it does not change by waiting); a node not yet in the flasher state, or one that has not said
+/// its kind, is waited for. So nothing is sent to a flasher that has not said the image is for it.
 ///
 /// # Errors
 ///
@@ -225,6 +229,7 @@ fn serial_matches(reported: &str, wanted: &str) -> bool {
 pub fn is_flasher_of(
     state: Option<&str>,
     serial: Option<&str>,
+    family: Option<&str>,
     target: &Target,
 ) -> Result<(), StepError> {
     let wanted = target
@@ -245,13 +250,27 @@ pub fn is_flasher_of(
         }
     }
     match state {
-        Some(FLASHER_STATE) => Ok(()),
-        Some(other) => Err(StepError::Again(format!(
-            "board {wanted}'s node is {other}, not the flasher yet"
+        Some(FLASHER_STATE) => {}
+        Some(other) => {
+            return Err(StepError::Again(format!(
+                "board {wanted}'s node is {other}, not the flasher yet"
+            )));
+        }
+        None => {
+            return Err(StepError::Again(format!(
+                "board {wanted}'s node does not say its state; a flasher says {FLASHER_STATE}"
+            )));
+        }
+    }
+    match family.map(str::trim).filter(|family| !family.is_empty()) {
+        Some(family) if family == target.board => Ok(()),
+        Some(family) => Err(StepError::Refused(format!(
+            "the image is for {}; the flasher is a {family}'s: nothing was sent",
+            target.board
         ))),
-        None => Err(StepError::Again(format!(
-            "board {wanted}'s node does not say its state; a flasher says {FLASHER_STATE}"
-        ))),
+        None => Err(StepError::Again(
+            "the flasher has not said which kind of board it is yet".to_owned(),
+        )),
     }
 }
 
@@ -272,7 +291,12 @@ impl<R: Reach> Flasher for OrionFlasher<R> {
                 )));
             }
         };
-        is_flasher_of(node.state(), fact_text(&node, SERIAL_FACT), target)?;
+        is_flasher_of(
+            node.state(),
+            fact_text(&node, SERIAL_FACT),
+            fact_text(&node, FAMILY_FACT),
+            target,
+        )?;
         say(format!(
             "the flasher of board {} answers as {}",
             target.key, node.name
@@ -301,27 +325,66 @@ mod tests {
     #[test]
     fn only_the_target_s_node_in_the_flasher_state_is_taken() {
         assert_eq!(
-            is_flasher_of(Some("flasher"), Some("a317bcbee5226d57"), &target()),
+            is_flasher_of(
+                Some("flasher"),
+                Some("a317bcbee5226d57"),
+                Some("reference"),
+                &target()
+            ),
             Ok(())
         );
         assert_eq!(
-            is_flasher_of(Some("flasher"), Some("A317BCBEE5226D57"), &target()),
+            is_flasher_of(
+                Some("flasher"),
+                Some("A317BCBEE5226D57"),
+                Some("reference"),
+                &target()
+            ),
             Ok(())
         );
         std::assert_matches!(
-            is_flasher_of(Some("flasher"), Some("0123456789abcdef"), &target()),
+            is_flasher_of(
+                Some("flasher"),
+                Some("0123456789abcdef"),
+                Some("reference"),
+                &target()
+            ),
             Err(StepError::Refused(_))
         );
         for state in [Some("running"), Some("recovery"), None] {
             std::assert_matches!(
-                is_flasher_of(state, Some("a317bcbee5226d57"), &target()),
+                is_flasher_of(
+                    state,
+                    Some("a317bcbee5226d57"),
+                    Some("reference"),
+                    &target()
+                ),
                 Err(StepError::Again(_))
             );
         }
         std::assert_matches!(
-            is_flasher_of(Some("flasher"), None, &target()),
+            is_flasher_of(Some("flasher"), None, Some("reference"), &target()),
             Err(StepError::Again(_))
         );
+    }
+
+    #[test]
+    fn a_flasher_of_another_kind_of_board_is_refused_and_one_that_does_not_say_is_waited_for() {
+        let of =
+            |family| is_flasher_of(Some("flasher"), Some("a317bcbee5226d57"), family, &target());
+        assert_eq!(of(Some("reference")), Ok(()));
+        match of(Some("another")) {
+            Err(StepError::Refused(words)) => assert!(
+                words.contains("the image is for reference")
+                    && words.contains("another")
+                    && words.contains("nothing was sent"),
+                "{words}"
+            ),
+            other => panic!("{other:?}"),
+        }
+        for missing in [None, Some(""), Some(" ")] {
+            std::assert_matches!(of(missing), Err(StepError::Again(_)), "{missing:?}");
+        }
     }
 
     #[test]
@@ -333,24 +396,49 @@ mod tests {
             port: "1-4.2".into(),
         };
         assert_eq!(
-            is_flasher_of(Some("flasher"), Some("0708c973b00a37bc"), &rom_target),
+            is_flasher_of(
+                Some("flasher"),
+                Some("0708c973b00a37bc"),
+                Some("reference"),
+                &rom_target
+            ),
             Ok(())
         );
         assert_eq!(
-            is_flasher_of(Some("flasher"), Some("0708C973B00A37BC"), &rom_target),
+            is_flasher_of(
+                Some("flasher"),
+                Some("0708C973B00A37BC"),
+                Some("reference"),
+                &rom_target
+            ),
             Ok(())
         );
         std::assert_matches!(
-            is_flasher_of(Some("flasher"), Some("0708c973deadbeef"), &rom_target),
+            is_flasher_of(
+                Some("flasher"),
+                Some("0708c973deadbeef"),
+                Some("reference"),
+                &rom_target
+            ),
             Err(StepError::Refused(_))
         );
         // Full 16-hex target still refuses a board with a different upper half or shorter serial.
         std::assert_matches!(
-            is_flasher_of(Some("flasher"), Some("00000000e5226d57"), &target()),
+            is_flasher_of(
+                Some("flasher"),
+                Some("00000000e5226d57"),
+                Some("reference"),
+                &target()
+            ),
             Err(StepError::Refused(_))
         );
         std::assert_matches!(
-            is_flasher_of(Some("flasher"), Some("e5226d57"), &target()),
+            is_flasher_of(
+                Some("flasher"),
+                Some("e5226d57"),
+                Some("reference"),
+                &target()
+            ),
             Err(StepError::Refused(_))
         );
     }

@@ -263,6 +263,12 @@ pub async fn run(
             "boot: served; waiting up to {} s for the Lemnos flasher at {peer}",
             options.timeout.as_secs()
         ));
+    } else if let Ok(Some(disk)) = crate::sysfs::for_board(host, &ids.gadgets, None, &options.board)
+    {
+        return Err(format!(
+            "board {} runs its storage gadget (disk {}), not the Lemnos flasher: put it in USB boot again (hold its boot button, plug it in), or give --storage-gadget to write through that with no check that the image is for the board",
+            options.board, disk.name
+        ));
     } else {
         say(format!(
             "boot: no boot ROM for {}; waiting up to {} s for an already-running Lemnos flasher at {peer}",

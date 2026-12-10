@@ -1572,7 +1572,7 @@ grep -Ei "err|fail|timeout" ./triage-q42/atlas-logs/atlas.log | tail -n 30`,
     <thead><tr><th>Command</th><th>Purpose &amp; Key Flags</th></tr></thead>
     <tbody>
       <tr><td><code>atlas ls</code></td><td>Discover all Orion nodes, USB bootloader devices, and controllers. Flags: <code>--gateway &lt;addr&gt;</code>, <code>--json</code>.</td></tr>
-      <tr><td><code>atlas flash</code></td><td>Flash a verified HeliOS image over USB bootloader or OTA. Flags: <code>--image &lt;file.img[.xz]&gt;</code>, <code>--device &lt;serial|path&gt;</code>, <code>--sha256 &lt;hex&gt;</code>, <code>--fresh</code>, <code>--wipe</code>, <code>--no-restart</code>, <code>--backup-data &lt;dir&gt;</code>, <code>--json</code>.</td></tr>
+      <tr><td><code>atlas flash</code></td><td>Flash a verified HeliOS image over USB bootloader or OTA. Flags: <code>--image &lt;file.img[.xz]&gt;</code>, <code>--device &lt;serial|path&gt;</code>, <code>--sha256 &lt;hex&gt;</code>, <code>--fresh</code>, <code>--lemnos-flasher &lt;folder&gt;</code>, <code>--no-restart</code>, <code>--backup-data &lt;dir&gt;</code>, <code>--json</code>.</td></tr>
       <tr><td><code>atlas slots &lt;dev&gt;</code></td><td>Manage A/B OS slots: <code>list</code>, <code>install &lt;file&gt;</code>, <code>trial &lt;slot&gt;</code>, <code>confirm &lt;slot&gt;</code>, <code>remove &lt;slot&gt;</code>, <code>rollback</code>.</td></tr>
       <tr><td><code>atlas last-boot &lt;dev&gt;</code></td><td>Query the previous boot outcome, active slot, and any watchdog rollback cause (<code>--json</code>).</td></tr>
       <tr><td><code>atlas rollback &lt;dev&gt;</code></td><td>Immediately arm rollback to the alternate healthy slot and reboot (<code>--json</code>).</td></tr>
@@ -1616,7 +1616,7 @@ atlas flash --backup-data ./pit-backup-raze-front --device raze-front
 # Reboot a running Raze straight into USB bootloader mode remotely
 atlas usb-boot raze-front
 
-# Perform a verified USB bootloader flash (preserves /data unless --wipe is passed)
+# Flash the board: a running one keeps /data; one in USB boot (or with --fresh) is replaced whole, /data included
 atlas flash --image helios-raze-2027.1.img.xz --device raze-front`,
             },
             {

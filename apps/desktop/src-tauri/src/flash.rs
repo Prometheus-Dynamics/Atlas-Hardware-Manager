@@ -15,9 +15,9 @@
 //! - **Rockchip** has its loader ([`RockchipRom`]: DDR init, the usbplug, the readiness check and
 //!   the board's own report) and no storage gadget or flasher image in this build: the flow is
 //!   refused at step 4 in words ([`NoGadget`]). Nothing is written to a Rockchip board here.
-//! - **A storage-gadget family** (`atlas-gadget-flash`, the way `atlas flash` has flashed boards)
-//!   boots the board's storage gadget, writes the image to its disk and reads it back whole,
-//!   restarts the board and watches its first boot for the slot just written.
+//! - **A Lemnos flasher family** ([`LemnosRom`]) starts the Lemnos flasher in the board's RAM, which checks the image
+//!   is for its board, writes it and verifies it; the first boot is then watched for the slot just written. With no
+//!   flasher on this computer the flash is refused before anything is sent ([`NoFlasherRom`]).
 //! - **A removable disk** is written by a [`DiskWriter`]: `atlas-disk`'s verified, resumable write
 //!   through its `Platform` seam ([`PlatformWriter`]), or, on a real computer, the privileged
 //!   helper ([`HelperWriter`], `atlas-helper`), which checks the disk again itself.
@@ -43,7 +43,7 @@ use atlas_flash_flow::{
     self as flow, Control, Flow, FlowEnd, FlowEndView, FlowView, ImagePlan, Loaded, StepError,
     StepKey, StepState, Stream, Target,
 };
-use atlas_gadget_flash::{GadgetFlash, GadgetHost, NoGadget};
+use atlas_gadget_flash::NoGadget;
 use atlas_image::SignatureState;
 use atlas_jobs::{Backoff, DeviceClaim, Event, JobId, JobKind, JobRecord, JobStatus, Jobs};
 use atlas_rockchip::loader::{EntryKind, Loader};
@@ -249,74 +249,96 @@ fn step_error(error: DriverError) -> StepError {
     }
 }
 
-/// A family that flashes the storage-gadget way (`atlas-gadget-flash`): its boot ROM boots the
-/// board's storage gadget, the gadget's disk is written and read back whole, and the board's first
-/// boot is watched for the slot just written. The computer it runs on is its [`GadgetHost`].
-pub struct GadgetRom<H> {
-    host: Arc<H>,
-    loader: String,
-    flasher: String,
-    /// How long one try waits for the gadget, or for the board to come back, and how often it
-    /// looks.
-    wait: Duration,
-    look: Duration,
+/// A family whose boards are flashed through the Lemnos flasher, on a computer that has none: the flash is refused at
+/// step 3, before anything is sent to the board, in the words that say where to get one. Nothing else writes the
+/// board's disk instead, because nothing else checks that the image is for the board.
+#[derive(Debug)]
+pub struct NoFlasherRom {
+    family: String,
+    label: String,
+    why: String,
 }
 
-impl<H> std::fmt::Debug for GadgetRom<H> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GadgetRom")
-            .field("wait", &self.wait)
-            .finish_non_exhaustive()
-    }
-}
-
-impl<H: GadgetHost> GadgetRom<H> {
-    /// The family of `host`, with the page's words for what its loader sends and what writes the
-    /// image.
+impl NoFlasherRom {
     #[must_use]
-    pub fn new(
-        host: Arc<H>,
-        loader: String,
-        flasher: String,
-        wait: Duration,
-        look: Duration,
-    ) -> Self {
+    pub fn new(family: &str, label: &str, why: String) -> Self {
         Self {
-            host,
-            loader,
-            flasher,
-            wait,
-            look,
+            family: family.to_owned(),
+            label: label.to_owned(),
+            why,
         }
     }
+
+    fn refused<T>(&self) -> Result<T, StepError> {
+        Err(StepError::Refused(self.why.clone()))
+    }
 }
 
-impl<H: GadgetHost> BootRom for GadgetRom<H> {
+impl BootRom for NoFlasherRom {
     fn family(&self) -> &str {
-        self.host.family()
+        &self.family
     }
 
     fn label(&self) -> &str {
-        self.host.label()
+        &self.label
     }
 
     fn loader(&self) -> String {
-        self.loader.clone()
+        self.why.clone()
     }
 
     fn flasher(&self) -> Option<String> {
-        Some(self.flasher.clone())
+        None
     }
 
-    /// Fresh seams for each flash: what one flash learnt (that it booted the board, when it
-    /// restarted it) is not carried into the next.
+    fn note(&self) -> Option<String> {
+        Some(self.why.clone())
+    }
+
     fn seams(self: Arc<Self>, _device: &Identity, _ctx: &FlashContext) -> Seams {
-        let flash = GadgetFlash::with_wait(Arc::clone(&self.host), self.wait, self.look);
         Seams {
-            loader: flash.clone(),
-            flasher: flash.clone(),
-            watch: flash,
+            loader: self.clone(),
+            flasher: self.clone(),
+            watch: self,
         }
+    }
+}
+
+#[async_trait]
+impl flow::Loader for NoFlasherRom {
+    fn family(&self) -> &str {
+        &self.family
+    }
+
+    fn label(&self) -> &str {
+        &self.label
+    }
+
+    async fn load(&self, _target: &Target, _say: &flow::Say<'_>) -> Result<Loaded, StepError> {
+        self.refused()
+    }
+}
+
+#[async_trait]
+impl flow::Flasher for NoFlasherRom {
+    async fn find(
+        &self,
+        _target: &Target,
+        _say: &flow::Say<'_>,
+    ) -> Result<Arc<dyn flow::FirstFlash>, StepError> {
+        self.refused()
+    }
+}
+
+#[async_trait]
+impl flow::SlotWatch for NoFlasherRom {
+    async fn booted(
+        &self,
+        _target: &Target,
+        _slot: &str,
+        _say: &flow::Say<'_>,
+    ) -> Result<String, StepError> {
+        self.refused()
     }
 }
 
@@ -1112,14 +1134,6 @@ impl SeenBoards {
                 )
             })
         })
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl atlas_gadget_linux::host::FirstBoot for SeenBoards {
-    fn running(&self, target: &Target, slot: &str, since: std::time::Instant) -> Option<String> {
-        let serial = target.key.split_once(':').map_or("", |(_, serial)| serial);
-        SeenBoards::running(self, serial, slot, since)
     }
 }
 

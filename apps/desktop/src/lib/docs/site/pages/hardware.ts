@@ -654,24 +654,23 @@ sha256:  4f9a7c2e1b8d30f4a6e21c90b7d14e5f3a8c6b2d10e9f7a4c3b2d1e0f9a8b7c6
 $ atlas flash --image helios-raze-2026.2.0.img.xz \\
   --sha256 4f9a7c2e1b8d30f4a6e21c90b7d14e5f3a8c6b2d10e9f7a4c3b2d1e0f9a8b7c6
 picked board 0123456789abcdef on port 1-3 (RAZE boot ROM)
-stage 1/4: uploading signed RAM flasher... ok (1.8 s)
-stage 2/4: waiting for storage gadget... ready (disk sdb, serial 0123456789abcdef)
+stage 1/4: starting the Lemnos flasher in the board's RAM... ok
+stage 2/4: the flasher is for a raze, and so is the image... ok
 stage 3/4: writing 2147483648 bytes to eMMC... 100%
 stage 4/4: verifying eMMC read-back SHA-256... matched
 restarting board into HeliOS... done (exit 0)`,
             },
             {
               lang: "bash",
-              label: "Backup /data & Factory Rebuild (--fresh --wipe)",
+              label: "Backup /data & Factory Rebuild (--fresh)",
               code: `# 1. Back up /data (calibrations, mounts, pipelines, AI models) before a clean rebuild:
 $ atlas flash --backup-data ./raze-backup-2026-03-14 --board 0123456789abcdef
 copied 42 files from /data (label lemnos-data) -> ./raze-backup-2026-03-14
 manifest written: ./raze-backup-2026-03-14/backup-manifest.json
 
-# 2. Full factory rebuild targeting a specific board serial + zeroing residual sectors:
+# 2. Full factory rebuild of one board, whatever it runs now:
 $ atlas flash --image helios-raze-2026.2.0.img.xz \\
-  --device 0123456789abcdef --fresh --wipe --json
-{"ok":true,"error":null,"disk":"sdb","port":"1-3","gadget_serial":"0123456789abcdef","bytes":2147483648,"wiped_bytes":13421772800,"sha256":"4f9a7c2e...","read_back_sha256":"4f9a7c2e...","restarted":true}`,
+  --device 0123456789abcdef --fresh`,
             },
           ],
         },
