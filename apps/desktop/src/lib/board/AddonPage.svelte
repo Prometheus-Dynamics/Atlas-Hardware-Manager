@@ -323,7 +323,7 @@
       <span class="mono ell" data-addon-part="text">{show(value)}</span>
     {:else}
       <input
-        class="ap-input"
+        class="inp ap-input"
         data-addon-part="text"
         aria-label={String(p["label"] ?? "Text")}
         value={value === null || value === undefined ? "" : String(value)}
@@ -352,7 +352,7 @@
     {@const options = optionsOf(p, row)}
     {@const at = options.findIndex((o) => o.value === (value ?? null))}
     <select
-      class="ap-select"
+      class="sel ap-select"
       data-addon-part="select"
       aria-label={String(p["label"] ?? "Choice")}
       disabled={off || readOnly}

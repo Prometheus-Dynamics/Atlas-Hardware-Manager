@@ -946,6 +946,7 @@
   let journalUnits = $state<string[]>([]);
   let journalError = $state("");
   let journalReading = $state(false);
+  let journalAsked = false;
   let journalCursor: string | null = null;
   let journalFor = "";
   /** Where Older reads from: the oldest page's `older`, null when that page starts at the board's oldest line. */
@@ -960,7 +961,12 @@
   /** Reads the board's journal: the newest lines of the chosen unit (`fresh`), those after the last read, or
    *  (`older`) the page before the oldest the view holds. */
   async function readJournal(fresh: boolean, older = false) {
-    if (!journalOffered || journalReading) return;
+    if (!journalOffered) return;
+    if (journalReading) {
+      // A fresh read is never lost to the one under way: it follows it.
+      if (fresh) journalAsked = true;
+      return;
+    }
     if (older && !journalOlder) return;
     const targetId = id;
     const unit = logUnit === "all" ? "" : logUnit;
@@ -997,25 +1003,35 @@
       logUiError("board.journal", e);
     } finally {
       journalReading = false;
+      if (journalAsked) {
+        journalAsked = false;
+        void readJournal(true);
+      }
     }
   }
 
-  // A fresh read when the Logs page opens on a board that offers its journal, and when the unit changes.
+  /** Whether the journal is on screen: the Logs page, or Overview's Live Board Log. */
+  const journalShown = $derived(journalOffered && (workspace === "logs" || workspace === "overview"));
+  // A fresh read when either opens on a board that offers its journal, and when the unit changes.
   $effect(() => {
-    const key = `${id}|${logUnit}`;
-    if (workspace !== "logs" || !journalOffered) return;
+    const key = `${workspace}|${id}|${logUnit}`;
+    if (!journalShown) {
+      journalFor = "";
+      return;
+    }
     if (journalFor === key) return;
+    const otherBoard = journalFor.split("|")[1] !== id;
     journalFor = key;
-    untrack(() => void readJournal(true));
-  });
-  $effect(() => {
-    if (workspace !== "logs") journalFor = "";
+    untrack(() => {
+      if (otherBoard) journalPages = [];
+      void readJournal(true);
+    });
   });
 
-  /** How often the page asks for the lines after the last it has, while the Logs page shows and is not paused. */
+  /** How often the page asks for the lines after the last it has, while they show and the Logs page is not paused. */
   const JOURNAL_FOLLOW_MS = 2000;
   $effect(() => {
-    if (workspace !== "logs" || !journalOffered || logsPaused) return;
+    if (!journalShown || (workspace === "logs" && logsPaused)) return;
     const timer = setInterval(() => void readJournal(false), JOURNAL_FOLLOW_MS);
     return () => clearInterval(timer);
   });
@@ -1200,6 +1216,13 @@
     }
     return out;
   });
+
+  /** Overview's Live Board Log: what was asked of the board, then its journal from the newest line back. */
+  const overviewLogRows = $derived(
+    journalOffered
+      ? [...liveLogRows.filter((row) => row.isResult), ...liveLogRows.filter((row) => !row.isResult && !row.cut).reverse()]
+      : liveLogRows,
+  );
 
   const shownLogs = $derived.by(() => {
     const base = logsPaused && frozenLogs ? frozenLogs : liveLogRows;
@@ -2161,14 +2184,14 @@
             <section class="panel fill" style="min-height:0">
               <div class="ph">
                 <h2>Live Board Log</h2>
-                <span class="chip neu mono">{liveLogRows.length} events</span>
+                <span class="chip neu mono">{overviewLogRows.length} events</span>
                 <span class="grow"></span>
                 <button type="button" class="btn sm quiet" onclick={() => selectWorkspace("logs")}>
                   <Icon name="log" />Full Log View
                 </button>
               </div>
               <div class="pb log-scroll" style="flex:1;min-height:0">
-                {#each liveLogRows.slice(0, 60) as row (row.key)}
+                {#each overviewLogRows.slice(0, 60) as row (row.key)}
                   <div class="log-ln">
                     <span class="log-time mono">{row.time}</span>
                     {#if row.unit}<span class="unit-tag mono">{row.unit}</span>{/if}
@@ -2176,7 +2199,7 @@
                     <span class="log-msg mono">{row.text}</span>
                   </div>
                 {:else}
-                  <div class="empty-box" style="margin:0">{unread || "No recent board events yet."}</div>
+                  <div class="empty-box" style="margin:0">{unread || journalError || "No recent board events yet."}</div>
                 {/each}
               </div>
             </section>

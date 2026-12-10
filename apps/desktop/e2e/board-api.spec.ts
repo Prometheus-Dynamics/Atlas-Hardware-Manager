@@ -1,5 +1,5 @@
 // The board API over Orion (the simulated helios-api, atlas-sim-node `helios`: the board's `helios-*`
-// resource): the Logs page reads the board's journal, by unit, and follows it; Restart Software asks the
+// resource): Overview and the Logs page read the board's journal, by unit, and follow it; Restart Software asks the
 // board, and the board's journal says so. A board without that resource shows neither.
 import type { Page } from "@playwright/test";
 import { type Bridge, DEMO, SETTLE, demoSettled, expect, expectNoOverflow, test } from "./bridge";
@@ -24,6 +24,12 @@ for (const colorScheme of ["light", "dark"] as const) {
       await openBoard(app, bridge, true);
       const restart = app.locator("[data-software-restart]");
       await expect(restart).toBeVisible(SETTLE);
+
+      // Overview's Live Board Log reads it too, the newest line first, before the Logs page was ever opened.
+      const dash = app.locator('[data-panel="overview-dash"]');
+      await expect(dash).toContainText("helios-api: serving on :5800", SETTLE);
+      await expect(dash.locator(".log-msg").first()).toHaveText(/helios-api: heartbeat \d+/, SETTLE);
+
       await app.locator('[data-ws="system"]').click();
       await app.locator('[data-ws="logs"]').click();
       const logs = app.locator('[data-panel="board-logs"]');
