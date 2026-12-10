@@ -34,36 +34,40 @@ const ANCHOR = {
 };
 
 export const SHOTS: Record<string, Shot> = {
-  open: { seconds: 10, az: [-48, 16], el: [16, 12], radius: [0.26, 0.23], sweep: [1.2, 5.2], lookY: -0.016 },
+  // Version 2: every shot is a whole number of bars at 120 BPM (a bar is 2 s), and the camera keeps moving.
+  open: { seconds: 8, az: [-78, 22], el: [20, 12], radius: [0.31, 0.22], sweep: [0.8, 3.8], lookY: -0.016 },
   lens: {
-    seconds: 4.5,
-    az: [-28, 6],
-    el: [14, 10],
-    radius: [0.17, 0.15],
+    seconds: 2,
+    az: [-36, 2],
+    el: [15, 9],
+    radius: [0.2, 0.15],
     callouts: [
-      { at: ANCHOR.lens, text: "Colour global-shutter camera", sub: "120 fps at 1280 × 800", from: 0.5, side: "left" },
-      { at: ANCHOR.ring, text: "16 addressable LEDs", sub: "status and lamp ring", from: 1.6, side: "right" },
+      { at: ANCHOR.lens, text: "Colour global-shutter camera", sub: "120 fps at 1280 × 800", from: 0.12, side: "left" },
+      { at: ANCHOR.ring, text: "16 addressable LEDs", sub: "status and lamp ring", from: 0.55, side: "right" },
     ],
   },
   ports: {
-    seconds: 4.5,
-    az: [62, 104],
-    el: [12, 18],
-    radius: [0.18, 0.165],
+    seconds: 2,
+    az: [56, 110],
+    el: [10, 20],
+    radius: [0.2, 0.165],
     callouts: [
-      { at: ANCHOR.rj45, text: "Ethernet with passive PoE", sub: "100 Mbps", from: 0.5, side: "left" },
-      { at: ANCHOR.usbc, text: "2× locking USB-C · 1× USB-A", sub: "laptop, power and cameras", from: 1.6, side: "right" },
+      { at: ANCHOR.rj45, text: "Ethernet with passive PoE", sub: "100 Mbps", from: 0.12, side: "left" },
+      { at: ANCHOR.usbc, text: "2× locking USB-C · 1× USB-A", sub: "laptop, power and cameras", from: 0.55, side: "right" },
     ],
   },
   inside: {
-    seconds: 4,
-    az: [18, 52],
-    el: [34, 28],
-    radius: [0.2, 0.185],
+    seconds: 2,
+    az: [12, 60],
+    el: [36, 26],
+    radius: [0.22, 0.185],
     lookY: 0.012,
-    callouts: [{ at: ANCHOR.imu, text: "9-axis IMU inside", sub: "orientation fused with vision", from: 0.4, side: "right" }],
+    callouts: [{ at: ANCHOR.imu, text: "9-axis IMU inside", sub: "orientation fused with vision", from: 0.15, side: "right" }],
   },
-  close: { seconds: 7, az: [-30, 10], el: [14, 12], radius: [0.34, 0.32], shiftX: -0.42, lookY: -0.014 },
+  // The speed figures are drawn on the left; the case turns slowly on the right.
+  race: { seconds: 12, az: [-160, -20], el: [18, 10], radius: [0.36, 0.33], shiftX: 0.44, lookY: -0.014 },
+  npu: { seconds: 6, az: [20, 120], el: [12, 22], radius: [0.34, 0.32], shiftX: 0.44, lookY: -0.014 },
+  close: { seconds: 8, az: [-40, 14], el: [16, 12], radius: [0.36, 0.32], shiftX: -0.42, lookY: -0.014 },
 };
 
 const W = 1920;

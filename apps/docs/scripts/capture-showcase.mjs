@@ -58,7 +58,12 @@ const CSS_H = 810;
 const DSF = 1.5;
 const LAYOUT = { cardX: 160, cardY: 22, cardW: 1600, hdrH: 32, vpW: 1600, vpH: 900 };
 // The showcase moves a little quicker than the walkthroughs (which teach one action each), and holds every result.
-const PACE = { move: 0.9, hold: 0.85 };
+const PACE = { move: 0.62, hold: 0.5 };
+// Version 2 is cut to a beat grid so a track can be laid in: 120 BPM, 4/4, a bar every 2 s. Every section is a whole
+// number of bars and every cut lands on a bar line.
+const BPM = 120;
+const BAR = (60 / BPM) * 4;
+const BARS = { open: 4, hardware: 3, speed: 6, boost: 3, plug: 3, see: 4, where: 3, depth: 2, ai: 2, setup: 2, mount: 2, leds: 1, slots: 1, diag: 1, close: 4 };
 const ACCENT = "#e5484d";
 const SITE = "http://showcase.local";
 
@@ -172,17 +177,15 @@ function titlesFor(shot, t, seconds) {
   if (shot === "open") {
     const o = out(t, seconds - 1.2, 0.9);
     return `<div class="t lockup" style="opacity:${o}">
-      <img src="${SITE}/flame.png" style="opacity:${fade(t, 3.0)}">
-      <h1 style="opacity:${fade(t, 3.6)}">Raze</h1>
-      <p style="opacity:${fade(t, 4.4)}">Vision that just works.</p></div>`;
+      <img src="${SITE}/flame.png" style="opacity:${fade(t, 2.0, 0.2)};transform:scale(${1.25 - 0.25 * fade(t, 2.0, 0.3)})">
+      <h1 style="opacity:${fade(t, 2.5, 0.2)};transform:translateY(${(1 - fade(t, 2.5, 0.3)) * 18}px)">Raze</h1>
+      <p style="opacity:${fade(t, 3.0, 0.3)}">Vision that just works.</p></div>`;
   }
   if (shot === "lens" || shot === "ports" || shot === "inside") {
-    const sec = `<div class="sec" style="opacity:${shot === "lens" ? fade(t, 0.1, 0.4) : 1}">02 · THE HARDWARE</div>`;
-    if (shot !== "inside") return sec;
-    return `${sec}<div class="t head" style="opacity:${fade(t, 0.9, 0.6) * out(t, seconds - 0.4, 0.35)}">
-      <h2>AprilTags at <em>120 fps</em>, every frame</h2>
-      <p>tag + 6-DOF pose in 0.83 ms per 1280 × 800 frame</p></div>`;
+    return `<div class="sec" style="opacity:${shot === "lens" ? fade(t, 0.05, 0.25) : 1}">02 · THE HARDWARE</div>`;
   }
+  if (shot === "race") return raceHtml(t);
+  if (shot === "npu") return npuHtml(t);
   if (shot === "close") {
     return `<div class="shot" style="opacity:${fade(t, 0.4, 0.8)};transform:translateY(${(1 - fade(t, 0.4, 1.0)) * 24}px)"><img src="${SITE}/atlas-shot.jpg"></div>
       <div class="t closing" style="opacity:${fade(t, 1.4, 0.8)}">
@@ -190,6 +193,80 @@ function titlesFor(shot, t, seconds) {
         <p style="opacity:${fade(t, 2.2, 0.8)}">prometheus-dynamics.ca</p></div>`;
   }
   return "";
+}
+
+// The speed race (showcase-CLAIMS.md): AprilTag detection on one core at 1280 x 800, frames a second, the docs'
+// benchmark rows (apps/docs/src/benchmarks.ts). Each race fills one half of the 12 s shot; rows Eidos sends later
+// (OpenCV on the Raze, the controller-class board) are added here as rows.
+const RACES = [
+  {
+    title: "On the Raze · one core · 1280 × 800",
+    rows: [
+      { label: "Raze (Eidos)", fps: 1439.6, ms: 0.69, ours: true },
+      { label: "NAPA v0.6.2 (px 22)", fps: 1210.4, ms: 0.83 },
+      { label: "NAPA v0.6.2 (px 16)", fps: 497.4, ms: 2.01 },
+    ],
+    badge: "2.9× NAPA px 16 · 1.19× px 22",
+  },
+  {
+    title: "Desktop PC · one core · 1280 × 800",
+    rows: [
+      { label: "Eidos", fps: 2860.1, ms: 0.35, ours: true },
+      { label: "NAPA v0.6.2 (px 22)", fps: 2276.2, ms: 0.44 },
+      { label: "OpenCV 4.13", fps: 152.0, ms: 6.58 },
+    ],
+    badge: "18.8× OpenCV",
+  },
+];
+const ease3 = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : 1 - (1 - x) ** 3);
+const num = (v, d = 0) => v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+const PANEL = "position:absolute;left:120px;top:150px;width:860px";
+
+function raceHtml(t) {
+  const half = (BARS.speed * BAR) / 2;
+  const i = t < half ? 0 : 1;
+  const tt = t - i * half;
+  const race = RACES[i];
+  const max = Math.max(...race.rows.map((r) => r.fps));
+  const rows = race.rows
+    .map((r, k) => {
+      const grow = ease3((tt - 0.5 - k * 0.25) / 1.6);
+      const w = (r.fps / max) * 100 * grow;
+      const colour = r.ours ? ACCENT : "#64748b";
+      return `<div style="margin-top:26px;opacity:${fade(tt, 0.3 + k * 0.25, 0.3)}">
+        <div style="display:flex;justify-content:space-between;font:500 26px 'IBM Plex Sans';color:${r.ours ? "#fff" : "#cbd5e1"}">
+          <span>${r.label}</span><span style="font:500 26px 'IBM Plex Mono'">${num(r.fps * grow)} fps</span></div>
+        <div style="margin-top:10px;height:22px;background:rgba(148,163,184,0.12);border-radius:3px">
+          <div style="height:100%;width:${w}%;background:${colour};border-radius:3px;box-shadow:${r.ours ? `0 0 22px ${ACCENT}88` : "none"}"></div></div>
+        <div style="margin-top:6px;font:400 19px 'IBM Plex Mono';color:#94a3b8;opacity:${fade(tt, 2.0 + k * 0.25, 0.3)}">${num(r.ms, 2)} ms a frame</div></div>`;
+    })
+    .join("");
+  const head = i === 0
+    ? `<div style="font:600 54px/1.1 'IBM Plex Sans';color:#fff">AprilTags at <span style="color:${ACCENT}">120 fps</span>, every frame</div>`
+    : `<div style="font:600 54px/1.1 'IBM Plex Sans';color:#fff">Same code, any computer</div>`;
+  const pop = ease3((tt - 3.0) / 0.35);
+  return `<div style="${PANEL};opacity:${fade(t, 0.1, 0.3) * out(t, BARS.speed * BAR - 0.25, 0.25)}">${head}
+    <div style="margin-top:10px;font:500 24px 'IBM Plex Mono';color:#94a3b8;letter-spacing:0.04em">${race.title}</div>${rows}
+    <div style="margin-top:34px;display:inline-block;padding:10px 18px;border:1px solid ${ACCENT};border-radius:4px;font:600 30px 'IBM Plex Sans';color:#fff;background:rgba(229,72,77,0.16);opacity:${pop};transform:scale(${0.85 + 0.15 * pop})">${race.badge}</div></div>`;
+}
+
+// The plug-in accelerator on Raze #2 (coord/log.md 2026-12-09, lines 832 and 840): the same classifier at the
+// camera's 120 fps, 1.87 ms a frame against 20.97 ms on the CPU, board CPU 37.9 % on the CPU, 18.8 % with it.
+function npuHtml(t) {
+  const fps = Math.round(120 * ease3((t - 0.4) / 1.1));
+  const bar = (label, ms, k, ours) => {
+    const g = ease3((t - 1.4 - k * 0.3) / 1.0);
+    return `<div style="margin-top:22px;opacity:${fade(t, 1.2 + k * 0.3, 0.3)}">
+      <div style="display:flex;justify-content:space-between;font:500 26px 'IBM Plex Sans';color:${ours ? "#fff" : "#cbd5e1"}"><span>${label}</span>
+      <span style="font:500 26px 'IBM Plex Mono'">${num(ms * g, 2)} ms a frame</span></div>
+      <div style="margin-top:10px;height:22px;background:rgba(148,163,184,0.12);border-radius:3px"><div style="height:100%;width:${(ms / 20.97) * 100 * g}%;background:${ours ? ACCENT : "#64748b"};border-radius:3px"></div></div></div>`;
+  };
+  const cpu = ease3((t - 3.3) / 0.8);
+  return `<div style="${PANEL};opacity:${fade(t, 0.1, 0.3) * out(t, BARS.boost * BAR - 0.25, 0.25)}">
+    <div style="font:600 54px/1.1 'IBM Plex Sans';color:#fff">AI on the plug-in accelerator</div>
+    <div style="margin-top:14px;font:600 120px/1 'IBM Plex Mono';color:${ACCENT}">${fps}<span style="font-size:48px;color:#cbd5e1"> fps</span></div>
+    ${bar("With the accelerator", 1.87, 0, true)}${bar("On the board's CPU", 20.97, 1, false)}
+    <div style="margin-top:30px;font:500 30px 'IBM Plex Sans';color:#e2e8f0;opacity:${cpu}">Board CPU <span style="font-family:'IBM Plex Mono'">37.9 % → <span style="color:${ACCENT}">${num(37.9 - (37.9 - 18.8) * cpu, 1)} %</span></span></div></div>`;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -200,20 +277,24 @@ const clickOpts = (extra = {}) => ({ zoom: 1.42, moveFrames: 22, preHoldFrames: 
 const SECTIONS = [
   { name: "open", kind: "turntable", shots: ["open"] },
   { name: "hardware", kind: "turntable", shots: ["lens", "ports", "inside"] },
+  { name: "speed", kind: "turntable", shots: ["race"] },
+  { name: "boost", kind: "turntable", shots: ["npu"] },
   {
     name: "plug",
     kind: "atlas",
     title: "03 · PLUG IT IN",
     realTime: true,
+    // The board is not plugged in when Atlas opens (atlas-ui-bridge --scene arrive): it is plugged in on camera.
+    scene: "arrive",
     run: async (page, dir, baseUrl) => {
-      // Recording starts as Atlas opens, so the boards are seen arriving in the sidebar.
       await page.goto(`${baseUrl}/#/devices`);
-      await page.waitForSelector("aside.side", { timeout: 15000 });
+      await page.locator(".main").getByText("sc-practice").first().waitFor({ state: "visible", timeout: 15000 });
       await dir.begin(700, 400);
       dir.beat(1, 2, "Plug in a Raze: it shows up in Atlas by itself");
-      await dir.holdFrames(20);
-      await page.locator(".main").getByText("bench-a").first().waitFor({ state: "visible", timeout: 12000 });
-      await dir.holdFrames(50);
+      await dir.holdFrames(24);
+      await simCall(baseUrl, "sim.set_online", { id: DEMO_BOARD_ID, online: true });
+      await page.locator(".main").getByText("bench-a").first().waitFor({ state: "visible", timeout: 15000 });
+      await dir.holdFrames(40);
       const row = page.locator("aside.side a.nav", { hasText: /bench-a/i }).first();
       await dir.focusAndClick(row, "Open the board", clickOpts({ revealFrames: 30 }));
       await page.waitForSelector("[data-imu-viewer] canvas", { timeout: 10000 }).catch(() => {});
@@ -257,23 +338,15 @@ const SECTIONS = [
       await page.waitForTimeout(1200);
       await dir.begin(660, 420);
       const canvas = page.locator('[data-results-pane="field"] canvas').first();
-      dir.beat(1, 3, "The robot on the field, placed from the tags it sees");
+      dir.beat(1, 2, "The robot on the field, placed from the tags it sees");
       await dir.holdFrames(30);
       await dir.dragCanvas(canvas, -180, -30, { moveFrames: 18, dragFrames: 56, afterFrames: 20 });
-      dir.beat(2, 3, "Step through viewpoints: robot, tag, camera");
+      dir.beat(2, 2, "Step through viewpoints: robot, tag, camera");
       for (const [name, label] of [["Robot", "Robot"], ["Tag", "Tag"], ["Camera POV", "Camera"]]) {
         const b = page.locator('[data-workspace="field"] button', { hasText: new RegExp(`^${name}$`) }).first();
         await dir.focusAndClick(b, label, clickOpts({ moveFrames: 16, preHoldFrames: 14, revealFrames: 30 }));
       }
-      await dir.focusAndClick(page.locator('[data-workspace="field"] [data-space="field"]'), "Field", clickOpts({ preHoldFrames: 16, revealFrames: 20 }));
-      dir.beat(3, 3, "Measure anything: it snaps to corners and edges");
-      await dir.focusAndClick(page.locator('[data-workspace="field"] [data-measure-toggle]').first(), "Measure", clickOpts({ revealFrames: 16 }));
-      const cbox = await dir.boxOf(canvas);
-      if (cbox) {
-        await dir.pointClick(cbox.x + cbox.width * 0.35, cbox.y + cbox.height * 0.44, "Point A");
-        await dir.pointClick(cbox.x + cbox.width * 0.59, cbox.y + cbox.height * 0.48, "Point B", { moveFrames: 30 });
-      }
-      await dir.holdFrames(60);
+      await dir.focusAndClick(page.locator('[data-workspace="field"] [data-space="field"]'), "Field", clickOpts({ preHoldFrames: 10, revealFrames: 30 }));
     },
   },
   {
@@ -408,9 +481,12 @@ const SECTIONS = [
   { name: "close", kind: "turntable", shots: ["close"] },
 ];
 
-// The cut: sections in order, each joined to the next by a cross-fade of this many seconds.
-const XFADE = { default: 0.5, quick: 0.3 };
-const QUICK_JOINS = new Set(["depth>ai", "setup>mount", "leds>slots", "slots>diag"]);
+// Calls the simulated world of the bridge at `baseUrl` (as the e2e tests do).
+async function simCall(baseUrl, name, args) {
+  const reply = await (await fetch(`${baseUrl}/call`, { method: "POST", headers: { "Content-Type": "application/json", Origin: baseUrl }, body: JSON.stringify({ name, args }) })).json();
+  if (reply.error !== undefined) throw new Error(`${name}: ${reply.error}`);
+  return reply.ok;
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -496,7 +572,7 @@ async function recordAtlas(browser, studioPage, simBundleJs, section) {
   const dataDir = join(outRoot, "bridge", section.name);
   rmSync(dataDir, { recursive: true, force: true });
   mkdirSync(dataDir, { recursive: true });
-  const bridge = await startBridge(dataDir);
+  const bridge = await startBridge(dataDir, section.scene ?? "demo");
   const ctx = await browser.newContext({ viewport: { width: CSS_W, height: CSS_H }, deviceScaleFactor: DSF, colorScheme: "dark" });
   const page = await ctx.newPage();
   const cdp = await ctx.newCDPSession(page);
@@ -548,27 +624,26 @@ function probeSeconds(mp4) {
   return Number(s.trim());
 }
 
+/** Fits a section to its bars: played up to 1.8 times as fast (never slower), then cut at its last bar line. */
+function onBeat(name) {
+  const src = join(sectionsDir, `${name}.mp4`);
+  const want = BARS[name] * BAR;
+  const have = probeSeconds(src);
+  const speed = Math.min(1.8, Math.max(1, have / want));
+  const outMp4 = join(sectionsDir, `${name}.beat.mp4`);
+  execFileSync("ffmpeg", ["-y", "-v", "error", "-i", src, "-vf", `setpts=PTS/${speed.toFixed(4)},fps=${FPS},tpad=stop_mode=clone:stop_duration=${want}`,
+    "-t", want.toFixed(3), "-c:v", "libx264", "-preset", "medium", "-crf", "12", "-pix_fmt", "yuv420p", outMp4]);
+  return { outMp4, speed, have, want };
+}
+
+/** The cut: each section on its bars, joined by hard cuts on the bar lines. */
 function cut(order) {
-  const inputs = [];
-  const parts = [];
-  let label = "[0:v]";
-  let offset = 0;
-  for (let i = 0; i < order.length; i++) {
-    inputs.push("-i", join(sectionsDir, `${order[i]}.mp4`));
-    const dur = probeSeconds(join(sectionsDir, `${order[i]}.mp4`));
-    if (i === 0) {
-      offset = dur;
-      continue;
-    }
-    const d = QUICK_JOINS.has(`${order[i - 1]}>${order[i]}`) ? XFADE.quick : XFADE.default;
-    offset -= d;
-    const outLabel = `[x${i}]`;
-    parts.push(`${label}[${i}:v]xfade=transition=fade:duration=${d}:offset=${offset.toFixed(3)}${outLabel}`);
-    label = outLabel;
-    offset += dur;
-  }
+  const parts = order.map((n) => ({ n, ...onBeat(n) }));
+  for (const p of parts) console.log(`  ${p.n}: ${p.have.toFixed(1)} s at ${p.speed.toFixed(2)}x -> ${BARS[p.n]} bars (${p.want} s)`);
+  const list = join(sectionsDir, "beat-list.txt");
+  writeFileSync(list, parts.map((p) => `file '${p.outMp4}'`).join("\n"));
   const outMp4 = join(outRoot, "showcase.mp4");
-  execFileSync("ffmpeg", ["-y", "-v", "error", ...inputs, "-filter_complex", parts.join(";"), "-map", label,
+  execFileSync("ffmpeg", ["-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", list,
     "-c:v", "libx264", "-preset", "slow", "-crf", "16", "-profile:v", "high", "-pix_fmt", "yuv420p", "-r", String(FPS),
     "-movflags", "+faststart", "-an", outMp4]);
   return { outMp4, seconds: probeSeconds(outMp4) };
@@ -599,6 +674,7 @@ async function main() {
     await browser.close();
   }
   const order = SECTIONS.map((s) => s.name).filter((n) => existsSync(join(sectionsDir, `${n}.mp4`)));
+  console.log(`beat grid: ${BPM} BPM, a bar every ${BAR} s`);
   const { outMp4, seconds } = cut(order);
   copyFileSync(join(__dirname, "showcase-CLAIMS.md"), join(outRoot, "CLAIMS.md"));
   console.log(`showcase: ${outMp4} (${seconds.toFixed(1)} s, sections ${order.join(", ")})`);

@@ -89,6 +89,9 @@ pub enum Scene {
     /// The demo, with the running board a plain Orion node: no Lemnos, so no slots, readings
     /// or actions of a board.
     Plain,
+    /// The demo with the running board not plugged in yet: it arrives on `sim.set_online` (the
+    /// showcase video shows a board arriving in the list, not already listed).
+    Arrive,
 }
 
 impl Scene {
@@ -98,6 +101,7 @@ impl Scene {
         match word {
             "empty" => Self::Empty,
             "plain" => Self::Plain,
+            "arrive" => Self::Arrive,
             _ => Self::Demo,
         }
     }
@@ -971,6 +975,13 @@ impl World {
                 mcus,
             }),
         };
+        // Unplugged before anything has scanned it: it is never listed until it is plugged in.
+        if scene == Scene::Arrive {
+            let node_id = world.inner.node_id.clone();
+            if let Err(error) = world.set_online(&node_id, false) {
+                problems.push(format!("the simulated node: {error}"));
+            }
+        }
         (world, problems)
     }
 

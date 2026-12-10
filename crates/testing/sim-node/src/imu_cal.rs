@@ -47,7 +47,8 @@ const EARTH: [f64; 3] = [18.0e-6, 0.0, -48.0e-6];
 /// How long a full slow turn through every direction takes.
 pub const TURN: Duration = Duration::from_secs(24);
 /// The unit-settings file the board keeps the calibration in (named by `get`).
-const FILE: &str = "/data/board/unit-settings.toml";
+// board: HeliOS 57f10d20 devices/boards/raze/lemnos-board.toml:36 (`unit_settings`)
+const FILE: &str = "/data/board/lemnos/unit-settings.toml";
 
 /// What the simulated board is doing.
 #[derive(Debug, Clone, Copy, PartialEq)]

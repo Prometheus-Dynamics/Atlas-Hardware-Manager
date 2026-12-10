@@ -81,11 +81,11 @@ export function buildSimFrcBundle() {
   return js;
 }
 
-export function startBridge(dataDir) {
+export function startBridge(dataDir, scene = "demo") {
   return new Promise((resolveReady, rejectReady) => {
     const child = spawn(
       bridgeBin,
-      ["--dist", distDir, "--scene", "demo", "--port", "0", "--data", dataDir],
+      ["--dist", distDir, "--scene", scene, "--port", "0", "--data", dataDir],
       { stdio: ["ignore", "pipe", "pipe"] },
     );
     let buf = "";
