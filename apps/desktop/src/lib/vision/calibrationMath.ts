@@ -119,7 +119,7 @@ export function exportCalibration(
 ): { content: string; filename: string } | { error: string } {
   const slug = (meta.camera || "camera").replace(/[^a-z0-9._-]+/gi, "_");
   const size = `${c.width}x${c.height}`;
-  const camera = [c.fx, 0, c.cx, 0, c.fy, c.cy, 0, 0, 1];
+  const camera = [c.fx, num(c.raw.skew) ?? 0, c.cx, 0, c.fy, c.cy, 0, 0, 1];
   const coeffs = coefficientList(c).map((x) => x.value);
   if (fmt === "eidos") {
     return { content: JSON.stringify(c.raw, null, 2), filename: `${slug}-${size}.eidos.json` };
@@ -137,15 +137,14 @@ export function exportCalibration(
     if (typeof meta.rmsPx === "number") doc.avg_reprojection_error = meta.rmsPx;
     return { content: JSON.stringify(doc, null, 2), filename: `${slug}-${size}.opencv.json` };
   }
-  if (c.lens === "fisheye") {
-    return { error: "PhotonVision takes OpenCV's pinhole model only, and this calibration is fisheye: export it as OpenCV or Eidos." };
-  }
   // PhotonVision's CameraCalibrationCoefficients fields (resolution, and its JsonMat form of the camera matrix and the
-  // distortion coefficients, type 6 = CV_64F), as the page this replaced wrote them.
+  // distortion coefficients, type 6 = CV_64F), and the lens model it names them by (CameraLensModel). A fisheye
+  // calibration is LENSMODEL_OPENCV_FISHEYE with k1..k4, as the Raze's own PhotonVision calibrations are.
   const doc = {
     resolution: { width: c.width, height: c.height },
     cameraIntrinsics: { rows: 3, cols: 3, type: 6, data: camera },
     distCoeffs: { rows: 1, cols: coeffs.length, type: 6, data: coeffs },
+    lensmodel: c.lens === "fisheye" ? PV_FISHEYE : PV_PINHOLE,
     calobjectWarp: [],
     ...(typeof meta.rmsPx === "number" ? { meanError: meta.rmsPx } : {}),
   };
@@ -161,12 +160,21 @@ const EIDOS_FIELDS = ["lens", "fx", "fy", "cx", "cy", "skew", "k1", "k2", "k3", 
 const numbers = (v: unknown): number[] | null =>
   Array.isArray(v) && v.every((x) => typeof x === "number" && Number.isFinite(x)) ? (v as number[]) : null;
 
+// PhotonVision's lens models (CameraLensModel). A file without one is OpenCV's pinhole model, as PhotonVision reads it.
+const PV_PINHOLE = "LENSMODEL_OPENCV";
+const PV_FISHEYE = "LENSMODEL_OPENCV_FISHEYE";
+/** The coefficient counts each model's OpenCV call takes and Eidos keeps: pinhole k1,k2,p1,p2[,k3[,k4,k5,k6]]. */
+const COUNTS: Record<Lens, number[]> = { pinhole: [4, 5, 8], fisheye: [4] };
+
 /** A 3 x 3 camera matrix and its coefficients in OpenCV's order as an eidos calibration (the inverse of the export). */
 function fromMatrix(lens: Lens, camera: number[] | null, coeffs: number[] | null): Record<string, unknown> | string {
   if (!camera || camera.length !== 9) return "its camera matrix is not 3 × 3 numbers";
   if (!coeffs) return "its distortion coefficients are not numbers";
   const names = COEFFICIENTS[lens];
-  if (coeffs.length > names.length) return `it has ${coeffs.length} distortion coefficients, and the ${lens} model takes ${names.length}`;
+  if (!COUNTS[lens].includes(coeffs.length)) {
+    const takes = COUNTS[lens].join(", ").replace(/, (\d+)$/, " or $1");
+    return `it has ${coeffs.length} distortion coefficients, and the ${lens} model takes ${takes}`;
+  }
   const out: Record<string, unknown> = { lens, fx: camera[0], fy: camera[4], cx: camera[2], cy: camera[5], skew: camera[1] };
   coeffs.forEach((value, i) => (out[names[i]!] = value));
   return out;
@@ -193,7 +201,10 @@ export function importCalibration(text: string): Imported | { error: string } {
     return { format, ...s, calibration: c };
   };
   if (d.camera_matrix && d.distortion_coefficients) {
-    const lens: Lens = d.distortion_model === "fisheye" ? "fisheye" : "pinhole";
+    // The model name says what the coefficients mean; one Atlas does not know is refused, never read as pinhole.
+    const model = d.distortion_model ?? "plumb_bob";
+    const lens: Lens | null = model === "fisheye" ? "fisheye" : model === "plumb_bob" || model === "rational_polynomial" ? "pinhole" : null;
+    if (!lens) return { error: `This OpenCV file's distortion model is ${JSON.stringify(model)}: Atlas reads plumb_bob, rational_polynomial and fisheye.` };
     const m = d.camera_matrix as Record<string, unknown>;
     const k = d.distortion_coefficients as Record<string, unknown>;
     return pack("opencv", size(d.image_width, d.image_height), fromMatrix(lens, numbers(m?.data), numbers(k?.data)));
@@ -202,7 +213,17 @@ export function importCalibration(text: string): Imported | { error: string } {
     const r = (d.resolution ?? {}) as Record<string, unknown>;
     const m = d.cameraIntrinsics as Record<string, unknown>;
     const k = d.distCoeffs as Record<string, unknown>;
-    return pack("photonvision", size(r.width, r.height), fromMatrix("pinhole", numbers(m?.data), numbers(k?.data)));
+    const model = d.lensmodel ?? PV_PINHOLE;
+    const lens: Lens | null = model === PV_FISHEYE ? "fisheye" : model === PV_PINHOLE ? "pinhole" : null;
+    if (!lens) {
+      return {
+        error:
+          typeof model === "string" && /STERIOGRAPHIC/.test(model)
+            ? `This PhotonVision file is ${model}, an mrcal lens model the board does not fit: recalibrate, or export it from PhotonVision as OpenCV pinhole or fisheye.`
+            : `This PhotonVision file's lens model is ${JSON.stringify(model)}: Atlas reads ${PV_PINHOLE} and ${PV_FISHEYE}.`,
+      };
+    }
+    return pack("photonvision", size(r.width, r.height), fromMatrix(lens, numbers(m?.data), numbers(k?.data)));
   }
   if ("fx" in d && "fy" in d) {
     const c: Record<string, unknown> = {};
