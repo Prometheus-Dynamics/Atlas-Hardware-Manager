@@ -658,6 +658,18 @@ impl SimNode {
         Ok(())
     }
 
+    /// Sets how many tags the simulated pipeline finds per frame (see [`crate::helios::Tags`]).
+    ///
+    /// # Errors
+    ///
+    /// When no simulated helios-api runs.
+    pub fn set_tags(&self, tags: crate::helios::Tags) -> Result<(), String> {
+        let helios = lock(&self.helios);
+        let helios = helios.as_ref().ok_or("no simulated helios-api runs")?;
+        helios.set_tags(tags);
+        Ok(())
+    }
+
     /// Sets what the simulated board is doing for its IMU (`motion`) and whether it has a magnetometer.
     ///
     /// # Errors

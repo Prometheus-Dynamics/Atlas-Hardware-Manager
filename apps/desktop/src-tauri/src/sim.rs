@@ -1569,6 +1569,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 /// Puts a calibration target in view of the simulated helios-api's camera (`true`) or takes it
                 /// away (atlas-sim-node `calibration`).
                 calibration_target: Option<bool>,
+                /// How many tags the simulated pipeline finds per frame: a number (`3`), or `cycle:<max>` for 0 to
+                /// max and again, one step a second (atlas-sim-node `helios::Tags`).
+                tags: Option<String>,
                 /// What the board is doing for the simulated helios-api's IMU: `still`, `face:+x` … `face:-z`,
                 /// `turn`, `turn-half` or `moving` (atlas-sim-node `imu_cal`).
                 imu_motion: Option<String>,
@@ -1584,6 +1587,16 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                     atlas_sim_node::imu_cal::Motion::parse(words)
                         .ok_or_else(|| CallError(format!("no IMU motion named `{words}`")))?,
                 ),
+                None => None,
+            };
+            let tags = match hook.tags.as_deref() {
+                Some(words) => {
+                    Some(atlas_sim_node::helios::Tags::parse(words).ok_or_else(|| {
+                        CallError(format!(
+                            "no tag count `{words}` (a number up to 16, or cycle:<max>)"
+                        ))
+                    })?)
+                }
                 None => None,
             };
             let styx_fault = match hook.styx_fault.as_deref() {
@@ -1653,6 +1666,8 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                         hook.calibration_target
                             .map_or(Ok(()), |on| node.set_calibration_target(on))
                     });
+                    let helios =
+                        helios.and_then(|()| tags.map_or(Ok(()), |tags| node.set_tags(tags)));
                     let helios = helios.and_then(|()| {
                         if motion.is_some() || hook.imu_mag.is_some() {
                             node.set_imu(motion, hook.imu_mag)

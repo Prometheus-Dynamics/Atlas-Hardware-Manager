@@ -3434,27 +3434,6 @@
     return lo.toUpperCase();
   });
 
-  // Single compact corner FPS / resolution pill text for the unobstructed video canvas
-  const stageRateBadge = $derived.by(() => {
-    if (paused) return naturalRes ? `Paused · ${naturalRes}` : "Paused";
-    const fps =
-      camStatus === "live" && streamFps > 0
-        ? Math.round(streamFps)
-        : isSelectedMlPipe && liveMlFps > 0
-          ? liveMlFps
-          : resultRate !== null && resultRate > 0
-            ? Math.round(resultRate)
-            : estFps;
-    const res =
-      naturalRes ||
-      (liveFrameSize.w > 0 && liveFrameSize.h > 0 && isDetectionsLive
-        ? `${liveFrameSize.w}×${liveFrameSize.h}`
-        : "");
-    if (res && fps > 0) return `${res} · ${fps} fps`;
-    if (fps > 0) return `${fps} fps`;
-    return res || "Standby";
-  });
-
   // Strict per-pipeline modality & per-camera overlay match guards:
   // - AprilTag / fiducial pipeline -> AprilTag SVG only (NEVER ML HUD)
   // - ML pipeline -> ML overlay only (NEVER AprilTag boxes)
@@ -3599,6 +3578,23 @@
     return liveBoardDetections;
   });
 
+
+  // The live output's rows: every tag seen since this pipeline started on this board, in id order. A row stays when a
+  // frame lacks its tag (shown empty), so rows never move while results come and go.
+  let outRowIds = $state<{ id: number; label: string }[]>([]);
+  let outRowsFor = "";
+  $effect(() => {
+    const key = `${boardId}|${activePipe.id}|${isActiveRunning}`;
+    const seen = liveDetections;
+    untrack(() => {
+      let rows = key === outRowsFor ? outRowIds : [];
+      outRowsFor = key;
+      const fresh = seen.filter((d) => !rows.some((r) => r.id === d.id));
+      if (fresh.length > 0) rows = [...rows, ...fresh.map((d) => ({ id: d.id, label: d.label }))].sort((a, b) => a.id - b.id);
+      if (rows !== outRowIds) outRowIds = rows;
+    });
+  });
+  const outRows = $derived(outRowIds.map((r) => ({ ...r, det: liveDetections.find((d) => d.id === r.id) ?? null })));
 
   function selectPipelineById(nextId: string) {
     activePipeId = nextId;
@@ -4845,19 +4841,8 @@
         </button>
 
         <span class="pipe-dot" style="background:{activePipe.color}"></span>
-        <select
-          class="sel pipe-picker"
-          aria-label="Active pipeline"
-          title={activePipe.name}
-          value={activePipe.id}
-          onchange={(e) => selectPipelineById((e.currentTarget as HTMLSelectElement).value)}
-        >
-          {#each pipelines as p (p.id)}
-            <option value={p.id}>
-              {runningPipeIds.includes(p.id) ? "● " : ""}{p.name}
-            </option>
-          {/each}
-        </select>
+        <!-- Pipelines are picked in the left list only (one switcher); this names the one shown. -->
+        <span class="pipe-picker ell" data-pipe-current title={activePipe.name}>{activePipe.name}</span>
 
         {#if isActiveRunning}
           <span class="status-pill live" data-pipeline-status="active">
@@ -5112,23 +5097,6 @@
               <div class="depth-tint-ov" aria-hidden="true"></div>
             {/if}
 
-            <!-- ONE clean compact top-right FPS / resolution pill (single line, zero collision) -->
-            <div class="stage-rate-pill mono" class:live={!paused && (previewStreamLive || camStatus === "live")}>
-              {#if !paused && isDetectionsLive && resultRate !== null && streamFps > 0}
-                <span data-pipeline-rates>camera {Math.round(streamFps)} fps · results {Math.round(resultRate)}/s</span>
-                {#if streamLatencyMs !== null}
-                  <span>·</span>
-                  <span data-stream-latency>{Math.round(streamLatencyMs)} ms</span>
-                {/if}
-              {:else}
-                <span data-stream-fps>{paused ? "Paused" : stageRateBadge}</span>
-                {#if !paused && streamLatencyMs !== null}
-                  <span>·</span>
-                  <span data-stream-latency>{Math.round(streamLatencyMs)} ms</span>
-                {/if}
-              {/if}
-            </div>
-
             {#if previewExpanded}
               <button
                 type="button"
@@ -5139,6 +5107,19 @@
                 <Icon name="sliders" />Controls
               </button>
             {/if}
+          </div>
+          <!-- The rates, under the picture: one fixed row, each chip always there and of one width, so nothing moves. -->
+          <div class="stage-rates" data-stage-rates>
+            <span class="chip mono rate-chip cam" class:warn={paused} class:ok={!paused && streamFps > 0} data-stream-fps>
+              {paused ? "Paused" : streamFps > 0 ? `camera ${Math.round(streamFps)} fps` : "camera — fps"}
+            </span>
+            <span class="chip mono rate-chip res" class:ok={!paused && isDetectionsLive && resultRate !== null} data-result-rate>
+              {!paused && isDetectionsLive && resultRate !== null ? `results ${Math.round(resultRate)}/s` : "results —/s"}
+            </span>
+            <span class="chip mono rate-chip lat" title="From capture on the board to this screen" data-stream-latency>
+              {!paused && streamLatencyMs !== null ? `${Math.round(streamLatencyMs)} ms` : "— ms"}
+            </span>
+            <span class="chip mono rate-chip size faint" data-stream-size>{naturalRes || "—"}</span>
           </div>
         </div>
 
@@ -5239,7 +5220,8 @@
                 </button>
 
                 {#if openSecOutput}
-                  <div class="sec-body">
+                  <div class="sec-body out-body">
+                    <div class="out-fixed" data-live-output>
                     {#if isSelectedMlPipe}
                       {#if liveMlPayload?.classes && liveMlPayload.classes.length > 0}
                         <div class="ml-bar-list" data-ml-classes>
@@ -5277,16 +5259,6 @@
                             : "Start this pipeline to view live classifications or detections."}
                         </div>
                       {/if}
-                      {#if liveMlAccelLabel || liveMlTimingStages.length > 0}
-                        <div class="ml-meta-foot mono" data-ml-timing>
-                          {#if liveMlAccelLabel}
-                            <span class="ml-accel-tag">{liveMlAccelLabel}</span>
-                          {/if}
-                          {#each liveMlTimingStages as st (st.key)}
-                            <span>{st.label} {st.ms < 10 ? st.ms.toFixed(1) : Math.round(st.ms)}ms</span>
-                          {/each}
-                        </div>
-                      {/if}
                     {:else if isSelectedDepthPipe}
                       <div class="sec-empty">
                         Depth stream active on <b>{depthSourceCamera ?? activeCamera?.name ?? activePipe.cameraIds.join(", ")}</b>.
@@ -5296,15 +5268,15 @@
                           <Icon name="cube" />Open 3D &amp; Depth →
                         </button>
                       {/if}
-                    {:else if liveDetections.length > 0}
+                    {:else if outRows.length > 0}
                       <div class="out-det-list">
-                        {#each liveDetections.slice(0, 6) as d (d.id)}
-                          <div class="out-det-row mono">
-                            <b>{d.label}</b>
-                            <span class="faint">{d.distM.toFixed(2)}m</span>
+                        {#each outRows as r (r.id)}
+                          <div class="out-det-row mono" class:gone={!r.det} data-out-row={r.id}>
+                            <b class="out-c-tag ell">{r.label}</b>
+                            <span class="out-c-num faint">{r.det ? `${r.det.distM.toFixed(2)}m` : "—"}</span>
                             <span class="sp"></span>
-                            <span class="faint">{d.yawDeg.toFixed(1)}°</span>
-                            <span class="ok-txt">m:{d.margin.toFixed(0)}</span>
+                            <span class="out-c-num faint">{r.det ? `${r.det.yawDeg.toFixed(1)}°` : "—"}</span>
+                            <span class="out-c-num ok-txt">{r.det ? `m:${r.det.margin.toFixed(0)}` : "—"}</span>
                           </div>
                         {/each}
                       </div>
@@ -5313,9 +5285,20 @@
                         {isActiveRunning ? "No targets currently in view." : "Start pipeline to stream live detections."}
                       </div>
                     {/if}
-                    {#if isActiveRunning}
-                      <div class="ml-meta-foot mono" data-pipeline-timing>
-                        <span>{totalMs.toFixed(1)} ms · {estFps} fps{isHeatmapLive ? " · live" : ""}</span>
+                    </div>
+                    <!-- Always one line, so the box below never moves. -->
+                    {#if isSelectedMlPipe && (liveMlAccelLabel || liveMlTimingStages.length > 0)}
+                      <div class="ml-meta-foot out-foot mono" data-ml-timing>
+                        {#if liveMlAccelLabel}
+                          <span class="ml-accel-tag">{liveMlAccelLabel}</span>
+                        {/if}
+                        {#each liveMlTimingStages as st (st.key)}
+                          <span>{st.label} {st.ms < 10 ? st.ms.toFixed(1) : Math.round(st.ms)}ms</span>
+                        {/each}
+                      </div>
+                    {:else}
+                      <div class="ml-meta-foot out-foot mono" data-pipeline-timing>
+                        <span>{isActiveRunning ? `${totalMs.toFixed(1)} ms · ${estFps} fps${isHeatmapLive ? " · live" : ""}` : "— ms · — fps"}</span>
                       </div>
                     {/if}
                   </div>
@@ -7039,13 +7022,11 @@
     flex-shrink: 0;
   }
   .pipe-picker {
-    height: 26px;
-    min-width: 96px;
-    max-width: 200px;
-    flex: 0 1 196px;
+    min-width: 0;
+    max-width: 220px;
+    flex: 0 1 auto;
     font-weight: 600;
     font-size: 12px;
-    padding: 0 24px 0 8px;
     text-overflow: ellipsis;
     white-space: nowrap;
     overflow: hidden;
@@ -7297,25 +7278,32 @@
     background: radial-gradient(circle at 50% 50%, rgba(6, 182, 212, 0.06) 0%, rgba(14, 116, 144, 0.18) 100%);
     box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.28);
   }
-  .stage-rate-pill {
-    position: absolute;
-    top: 8px;
-    right: 8px;
-    z-index: 8;
-    pointer-events: none;
-    padding: 3px 8px;
-    border-radius: 999px;
-    font-size: 10.5px;
-    font-weight: 600;
-    white-space: nowrap;
-    background: rgba(9, 12, 18, 0.72);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    color: #e2e8f0;
-    backdrop-filter: blur(6px);
+  .stage-rates {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 26px;
+    padding: 0 6px;
+    border-top: 1px solid var(--hairline);
+    overflow: hidden;
   }
-  .stage-rate-pill.live {
-    border-color: rgba(16, 185, 129, 0.42);
-    color: #a7f3d0;
+  .rate-chip {
+    border-radius: 2px;
+    justify-content: center;
+    font-variant-numeric: tabular-nums;
+  }
+  .rate-chip.cam {
+    width: 15ch;
+  }
+  .rate-chip.res {
+    width: 14ch;
+  }
+  .rate-chip.lat {
+    width: 8ch;
+  }
+  .rate-chip.size {
+    width: 11ch;
   }
   .stage-restore-btn {
     position: absolute;
@@ -7521,6 +7509,34 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
+  }
+  /* The live output's box: one height whatever it shows, its own scroll. */
+  .out-fixed {
+    height: 150px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .out-foot {
+    flex-wrap: nowrap;
+    height: 22px;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .out-c-tag {
+    width: 9ch;
+    flex: none;
+  }
+  .out-c-num {
+    flex: none;
+    width: 7ch;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  .out-det-row.gone {
+    opacity: 0.45;
   }
   .out-det-row {
     display: flex;

@@ -160,12 +160,12 @@ for (const colorScheme of ["light", "dark"] as const) {
     test(`Pause stops the picture and every moving figure (${colorScheme})`, async ({ app, bridge }) => {
       await openCameras(app, bridge);
       const ws = app.locator('[data-workspace="pipelines"]');
-      await expect(ws.locator("[data-stream-latency]")).toBeVisible(SETTLE);
+      await expect(ws.locator("[data-stream-latency]")).toHaveText(/^\d+ ms$/, SETTLE);
       await ws.locator("[data-stream-pause]").click();
       await expect(ws.locator("[data-stream-fps]")).toHaveText("Paused");
-      await expect(ws.locator("[data-stream-latency]")).toHaveCount(0);
+      await expect(ws.locator("[data-stream-latency]")).toHaveText("— ms");
       await ws.locator("[data-stream-pause]").click();
-      await expect(ws.locator("[data-stream-latency]")).toBeVisible(SETTLE);
+      await expect(ws.locator("[data-stream-latency]")).toHaveText(/^\d+ ms$/, SETTLE);
     });
   });
 }

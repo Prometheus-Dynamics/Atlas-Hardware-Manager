@@ -136,11 +136,49 @@ test("Pipelines lists the board's stored pipelines, and an activated one shows i
   await expect(workspace).toContainText("2.0 ms · 120 fps · live", SETTLE);
   await expect(workspace).toContainText("1 tag", SETTLE);
   // The camera's rate (its preview frames' capture times) beside the results' own: both 15 a second in the simulation.
-  await expect(workspace.locator("[data-pipeline-rates]")).toHaveText(/^camera 1[3-7] fps · results 15\/s$/, SETTLE);
+  await expect(workspace.locator("[data-stream-fps]")).toHaveText(/^camera 1[3-7] fps$/, SETTLE);
+  await expect(workspace.locator("[data-result-rate]")).toHaveText("results 15/s", SETTLE);
   // The tag is drawn in the frame's own pixels (160 x 120), on the frame it was found on: while the preview names its
   // frames, a result is drawn only over its own frame, so the tag being there means it was paired.
   const overlay = workspace.locator("[data-pipeline-preview-pane] .annot-svg");
   await expect(overlay).toHaveAttribute("viewBox", "0 0 160 120", SETTLE);
   await expect(overlay.locator("polygon")).toHaveCount(1);
   await expectNoOverflow(app);
+});
+
+// While results go from none to many and back (the simulated pipeline's tags cycle 0..4, one step a second), nothing
+// outside the live output moves: the controls under it, the picture and the rates strip keep their boxes, a tag keeps
+// its row in id order once seen, and a frame without it leaves the row empty (2026-12-09 board-page order).
+test("the board page holds still while results go from none to many", async ({ app, bridge }) => {
+  await demoSettled(app);
+  await bridge.call("sim.node", { helios_catalog: 3, styx: true, tags: "cycle:4" });
+  await app.locator("aside.side").getByText(BOARD.name, { exact: true }).click();
+  await app.locator('[data-ws="pipelines"]').click();
+  const stored = app.locator(".pipe-wrap", { has: app.locator(".pipe-name", { hasText: /^sim-apriltag$/ }) });
+  await expect(stored).toBeVisible(SETTLE);
+  await stored.locator(".pipe-item").click();
+  await stored.getByRole("button", { name: "Activate" }).click();
+  await expect(stored.locator(".state-pill.running")).toBeVisible(SETTLE);
+  const ws = app.locator('[data-workspace="pipelines"]');
+  const rows = ws.locator("[data-out-row]");
+  await expect(rows).toHaveCount(4, SETTLE);
+  // One switcher: the left list. The header names the pipeline and picks nothing.
+  await expect(ws.getByRole("combobox", { name: "Active pipeline" })).toHaveCount(0);
+  await expect(ws.locator("[data-pipe-current]")).toHaveText("sim-apriltag");
+  const box = async (selector: string) => {
+    const b = await ws.locator(selector).first().boundingBox();
+    return b && [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)];
+  };
+  const watched = ["[data-pipeline-simple-io] .sec-card:nth-of-type(2)", "[data-live-output]", "[data-pipeline-preview-pane]", "[data-stage-rates]"];
+  const first = await Promise.all(watched.map(box));
+  const counts = new Set<string>();
+  for (let i = 0; i < 25; i++) {
+    expect(await Promise.all(watched.map(box))).toEqual(first);
+    await expect(rows).toHaveCount(4);
+    expect(await rows.evaluateAll((els) => els.map((e) => e.getAttribute("data-out-row")))).toEqual(["7", "8", "9", "10"]);
+    counts.add(String(await rows.locator(":scope:not(.gone)").count()));
+    await app.waitForTimeout(250);
+  }
+  // It saw both ends: no tag in view and all four.
+  expect(counts.has("0") && counts.has("4"), `counts seen: ${[...counts]}`).toBe(true);
 });

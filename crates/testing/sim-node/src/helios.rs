@@ -101,6 +101,53 @@ pub const GRAPHS: [&str; 2] = ["sim-apriltag", "sim-color"];
 pub const STEPS: [(&str, f64); 2] = [("styx.camera", 1200.0), ("eidos.apriltag", 800.0)];
 /// The tag an active simulated pipeline sees.
 pub const TAG_ID: u64 = 7;
+
+/// How many tags each frame's result carries: `Fixed(n)` every frame (1 unless told otherwise), or `Cycle(max)`: 0, 1,
+/// ... `max` and again, one step a second, so a viewer sees results go from none to many and back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tags {
+    Fixed(u32),
+    Cycle(u32),
+}
+
+impl Tags {
+    /// `3` or `cycle:5`.
+    #[must_use]
+    pub fn parse(words: &str) -> Option<Self> {
+        match words.strip_prefix("cycle:") {
+            Some(max) => max.parse().ok().filter(|max| *max <= 16).map(Self::Cycle),
+            None => words.parse().ok().filter(|n| *n <= 16).map(Self::Fixed),
+        }
+    }
+
+    const CYCLE: u32 = 1 << 31;
+
+    fn encode(self) -> u32 {
+        match self {
+            Self::Fixed(n) => n,
+            Self::Cycle(max) => max | Self::CYCLE,
+        }
+    }
+
+    fn decode(bits: u32) -> Self {
+        if bits & Self::CYCLE == 0 {
+            Self::Fixed(bits)
+        } else {
+            Self::Cycle(bits & !Self::CYCLE)
+        }
+    }
+
+    /// The tags in the frame with this sequence number, at `rate_hz` frames a second.
+    fn count_at(self, sequence: u64, rate_hz: f64) -> u32 {
+        match self {
+            Self::Fixed(n) => n,
+            Self::Cycle(max) => {
+                let per_step = rate_hz.round().max(1.0) as u64;
+                ((sequence / per_step) % (u64::from(max) + 1)) as u32
+            }
+        }
+    }
+}
 /// How many catalog nodes a page of the simulated catalog holds.
 pub const CATALOG_PER_PAGE: usize = 2;
 /// How often a new journal line comes.
@@ -172,6 +219,8 @@ struct Journal {
     calibration: crate::calibration::Calibration,
     /// The IMU's sample stream and calibration store, shared with [`SimHelios::set_imu`].
     imu: Arc<Mutex<crate::imu_cal::ImuCal>>,
+    /// How many tags a result carries (see [`Tags`]).
+    tags: Tags,
 }
 
 /// A running pipeline: what `board.pipeline.activate` started (helios-api `pipeline_bridge.rs` `Active`).
@@ -390,6 +439,7 @@ impl Journal {
             hostname: None,
             catalog: Vec::new(),
             active_runs: Vec::new(),
+            tags: Tags::Fixed(1),
             runs: 0,
             calibration: crate::calibration::Calibration::default(),
             imu: Arc::default(),
@@ -534,8 +584,41 @@ impl Journal {
             20.0,
         );
         let r = |v: f64| (v * 100.0).round() / 100.0;
-        let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
-            .map(|(dx, dy)| json!([r(x + dx * side / 2.0), r(y + dy * side / 2.0)]));
+        let sequence = timestamp_ns / period;
+        // The first tag moves across the middle; any more stand in a row above and below it, each a little further.
+        let found: Vec<(u64, f64, f64, f64)> = (0..self.tags.count_at(sequence, rate_hz))
+            .map(|k| {
+                let k = u64::from(k);
+                if k == 0 {
+                    (TAG_ID, x, y, 0.25 * phase.sin())
+                } else {
+                    let slot = k as f64;
+                    let x = f64::from(width) * (0.12 + 0.11 * ((slot - 1.0) % 8.0));
+                    let y = if k % 2 == 0 {
+                        f64::from(height) * 0.8
+                    } else {
+                        f64::from(height) * 0.2
+                    };
+                    (TAG_ID + k, x, y, -0.6 + 0.15 * slot)
+                }
+            })
+            .collect();
+        let detections: Vec<Value> = found
+            .iter()
+            .map(|(id, x, y, _)| {
+                let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+                    .map(|(dx, dy)| json!([r(x + dx * side / 2.0), r(y + dy * side / 2.0)]));
+                json!({ "id": id, "family": active.family, "hamming": 0, "decision_margin": 61.5, "corners": corners })
+            })
+            .collect();
+        let poses: Vec<Value> = found
+            .iter()
+            .enumerate()
+            .map(|(k, (id, _, _, across))| {
+                let ahead = 1.5 + 0.2 * k as f64;
+                json!({ "id": id, "pose": { "translation": [r(*across), -0.05, r(ahead)], "quat": [1.0, 0.0, 0.0, 0.0] } })
+            })
+            .collect();
         let mut out = json!({
             "active": true,
             "graph": active.graph,
@@ -543,19 +626,17 @@ impl Journal {
             "camera": CALIBRATION_STREAM,
             "family": active.family,
             "tracked": active.tracked,
-            "sequence": timestamp_ns / period,
+            "sequence": sequence,
             "timestamp_ns": timestamp_ns,
             "frame_width": width,
             "frame_height": height,
             "rate_hz": rate_hz,
             "at_ms": wall_ms(),
-            "detections": [{
-                "id": TAG_ID, "family": active.family, "hamming": 0, "decision_margin": 61.5, "corners": corners,
-            }],
+            "detections": detections,
             // The camera-to-tag pose as Eidos's AprilTag export writes it: translation and `quat` [w, x, y, z] in the
             // tag's own axes (+x right, +y down, +z into the tag). The simulated tag faces the camera head-on, so the
             // rotation is the identity; without one Atlas cannot place the robot on the field.
-            "poses": [{ "id": TAG_ID, "pose": { "translation": [r(0.25 * phase.sin()), -0.05, 1.5], "quat": [1.0, 0.0, 0.0, 0.0] } }],
+            "poses": poses,
         });
         if self.active_runs.len() > 1 {
             let runs: Vec<Value> = self
@@ -948,6 +1029,8 @@ pub struct SimHelios {
     target: Arc<AtomicBool>,
     /// The simulated IMU, shared with the serving thread.
     imu: Arc<Mutex<crate::imu_cal::ImuCal>>,
+    /// How many tags a result carries ([`Tags`], encoded), shared with the serving thread.
+    tags: Arc<std::sync::atomic::AtomicU32>,
 }
 
 impl SimHelios {
@@ -975,6 +1058,8 @@ impl SimHelios {
         let flag = Arc::clone(&stop);
         let target = Arc::new(AtomicBool::new(false));
         let in_view = Arc::clone(&target);
+        let tags = Arc::new(std::sync::atomic::AtomicU32::new(Tags::Fixed(1).encode()));
+        let served_tags = Arc::clone(&tags);
         let imu: Arc<Mutex<crate::imu_cal::ImuCal>> = Arc::default();
         let served_imu = Arc::clone(&imu);
         let socket = socket.to_path_buf();
@@ -986,7 +1071,7 @@ impl SimHelios {
                 move || match Served::open(&socket, &resource, nodes, served_imu) {
                     Ok(mut served) => {
                         let _ = ready_tx.send(Ok(()));
-                        served.run(&flag, &in_view);
+                        served.run(&flag, &in_view, &served_tags);
                     }
                     Err(error) => {
                         let _ = ready_tx.send(Err(error));
@@ -1002,7 +1087,13 @@ impl SimHelios {
             thread: Some(thread),
             target,
             imu,
+            tags,
         })
+    }
+
+    /// Sets how many tags each result carries (see [`Tags`]).
+    pub fn set_tags(&self, tags: Tags) {
+        self.tags.store(tags.encode(), Ordering::SeqCst);
     }
 
     /// Puts a calibration target in view of the simulated camera, or takes it away.
@@ -1101,8 +1192,9 @@ impl Served {
         })
     }
 
-    fn run(&mut self, stop: &AtomicBool, target: &AtomicBool) {
+    fn run(&mut self, stop: &AtomicBool, target: &AtomicBool, tags: &std::sync::atomic::AtomicU32) {
         while !stop.load(Ordering::SeqCst) {
+            self.journal.tags = Tags::decode(tags.load(Ordering::SeqCst));
             self.journal
                 .calibration
                 .set_target(target.load(Ordering::SeqCst));
@@ -1373,6 +1465,51 @@ mod tests {
     /// The live topics and `calibration.view` give helios-api's shapes (HeliOS aad1ad1b): a tag result stamped with
     /// its frame's capture time and sequence; a calibration frame message per frame, its kept views listed with
     /// their frames' times; a solve's result with each view's pose; a kept view's corners as kept and reprojected,
+    /// The tag count the app's tests set: a fixed number, or 0 to max and again one step a second, every result still
+    /// in the board API's shape with its tags in id order and a pose for each.
+    #[test]
+    fn a_result_carries_as_many_tags_as_set_and_a_cycle_goes_from_none_to_many() {
+        assert_eq!(Tags::parse("3"), Some(Tags::Fixed(3)));
+        assert_eq!(Tags::parse("cycle:5"), Some(Tags::Cycle(5)));
+        assert_eq!(Tags::parse("cycle:x"), None);
+        assert_eq!(Tags::parse("99"), None);
+        assert_eq!(Tags::decode(Tags::Cycle(5).encode()), Tags::Cycle(5));
+        let api = board_api();
+        let mut journal = Journal {
+            catalog: catalog_nodes(1),
+            ..Journal::new()
+        };
+        journal
+            .answer("board.pipeline.activate", br#"{"name":"sim-apriltag"}"#)
+            .unwrap();
+        let period = crate::styx::frame_period_ns(crate::styx::CAM0_FPS_MILLI);
+        let ids = |result: &Value| -> Vec<u64> {
+            result["detections"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|d| d["id"].as_u64().unwrap())
+                .collect()
+        };
+        journal.tags = Tags::Fixed(3);
+        let result = journal.detections_at(40 * period);
+        assert_fits(&api, "pipeline_detections", &result);
+        assert_eq!(ids(&result), vec![TAG_ID, TAG_ID + 1, TAG_ID + 2]);
+        assert_eq!(result["poses"].as_array().unwrap().len(), 3);
+        journal.tags = Tags::Cycle(3);
+        let rate = (f64::from(crate::styx::CAM0_FPS_MILLI) / 1000.0).round() as u64;
+        let counts: Vec<usize> = (0..5)
+            .map(|step| ids(&journal.detections_at(step * rate * period)).len())
+            .collect();
+        assert_eq!(counts, vec![0, 1, 2, 3, 0]);
+        journal.tags = Tags::Fixed(0);
+        assert_fits(
+            &api,
+            "pipeline_detections",
+            &journal.detections_at(40 * period),
+        );
+    }
+
     /// with its frame's image.
     #[test]
     fn the_live_topics_and_a_kept_view_fit_the_board_api() {
