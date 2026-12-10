@@ -113,10 +113,12 @@ function studioBgHtml(section) {
   .l img { width: 16px; height: 16px; }
   .brand { font: 600 13px/1 "IBM Plex Sans"; letter-spacing: 0.12em; color: #f1f5f9; }
   .app { font: 500 13px/1 "IBM Plex Sans"; letter-spacing: 0.1em; color: #94a3b8; }
+  .sim { margin-left: 8px; font: 500 13px/1 "IBM Plex Mono"; letter-spacing: 0.06em; color: #cbd5e1; padding: 5px 12px; border-radius: 4px;
+    background: rgba(148,163,184,0.12); border: 1px solid rgba(148,163,184,0.4); }
   .sec { font: 500 13px/1 "IBM Plex Mono"; letter-spacing: 0.06em; color: #fecdd3; padding: 5px 12px; border-radius: 4px;
     background: rgba(229,72,77,0.16); border: 1px solid rgba(229,72,77,0.45); }
   </style></head><body><div class="grid"></div><div class="card"><div class="hdr">
-    <div class="l"><img src="${SITE}/flame.png"><span class="brand">PROMETHEUS</span><span class="app">· ATLAS</span></div>
+    <div class="l"><img src="${SITE}/flame.png"><span class="brand">PROMETHEUS</span><span class="app">· ATLAS</span><span class="sim">SIMULATED BOARD</span></div>
     <span class="sec">${section}</span></div></div></body></html>`;
 }
 
@@ -281,11 +283,12 @@ function npuHtml(t) {
   const fps = Math.round(120 * ease3((t - 0.3) / 1.0));
   const cpu = ease3((t - 3.2) / 0.7);
   const bars = [
-    barRow({ label: "With the accelerator", value: 1.87, max: 20.97, fig: (g) => `${num(1.87 * g, 2)} ms`, sub: "a frame", ours: true, at: 1.0, t }),
-    barRow({ label: "On the board's CPU", value: 20.97, max: 20.97, fig: (g) => `${num(20.97 * g, 2)} ms`, sub: "a frame", ours: false, at: 1.3, t }),
+    barRow({ label: "With the accelerator", value: 1.87, max: 20.97, fig: () => "1.87 ms", sub: "a frame", ours: true, at: 1.0, t }),
+    barRow({ label: "On the board's CPU", value: 20.97, max: 20.97, fig: () => "20.97 ms", sub: "a frame", ours: false, at: 1.3, t }),
   ].join("");
   return `<div style="${PANEL};opacity:${fade(t, 0.05, 0.25) * out(t, 6 - 0.2, 0.2)}">
     <div style="font:600 64px/1.05 'IBM Plex Sans';color:#fff">AI on the plug-in accelerator</div>
+    <div style="margin-top:14px;font:500 26px 'IBM Plex Mono';color:#94a3b8">Raze · the same AI model, with and without it</div>
     <div style="margin-top:6px;font:600 190px/1 'IBM Plex Mono';color:${ACCENT};letter-spacing:-0.02em">${fps}<span style="font-size:72px;color:#cbd5e1"> fps</span></div>
     ${bars}
     <div style="margin-top:30px;font:500 44px 'IBM Plex Sans';color:#e2e8f0;opacity:${fade(t, 3.0, 0.3)}">Board CPU <span style="font-family:'IBM Plex Mono'">37.9 % → <span style="color:${ACCENT};font-weight:600">${num(37.9 - (37.9 - 18.8) * cpu, 1)} %</span></span></div></div>`;
@@ -387,6 +390,8 @@ const SECTIONS = [
     atlasShot: true,
     run: async (page, dir, baseUrl) => {
       await startLiveTags(page, baseUrl);
+      // In front of the blue Hub's tag 20, where the tags section's camera ends up.
+      await simCall(baseUrl, "sim.node", { tag_at: [20, 2.3] });
       await page.goto(`${baseUrl}/#/board/${DEMO_BOARD_ID}?tab=results`);
       await page.waitForSelector('[data-results-pane="field"] canvas', { timeout: 15000 });
       await page.locator('[data-workspace="field"]').getByText(/^X \d/).first().waitFor({ state: "visible", timeout: 15000 });
@@ -396,11 +401,9 @@ const SECTIONS = [
       dir.beat(1, 2, "The robot on the field, placed from the tags it sees");
       await dir.holdFrames(30);
       await dir.dragCanvas(canvas, -180, -30, { moveFrames: 18, dragFrames: 56, afterFrames: 20 });
-      dir.beat(2, 2, "Step through viewpoints: robot, tag, camera");
-      for (const [name, label] of [["Robot", "Robot"], ["Tag", "Tag"], ["Camera POV", "Camera"]]) {
-        const b = page.locator('[data-workspace="field"] button', { hasText: new RegExp(`^${name}$`) }).first();
-        await dir.focusAndClick(b, label, clickOpts({ moveFrames: 16, preHoldFrames: 14, revealFrames: 30 }));
-      }
+      dir.beat(2, 2, "The same field from the camera's own place");
+      const pov = page.locator('[data-workspace="field"] button', { hasText: /^Camera POV$/ }).first();
+      await dir.focusAndClick(pov, "Camera", clickOpts({ moveFrames: 16, preHoldFrames: 14, revealFrames: 80 }));
       await dir.focusAndClick(page.locator('[data-workspace="field"] [data-space="field"]'), "Field", clickOpts({ preHoldFrames: 10, revealFrames: 30 }));
     },
   },
@@ -705,7 +708,7 @@ async function recordAtlas(browser, studioPage, simBundleJs, section) {
   // Every Atlas section runs on the clean showcase world: healthy devices only, nothing in other states.
   const bridge = await startBridge(dataDir, section.scene ?? "showcase");
   const ctx = await browser.newContext({ viewport: { width: CSS_W, height: CSS_H }, deviceScaleFactor: DSF, colorScheme: "dark" });
-  // sim-frc-camera.mjs: the simulated camera says it is one, with no figures of its own, and (drive) moves.
+  // sim-frc-camera.mjs: the simulated camera moves (drive).
   await ctx.addInitScript((promo) => {
     window.__pdPromo = promo;
   }, { drive: Boolean(section.drive) });
@@ -923,6 +926,8 @@ function claimsFor(name, cut, info) {
   const song = cut.song;
   const shotLines = info.parts.map((p) => `| ${(p.from / FPS).toFixed(2)} s | ${p.label} | ${p.bars} | ${(p.frames / FPS).toFixed(2)} s | ${p.speed.toFixed(2)}x |${p.drop ? " the drop |" : " |"}`);
   return `# ${name}: what it claims, and where each claim comes from
+
+**The copies with music (\`${name}.mp4\`, \`${name}-720p.mp4\`) are for YouTube only, by the song's grant; everywhere else takes \`${name}-silent.mp4\`.**
 
 The cut \`${name}\` of \`apps/docs/scripts/showcase-cuts.mjs\`, built by \`capture-showcase.mjs --cut ${name}\`. Every number
 and statement it shows is listed below with its source; a claim with no source does not go in the video. Paths are

@@ -42,6 +42,7 @@ frames", and the desktop race) could not be rerun and are gone from the video an
 | "Open the graph, turn on the heatmap: every step's time per frame" | Shown in the capture (Graph, Heat). |
 | "The robot on the field, placed from the tags it sees" | Shown in the capture: a live AprilTag pipeline on the simulated board, Results > 3D Field. |
 | "Step through viewpoints: robot, tag, camera" | Shown in the capture. |
+| "The same field from the camera's own place" | Shown in the capture: Results > 3D Field, Camera POV. |
 | "Depth for every pixel, beside its live 3D point cloud" | Shown in the capture (3D Depth, Split view). |
 | "Deploy an AI model to the camera, back to live detections" | Shown in the capture (Models > Run on camera). |
 | "Calibrate once: the board capture fills in as you tilt it" | Shown in the capture (Calibration > Capture, simulated ChArUco board). |
@@ -89,7 +90,8 @@ true beats, the build-to-drop rise kept (9.9 dB out, 9.8 dB in). Without a song 
 
 Every Atlas screen in the video is the real app on its simulated board (`atlas-ui-bridge --scene showcase`: the demo with only healthy devices on the board, the controller running Orion, and none of the demo's boards in recovery, boot ROM, offline or on a card) with the
 simulated REBUILT camera. The values on those screens (vitals, pose, timings, detections) are the simulation's,
-not measurements of a Raze, and the video does not present them as measurements.
+not measurements of a Raze: the frame around every one says SIMULATED BOARD, and the camera picture says
+"simulated camera". The simulated camera draws no figure of its own (no frame rate, time, count or score).
 
 ## Not shown
 

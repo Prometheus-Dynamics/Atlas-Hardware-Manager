@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Prometheus Atlas docs walkthroughs, as animated GIFs.
 //
-//   - Real hardware GPU Chromium (--use-gl=angle --use-angle=gl; asserts NOT SwiftShader)
+//   - Real hardware GPU Chromium (--use-gl=angle --use-angle=gl-egl, which needs no display; asserts NOT SwiftShader)
 //   - Deterministic 25 FPS lossless PNG frames via CDP Page.captureScreenshot. 25 FPS because a GIF frame
 //     delay is whole centiseconds: 4 cs per frame is exact, 30 FPS (3.33 cs) would play unevenly.
 //   - Simulated FRC 2026 REBUILT camera feeds (sim-frc-camera.mjs: the official field CAD, 2026 tag map,
@@ -170,6 +170,12 @@ const STUDIO_BG_HTML = (workflowBadge) => `<!doctype html>
   .brand { font-size: 10.5px; font-weight: 700; letter-spacing: 0.11em; color: #f1f5f9; }
   .sep { color: #475569; font-size: 11px; }
   .app { font-size: 10.5px; font-weight: 600; letter-spacing: 0.08em; color: #94a3b8; }
+  .sim {
+    margin-left: 6px; font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-size: 9.5px; font-weight: 600; letter-spacing: 0.07em;
+    color: #cbd5e1; padding: 2px 10px; border-radius: 999px;
+    background: rgba(148, 163, 184, 0.13); border: 1px solid rgba(148, 163, 184, 0.4);
+  }
   .badge {
     font-family: "JetBrains Mono", ui-monospace, monospace;
     font-size: 9.5px; font-weight: 600; letter-spacing: 0.07em;
@@ -185,6 +191,7 @@ const STUDIO_BG_HTML = (workflowBadge) => `<!doctype html>
         <span class="brand">PROMETHEUS</span>
         <span class="sep">·</span>
         <span class="app">ATLAS</span>
+        <span class="sim">SIMULATED BOARD</span>
       </div>
       <span class="badge">${workflowBadge}</span>
     </div>
@@ -1488,7 +1495,7 @@ async function main() {
 
   const browser = await chromium.launch({
     headless: true,
-    args: ["--use-gl=angle", "--use-angle=gl", "--enable-webgl", "--ignore-gpu-blocklist"],
+    args: ["--use-gl=angle", "--use-angle=gl-egl", "--enable-webgl", "--ignore-gpu-blocklist"],
   });
 
   const studioCtx = await browser.newContext({

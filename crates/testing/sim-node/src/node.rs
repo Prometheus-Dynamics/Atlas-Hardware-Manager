@@ -727,6 +727,18 @@ impl SimNode {
         Ok(())
     }
 
+    /// Sets the first tag the simulated pipeline finds and its distance (see [`crate::helios::SimHelios::set_tag_at`]).
+    ///
+    /// # Errors
+    ///
+    /// When no simulated helios-api runs.
+    pub fn set_tag_at(&self, id: u64, ahead_m: f64) -> Result<(), String> {
+        let helios = lock(&self.helios);
+        let helios = helios.as_ref().ok_or("no simulated helios-api runs")?;
+        helios.set_tag_at(id, ahead_m);
+        Ok(())
+    }
+
     /// Sets what the simulated board is doing for its IMU (`motion`) and whether it has a magnetometer.
     ///
     /// # Errors
@@ -1065,7 +1077,7 @@ impl Node {
             .map_err(|e| e.to_string())?;
         // Orion's time sync publishes this on every board. The sim publishes the two fields that
         // turn a sample time into a wall time, under Orion's names; a reader finds them by name.
-        // board: Orion 6dea949b crates/comm/time/src/lib.rs:77-89 (`synced`, `monotonic_to_wall_ns`)
+        // board: Orion 3d0c3d26 crates/comm/time/src/lib.rs:77-89 (`synced`, `monotonic_to_wall_ns`)
         let clock = orion
             .declare(&TopicDecl {
                 name: names::CLOCK,

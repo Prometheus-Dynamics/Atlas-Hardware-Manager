@@ -121,6 +121,8 @@ pub const GRAPHS: [&str; 2] = ["sim-apriltag", "sim-color"];
 pub const STEPS: [(&str, f64); 2] = [("styx.camera", 1200.0), ("eidos.apriltag", 800.0)];
 /// The tag an active simulated pipeline sees.
 pub const TAG_ID: u64 = 7;
+/// The first simulated tag and how far ahead of the camera it is, in metres, unless told otherwise.
+const TAG_AT: (u64, f64) = (TAG_ID, 1.5);
 
 /// How the simulated board takes a pipeline start or stop (`board.pipeline.activate` / `.stop`): as asked, refused
 /// with a reason, or never answered (the call runs out its wait), so the app's tests see each.
@@ -283,6 +285,8 @@ struct Journal {
     imu: Arc<Mutex<crate::imu_cal::ImuCal>>,
     /// How many tags a result carries (see [`Tags`]).
     tags: Tags,
+    /// The first tag's id and how far ahead of the camera it is, in metres.
+    tag_at: (u64, f64),
 }
 
 /// A running pipeline: what `board.pipeline.activate` started (helios-api `pipeline_bridge.rs` `Active`).
@@ -502,6 +506,7 @@ impl Journal {
             catalog: Vec::new(),
             active_runs: Vec::new(),
             tags: Tags::Fixed(1),
+            tag_at: TAG_AT,
             runs: 0,
             calibration: crate::calibration::Calibration::default(),
             imu: Arc::default(),
@@ -652,7 +657,7 @@ impl Journal {
             .map(|k| {
                 let k = u64::from(k);
                 if k == 0 {
-                    (TAG_ID, x, y, 0.25 * phase.sin())
+                    (self.tag_at.0, x, y, 0.25 * phase.sin())
                 } else {
                     let slot = k as f64;
                     let x = f64::from(width) * (0.12 + 0.11 * ((slot - 1.0) % 8.0));
@@ -661,7 +666,7 @@ impl Journal {
                     } else {
                         f64::from(height) * 0.2
                     };
-                    (TAG_ID + k, x, y, -0.6 + 0.15 * slot)
+                    (self.tag_at.0 + k, x, y, -0.6 + 0.15 * slot)
                 }
             })
             .collect();
@@ -677,7 +682,7 @@ impl Journal {
             .iter()
             .enumerate()
             .map(|(k, (id, _, _, across))| {
-                let ahead = 1.5 + 0.2 * k as f64;
+                let ahead = self.tag_at.1 + 0.2 * k as f64;
                 json!({ "id": id, "pose": { "translation": [r(*across), -0.05, r(ahead)], "quat": [1.0, 0.0, 0.0, 0.0] } })
             })
             .collect();
@@ -1093,6 +1098,8 @@ pub struct SimHelios {
     imu: Arc<Mutex<crate::imu_cal::ImuCal>>,
     /// How many tags a result carries ([`Tags`], encoded), shared with the serving thread.
     tags: Arc<std::sync::atomic::AtomicU32>,
+    /// The first tag and its distance, shared with the serving thread.
+    tag_at: Arc<Mutex<(u64, f64)>>,
     /// How a pipeline start or stop is taken ([`PipelineFault`], encoded), shared with the serving thread.
     pipeline_fault: Arc<std::sync::atomic::AtomicU8>,
     /// What to do with the add-ons, taken by the serving thread.
@@ -1137,6 +1144,8 @@ impl SimHelios {
         let in_view = Arc::clone(&target);
         let tags = Arc::new(std::sync::atomic::AtomicU32::new(Tags::Fixed(1).encode()));
         let served_tags = Arc::clone(&tags);
+        let tag_at = Arc::new(Mutex::new(TAG_AT));
+        let served_tag_at = Arc::clone(&tag_at);
         let pipeline_fault = Arc::new(std::sync::atomic::AtomicU8::new(
             PipelineFault::None.encode(),
         ));
@@ -1164,7 +1173,14 @@ impl SimHelios {
                 ) {
                     Ok(mut served) => {
                         let _ = ready_tx.send(Ok(()));
-                        served.run(&flag, &in_view, &served_tags, &served_fault, &served_orders);
+                        served.run(
+                            &flag,
+                            &in_view,
+                            &served_tags,
+                            &served_tag_at,
+                            &served_fault,
+                            &served_orders,
+                        );
                     }
                     Err(error) => {
                         let _ = ready_tx.send(Err(error));
@@ -1181,6 +1197,7 @@ impl SimHelios {
             target,
             imu,
             tags,
+            tag_at,
             pipeline_fault,
             addon_orders,
             diagnostics,
@@ -1239,6 +1256,14 @@ impl SimHelios {
     /// Sets how many tags each result carries (see [`Tags`]).
     pub fn set_tags(&self, tags: Tags) {
         self.tags.store(tags.encode(), Ordering::SeqCst);
+    }
+
+    /// Sets which tag the simulated camera finds first and how far ahead of it that tag is, in metres.
+    pub fn set_tag_at(&self, id: u64, ahead_m: f64) {
+        *self
+            .tag_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = (id, ahead_m);
     }
 
     /// Puts a calibration target in view of the simulated camera, or takes it away.
@@ -1369,6 +1394,7 @@ impl Served {
         stop: &AtomicBool,
         target: &AtomicBool,
         tags: &std::sync::atomic::AtomicU32,
+        tag_at: &Mutex<(u64, f64)>,
         pipeline_fault: &std::sync::atomic::AtomicU8,
         addon_orders: &Mutex<Vec<AddonOrder>>,
     ) {
@@ -1391,6 +1417,9 @@ impl Served {
                 }
             }
             self.journal.tags = Tags::decode(tags.load(Ordering::SeqCst));
+            self.journal.tag_at = *tag_at
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.journal
                 .calibration
                 .set_target(target.load(Ordering::SeqCst));
@@ -1758,6 +1787,11 @@ mod tests {
             .map(|step| ids(&journal.detections_at(step * rate * period)).len())
             .collect();
         assert_eq!(counts, vec![0, 1, 2, 3, 0]);
+        journal.tags = Tags::Fixed(2);
+        journal.tag_at = (20, 2.3);
+        let placed = journal.detections_at(40 * period);
+        assert_eq!(ids(&placed), vec![20, 21]);
+        assert_eq!(placed["poses"][0]["pose"]["translation"][2], 2.3);
         journal.tags = Tags::Fixed(0);
         assert_fits(
             &api,

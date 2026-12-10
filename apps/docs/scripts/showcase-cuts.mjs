@@ -51,9 +51,9 @@ const OTHERS = [960, 600, 1.2, 1240, 620, 2.1]; // the two under it
 const TIMES = [640, 960, 1.6, 630, 960, 1.78]; // how many times, and the near tie under it
 const SC_OURS = [900, 440, 1.2, 1270, 410, 2.1];
 const SC_TIMES = [540, 810, 1.6, 520, 810, 1.95];
-const NPU_FPS = [640, 360, 1.4, 500, 290, 1.9];
-const NPU_MS = [860, 545, 1.08, 800, 545, 1.2];
-const NPU_CPU = [520, 768, 1.5, 430, 768, 2.1];
+const NPU_FPS = [640, 380, 1.4, 500, 310, 1.9];
+const NPU_MS = [860, 560, 1.08, 800, 575, 1.2];
+const NPU_CPU = [520, 810, 1.5, 430, 815, 2.1];
 
 export const CUTS = {
   // 1. SPEED: performance against others only. The drop is the Raze race's first frame.

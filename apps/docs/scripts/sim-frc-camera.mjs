@@ -539,9 +539,7 @@ function createUnifiedCameraScene(cadField, initialOverlayMode = "apriltag") {
         }
 
         ctx.font = '600 10.5px "JetBrains Mono", ui-monospace, monospace';
-        const hudTxt = window.__pdFrcSim?.plain ? PLAIN_HUD : showOverlay
-          ? "raze-front · 1280×800 @ 120 FPS · 3 AprilTags · 1.8 ms"
-          : "raze-front · 1280×800 @ 120 FPS · RAW SENSOR FEED";
+        const hudTxt = HUD;
         const hw = ctx.measureText(hudTxt).width + 28;
         ctx.fillStyle = "rgba(9, 12, 18, 0.82)";
         ctx.beginPath();
@@ -556,10 +554,10 @@ function createUnifiedCameraScene(cadField, initialOverlayMode = "apriltag") {
       } else {
         if (showOverlay) {
           const objects = [
-            { obj: fuelA, label: "fuel 97%", color: "#facc15", pad: 6 },
-            { obj: fuelB, label: "fuel 95%", color: "#facc15", pad: 6 },
-            { obj: fuelC, label: "fuel 94%", color: "#fbbf24", pad: 6 },
-            { obj: robot, label: "robot 92%", color: "#60a5fa", pad: 6 },
+            { obj: fuelA, label: "fuel", color: "#facc15", pad: 6 },
+            { obj: fuelB, label: "fuel", color: "#facc15", pad: 6 },
+            { obj: fuelC, label: "fuel", color: "#fbbf24", pad: 6 },
+            { obj: robot, label: "robot", color: "#60a5fa", pad: 6 },
           ];
           for (const item of objects) {
             const box = new THREE.Box3().setFromObject(item.obj);
@@ -600,7 +598,7 @@ function createUnifiedCameraScene(cadField, initialOverlayMode = "apriltag") {
             ctx.stroke();
 
             ctx.font = '700 11px "JetBrains Mono", ui-monospace, monospace';
-            const label = window.__pdFrcSim?.plain ? item.label.split(" ")[0] : item.label;
+            const label = item.label;
             const tw = ctx.measureText(label).width + 12;
             ctx.fillStyle = "rgba(8, 12, 18, 0.90)";
             ctx.strokeStyle = item.color;
@@ -615,7 +613,7 @@ function createUnifiedCameraScene(cadField, initialOverlayMode = "apriltag") {
         }
 
         ctx.font = '600 10.5px "JetBrains Mono", ui-monospace, monospace';
-        const hudTxt = window.__pdFrcSim?.plain ? PLAIN_HUD : "YOLOv8n INT8 · NEON · H2D 0.2ms · Invoke 4.1ms · 120 FPS";
+        const hudTxt = HUD;
         const hw = ctx.measureText(hudTxt).width + 28;
         ctx.fillStyle = "rgba(9, 12, 18, 0.84)";
         ctx.beginPath();
@@ -1106,7 +1104,7 @@ function createCharucoScene() {
 
       // HUD pill
       ctx.font = '600 10.5px "JetBrains Mono", ui-monospace, monospace';
-      const txt = window.__pdFrcSim?.plain ? PLAIN_HUD : `ChArUco 9×6 · 40/40 corners · ${st.coveredZones.size}/9 zones · 0.21 px RMS`;
+      const txt = HUD;
       const tw = ctx.measureText(txt).width + 28;
       ctx.fillStyle = "rgba(9, 12, 18, 0.86)";
       ctx.beginPath();
@@ -1122,12 +1120,11 @@ function createCharucoScene() {
   };
 }
 
-// What the promos' feed says of itself (`plain`): no figure the simulation made up, and no text of the app rewritten.
-const PLAIN_HUD = "simulated camera";
+// What the feed says of itself: never a figure the simulation made up, and no text of the app is rewritten.
+const HUD = "simulated camera";
 
 class FrcSimController {
   constructor() {
-    this.plain = Boolean(window.__pdPromo);
     this.drive = Boolean(window.__pdPromo?.drive);
     this.mode = null;
     this.sceneObj = null;
@@ -1184,7 +1181,6 @@ class FrcSimController {
     // Keep the exact same continuous physical arena when switching between apriltag <-> ai-models!
     if ((newMode === "apriltag" || newMode === "ai-models") && this.sceneObj && "overlayMode" in this.sceneObj) {
       this.sceneObj.overlayMode = newMode;
-      this._forceSyncIo = true;
       return;
     }
     const cadClone = this._cachedCad ? this._cachedCad.clone(true) : null;
@@ -1195,7 +1191,6 @@ class FrcSimController {
     } else if (newMode === "charuco") {
       this.sceneObj = createCharucoScene();
     }
-    this._forceSyncIo = true;
   }
 
   setExposure(gain, label = "") {
@@ -1280,29 +1275,6 @@ class FrcSimController {
       );
       const showOverlay = !ovBtn || !/^Raw$/i.test((ovBtn.textContent || "").trim());
 
-      const ioPane = this.plain ? null : document.querySelector("[data-pipeline-simple-io]");
-      if (ioPane) {
-        ioPane.querySelectorAll("div, p, span, button").forEach((el) => {
-          if (el.children.length > 0) return;
-          const txt = (el.textContent || "").trim();
-          if (txt === "0 tags" || (this._forceSyncIo && /^(3 tags|4 dets)$/.test(txt))) {
-            el.textContent = this.mode === "apriltag" ? "3 tags" : "4 dets";
-          } else if (
-            /^No targets currently in view\.?$|^Waiting for live inference output/i.test(txt) ||
-            (this._forceSyncIo && (/^ID 19 \(/.test(txt) || /^fuel 97%/.test(txt)))
-          ) {
-            el.textContent =
-              this.mode === "apriltag"
-                ? "ID 19 (2.78m) · ID 20 (2.82m) · ID 18 (3.14m)"
-                : "fuel 97% · fuel 95% · fuel 94% · robot 92% · NEON 4.1ms";
-            el.style.color = "#a7f3d0";
-          } else if (/^No cameras detected on this board\.?$/i.test(txt)) {
-            el.textContent = "raze-front (Global Shutter · 1280×800 @ 120 FPS)";
-          }
-        });
-        this._forceSyncIo = false;
-      }
-
       document.querySelectorAll("[data-pipeline-preview-pane]").forEach((pane, idx) => {
         const rect = pane.getBoundingClientRect();
         if (rect.width < 80 || rect.height < 60) return;
@@ -1331,11 +1303,6 @@ class FrcSimController {
       document.querySelectorAll('[data-workspace="depth3d"]').forEach((ws, idx) => {
         ws.querySelectorAll("[data-depth-standby]").forEach((el) => {
           el.style.display = "none";
-        });
-        if (!this.plain) ws.querySelectorAll("[data-depth-hud] .faint").forEach((el) => {
-          if ((el.textContent || "").includes("Depth: 0 pts")) {
-            el.textContent = "Depth: 30,000 pts (60f) · Landmarks: 184 · Rings: 0.5 / 1 / 2 / 3 m";
-          }
         });
         const activeBtn = Array.from(ws.querySelectorAll("button.on, button[aria-pressed='true'], button.active")).find((b) =>
           /Depth Overlay|3D Point Cloud|Split View/i.test(b.textContent || ""),
