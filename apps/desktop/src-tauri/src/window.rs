@@ -58,10 +58,13 @@ pub fn options_from_env() -> Options {
 /// the front and ends (see `instance`).
 pub fn run() {
     let options = options_from_env();
+    // `--open <page>`: the page the window shows first (or, with an app already running, the page it is asked to show).
+    let page = crate::instance::page_arg(std::env::args().skip(1));
+    let first_page = std::sync::Mutex::new(page.clone());
     let listener = match options
         .dirs
         .as_ref()
-        .map(|dirs| crate::instance::claim(&dirs.data))
+        .map(|dirs| crate::instance::claim(&dirs.data, page.as_deref()))
     {
         Some(crate::instance::Claim::Running) => {
             crate::exit::note(
@@ -115,13 +118,16 @@ pub fn run() {
             open_main(app)?;
             if let Some(listener) = listener {
                 let handle = app.handle().clone();
-                listener.serve(move || {
+                listener.serve(move |page| {
                     let shown = handle.clone();
                     let _ = handle.run_on_main_thread(move || {
                         if let Some(main) = shown.get_webview_window(MAIN) {
                             let _ = main.unminimize();
                             let _ = main.show();
                             let _ = main.set_focus();
+                            if let Some(script) = page.as_deref().and_then(page_script) {
+                                let _ = main.eval(script);
+                            }
                         }
                     });
                 });
@@ -134,7 +140,19 @@ pub fn run() {
             }
             Ok(())
         })
-        .on_page_load(|webview, payload| {
+        .on_page_load(move |webview, payload| {
+            // `--open <page>`: the main window's first load shows that page.
+            if webview.label() == MAIN
+                && payload.event() == tauri::webview::PageLoadEvent::Finished
+                && let Some(script) = first_page
+                    .lock()
+                    .ok()
+                    .and_then(|mut page| page.take())
+                    .as_deref()
+                    .and_then(page_script)
+            {
+                let _ = webview.eval(script);
+            }
             // With the simulated devices, `ATLAS_OPEN_HASH` opens the window on one screen
             // (`#/settings`): how a picture of each screen is taken in the real window.
             if cfg!(feature = "sim")
@@ -192,6 +210,16 @@ pub fn run() {
 
 /// The app's window, `main` in tauri.conf.json.
 const MAIN: &str = "main";
+
+/// The script that shows one of the app's pages: only a route (`instance::is_page`), set as a JSON string, never
+/// code of the caller's.
+#[must_use]
+pub fn page_script(page: &str) -> Option<String> {
+    crate::instance::is_page(page)
+        .then(|| serde_json::to_string(page).ok())
+        .flatten()
+        .map(|page| format!("location.hash = {page}"))
+}
 
 /// Builds the app's window from its tauri.conf.json entry, once.
 ///
@@ -299,5 +327,25 @@ impl crate::open::WindowLauncher for TauriWindowLauncher {
         .map_err(|error| format!("could not open window `{label}`: {error}"))?;
         let _ = win.set_icon(tauri::include_image!("icons/icon.png"));
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::page_script;
+
+    #[test]
+    fn a_page_is_shown_by_setting_its_route_never_by_running_what_was_sent() {
+        assert_eq!(
+            page_script("#/board/raze%3Aa1?tab=results").as_deref(),
+            Some(r##"location.hash = "#/board/raze%3Aa1?tab=results""##)
+        );
+        // Quotes and backslashes stay inside the string.
+        assert_eq!(
+            page_script(r#"#/x";alert(1);"\"#).as_deref(),
+            Some(r##"location.hash = "#/x\";alert(1);\"\\""##)
+        );
+        assert_eq!(page_script("javascript:alert(1)"), None);
+        assert_eq!(page_script("/settings"), None);
     }
 }

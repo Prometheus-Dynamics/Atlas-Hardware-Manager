@@ -2,7 +2,8 @@
 //! app's window to the front and exits, instead of opening a second window over the same settings and inventory.
 //!
 //! The first start claims a local socket named after its data directory and listens on it; a later start finds it
-//! there, says `focus`, and ends. A start on other files (a test's own `ATLAS_DATA_DIR`) claims its own socket, so
+//! there, says `focus` (and `open <page>` when started with `--open <page>`, so the running app shows that page), and
+//! ends. An app from before `open` reads `focus` alone and still comes to the front. A start on other files (a test's own `ATLAS_DATA_DIR`) claims its own socket, so
 //! it never reaches the person's running app. A socket left by an app that did not end cleanly answers nothing and
 //! is taken over.
 //!
@@ -16,6 +17,34 @@ use std::path::{Path, PathBuf};
 
 /// What a second start sends.
 const FOCUS: &[u8] = b"focus\n";
+/// What a second start sends after `focus` to show a page: `open <page>`.
+const OPEN: &str = "open ";
+/// The longest page a start may ask for (a route is short; this keeps a read bounded).
+const PAGE_MOST: usize = 512;
+
+/// The page `--open <page>` (or `--open=<page>`) asks for among a start's arguments: a route of the app's own, as
+/// its hash (`#/board/<id>?tab=results`). Anything else is not a page and is ignored.
+#[must_use]
+pub fn page_arg<I: IntoIterator<Item = String>>(args: I) -> Option<String> {
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        let page = if arg == "--open" {
+            args.next()
+        } else {
+            arg.strip_prefix("--open=").map(str::to_string)
+        };
+        if let Some(page) = page {
+            return is_page(&page).then_some(page);
+        }
+    }
+    None
+}
+
+/// Whether `page` is one of the app's routes as a hash: `#/`, then printable text, bounded.
+#[must_use]
+pub fn is_page(page: &str) -> bool {
+    page.starts_with("#/") && page.len() <= PAGE_MOST && !page.chars().any(char::is_control)
+}
 
 /// What a start found.
 #[derive(Debug)]
@@ -52,14 +81,15 @@ pub fn socket_for(data: &Path) -> PathBuf {
     dir.join(format!("atlas-{hash:016x}.sock"))
 }
 
-/// Claims the files under `data` for this process, or asks the app that holds them to show its window.
+/// Claims the files under `data` for this process, or asks the app that holds them to show its window (on `page`,
+/// when one is given).
 #[must_use]
-pub fn claim(data: &Path) -> Claim {
-    claim_at(&socket_for(data))
+pub fn claim(data: &Path, page: Option<&str>) -> Claim {
+    claim_at(&socket_for(data), page)
 }
 
 #[cfg(unix)]
-fn claim_at(path: &Path) -> Claim {
+fn claim_at(path: &Path, page: Option<&str>) -> Claim {
     use std::os::unix::net::{UnixListener, UnixStream};
     for _ in 0..2 {
         match UnixListener::bind(path) {
@@ -73,7 +103,11 @@ fn claim_at(path: &Path) -> Claim {
                 match UnixStream::connect(path) {
                     Ok(mut running) => {
                         let _ = running.set_write_timeout(Some(std::time::Duration::from_secs(2)));
-                        return match running.write_all(FOCUS) {
+                        let mut said = FOCUS.to_vec();
+                        if let Some(page) = page.filter(|page| is_page(page)) {
+                            said.extend_from_slice(format!("{OPEN}{page}\n").as_bytes());
+                        }
+                        return match running.write_all(&said) {
                             Ok(()) => Claim::Running,
                             Err(error) => Claim::Unguarded(format!(
                                 "the running app did not take `focus`: {error}"
@@ -96,13 +130,14 @@ fn claim_at(path: &Path) -> Claim {
 }
 
 #[cfg(not(unix))]
-fn claim_at(_path: &Path) -> Claim {
+fn claim_at(_path: &Path, _page: Option<&str>) -> Claim {
     Claim::Unguarded("one-app guard is Unix only".into())
 }
 
 impl Listener {
-    /// Calls `focus` on its own thread each time a later start asks, for as long as the process runs.
-    pub fn serve(self, focus: impl Fn() + Send + 'static) {
+    /// Calls `focus` on its own thread each time a later start asks, with the page it asked for if any, for as long
+    /// as the process runs.
+    pub fn serve(self, focus: impl Fn(Option<String>) + Send + 'static) {
         #[cfg(unix)]
         {
             let _ = std::thread::Builder::new()
@@ -111,9 +146,15 @@ impl Listener {
                     for stream in self.socket.incoming() {
                         let Ok(mut stream) = stream else { continue };
                         let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
-                        let mut word = [0u8; FOCUS.len()];
-                        if stream.read_exact(&mut word).is_ok() && word == *FOCUS {
-                            focus();
+                        let mut said = Vec::new();
+                        let limit = (FOCUS.len() + OPEN.len() + PAGE_MOST + 1) as u64;
+                        let _ = (&mut stream).take(limit).read_to_end(&mut said);
+                        if said.starts_with(FOCUS) {
+                            let page = String::from_utf8_lossy(&said[FOCUS.len()..])
+                                .lines()
+                                .find_map(|line| line.strip_prefix(OPEN).map(str::to_string))
+                                .filter(|page| is_page(page));
+                            focus(page);
                         }
                     }
                     let _ = std::fs::remove_file(&self.path);
@@ -139,20 +180,69 @@ mod tests {
     fn a_second_start_on_the_same_files_asks_the_first_to_show_its_window() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.sock");
-        let Claim::First(first) = claim_at(&path) else {
+        let Claim::First(first) = claim_at(&path, None) else {
             panic!("the first start must claim the files");
         };
         let (told, heard) = mpsc::channel();
-        first.serve(move || {
-            let _ = told.send(());
+        first.serve(move |page| {
+            let _ = told.send(page);
         });
-        assert!(matches!(claim_at(&path), Claim::Running));
-        heard
+        assert!(matches!(claim_at(&path, None), Claim::Running));
+        let page = heard
             .recv_timeout(Duration::from_secs(5))
             .expect("the running app was asked to show its window");
-        // A third start is the same.
-        assert!(matches!(claim_at(&path), Claim::Running));
-        heard.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(page, None);
+        // A third start asks for a page: the running app is told which.
+        assert!(matches!(
+            claim_at(&path, Some("#/board/raze%3Aa1?tab=results")),
+            Claim::Running
+        ));
+        assert_eq!(
+            heard
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .as_deref(),
+            Some("#/board/raze%3Aa1?tab=results")
+        );
+        // What is not a page of the app is not passed on: the window still comes to the front.
+        assert!(matches!(
+            claim_at(&path, Some("javascript:alert(1)")),
+            Claim::Running
+        ));
+        assert_eq!(heard.recv_timeout(Duration::from_secs(5)).unwrap(), None);
+    }
+
+    #[test]
+    fn an_app_from_before_open_still_comes_to_the_front() {
+        // The app as it was: reads exactly `focus\n` and nothing else.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.sock");
+        let old = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let reader = std::thread::spawn(move || {
+            let (mut stream, _) = old.accept().unwrap();
+            let mut word = [0u8; FOCUS.len()];
+            stream.read_exact(&mut word).unwrap();
+            word == *FOCUS
+        });
+        assert!(matches!(
+            claim_at(&path, Some("#/settings")),
+            Claim::Running
+        ));
+        assert!(reader.join().unwrap());
+    }
+
+    #[test]
+    fn the_page_is_read_from_the_start_arguments() {
+        let args = |a: &[&str]| page_arg(a.iter().map(|s| (*s).to_string()));
+        assert_eq!(
+            args(&["--open", "#/board/x?tab=results"]).as_deref(),
+            Some("#/board/x?tab=results")
+        );
+        assert_eq!(args(&["--open=#/settings"]).as_deref(), Some("#/settings"));
+        assert_eq!(args(&[]), None);
+        assert_eq!(args(&["--open"]), None);
+        assert_eq!(args(&["--open", "https://example.com"]), None);
+        assert_eq!(args(&["--open", "#/x\u{1}"]), None);
     }
 
     #[test]
@@ -162,7 +252,7 @@ mod tests {
         // Bound and dropped: the file stays, nobody listens.
         drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
         assert!(path.exists());
-        assert!(matches!(claim_at(&path), Claim::First(_)));
+        assert!(matches!(claim_at(&path, None), Claim::First(_)));
     }
 
     #[test]

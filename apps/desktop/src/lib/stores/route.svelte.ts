@@ -51,12 +51,22 @@ function parse(hash: string): Route {
 
 export const route = $state<Route>(parse(location.hash));
 
+let lastOpened = "";
+// Said once per page: the page a start opens on is seen both as the first hash and as its change.
+const opened = (r: Route) => {
+  const said = `opened ${r.page}${r.arg ? ` ${r.arg}` : ""}${r.tab ? ` (${r.tab})` : ""}`;
+  if (said !== lastOpened) breadcrumb(said);
+  lastOpened = said;
+};
+// The page the window opened on (a start with `--open <page>` names it), so the log says where a session began.
+if (location.hash) opened(route);
+
 window.addEventListener("hashchange", () => {
   const next = parse(location.hash);
   route.page = next.page;
   route.arg = next.arg;
   route.tab = next.tab;
-  breadcrumb(`opened ${next.page}${next.arg ? ` ${next.arg}` : ""}${next.tab ? ` (${next.tab})` : ""}`);
+  opened(next);
 });
 
 export function href(page: PageName, arg = "", tab = ""): string {
