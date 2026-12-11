@@ -189,3 +189,90 @@ test("the calibration's mount view puts our boards in the CAD's camera parts, th
   await expect.poll(async () => (await drawn()).size, SETTLE).toBe(2);
   expect(errors).toEqual([]);
 });
+
+// The mount view is about one board: the camera it places. With a model that has camera places, it opens looking at
+// that board's face, its red ring readable, and the gizmo's handles stand off it. With the model drawn, only what
+// changes the model is offered: the alliance paints the bumpers the CAD names (the team number on them kept), and the
+// built-in robot's frame sizes are gone; a model whose CAD names no bumper has no alliance either.
+test("the mount view opens at the marked board's face, ring lit and clear of the gizmo; the alliance paints the model's bumpers", async ({ app, bridge }) => {
+  const errors: string[] = [];
+  app.on("pageerror", (e) => errors.push(e.message));
+  await demoSettled(app);
+  const id = DEMO.running.id;
+  await bridge.call("sim.node", { helios_catalog: 3, styx: true });
+  const three = join(import.meta.dirname, "fixtures/test-robot");
+  const cameras = JSON.parse(readFileSync(join(three, "three-cameras.json"), "utf8"));
+  await bridge.call("robot_model.put", {
+    name: "three",
+    glb_b64: readFileSync(join(three, "three-cameras.glb")).toString("base64"),
+    cameras,
+  });
+  const front = parseCadCameras(cameras).find((c) => c.name === "Camera Case Front")!.mount;
+  await bridge.call("board.camera.mount.set", { id, camera: "lemnos:cam0", transform: mountTransform(front) });
+  await app.locator("aside.side").getByText(DEMO.running.name, { exact: true }).click();
+  await app.locator('[data-ws="calibration"]').click();
+  const calib = app.locator('[data-workspace="calibration"]');
+  await calib.locator("[data-calib-flow]").getByRole("tab", { name: /Mount/ }).click();
+  const host = calib.locator(".three-host");
+  await expect(host).toHaveAttribute("data-robot-model", /^three#/, SETTLE);
+  await expect(host).toHaveAttribute("data-cad-parts", "Camera Case Front,Camera Case Left,Camera Case Back", SETTLE);
+  await expect(host).toHaveAttribute("data-marked-at", /\d/, SETTLE);
+  await app.waitForTimeout(1500);
+
+  // The pixels round the marked board: its ring's red, and the gizmo's pure axis colours.
+  const [x, y, r] = (await host.getAttribute("data-marked-at"))!.split(",").map(Number) as [number, number, number];
+  const png = (await host.screenshot()).toString("base64");
+  const seen = await app.evaluate(
+    async ({ b64, x, y, r }) => {
+      const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+      const bmp = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+      const canvas = new OffscreenCanvas(bmp.width, bmp.height);
+      const g = canvas.getContext("2d")!;
+      g.drawImage(bmp, 0, 0);
+      const px = g.getImageData(0, 0, bmp.width, bmp.height).data;
+      const scale = bmp.width / document.querySelector<HTMLElement>('[data-workspace="calibration"] .three-host')!.clientWidth;
+      let ring = 0;
+      let gizmo = 0;
+      let all = 0;
+      for (let j = Math.floor((y - r) * scale); j <= (y + r) * scale; j++) {
+        for (let i = Math.floor((x - r) * scale); i <= (x + r) * scale; i++) {
+          if ((i / scale - x) ** 2 + (j / scale - y) ** 2 > r * r || i < 0 || j < 0 || i >= bmp.width || j >= bmp.height) continue;
+          const k = (j * bmp.width + i) * 4;
+          const [pr, pg, pb] = [px[k]!, px[k + 1]!, px[k + 2]!];
+          all++;
+          // The ring's #e5484d, lit: red well above green and blue, which stay off zero.
+          if (pr > 150 && pr - pg > 70 && pr - pb > 60 && pg > 25) ring++;
+          // The gizmo's axes: pure red, green or blue.
+          if ((pr > 200 && pg < 25 && pb < 25) || (pg > 200 && pr < 40 && pb < 40) || (pb > 200 && pr < 40 && pg < 40)) gizmo++;
+        }
+      }
+      return { ring, gizmo, all };
+    },
+    { b64: png, x, y, r },
+  );
+  console.log(`MARKED at ${x},${y} r ${r}: ring ${seen.ring} gizmo ${seen.gizmo} of ${seen.all}`);
+  expect(r, "the marked board is drawn big enough to read").toBeGreaterThan(12);
+  // The ring is a small part of the circle looked at (its reach is past the board's body): 2 % of it is red.
+  expect(seen.ring, "the marked board's ring reads red").toBeGreaterThan(seen.all * 0.02);
+  expect(seen.gizmo, "no gizmo handle over the marked board").toBe(0);
+
+  // The alliance paints the CAD's bumpers (the four sides of its "Bumpers"), not the team number on them.
+  const form = calib.locator("[data-chassis-form]");
+  await expect(host).toHaveAttribute("data-bumpers", "red:Front,Back,Left,Right", SETTLE);
+  await expect(form.locator('input[type="number"]'), "no frame sizes for a model").toHaveCount(0);
+  await form.getByRole("button", { name: "Blue Alliance" }).click();
+  await expect(host).toHaveAttribute("data-bumpers", "blue:Front,Back,Left,Right", SETTLE);
+  await form.getByRole("button", { name: "Red Alliance" }).click();
+  await expect(host).toHaveAttribute("data-bumpers", "red:Front,Back,Left,Right", SETTLE);
+
+  // A model whose CAD names no bumper: nothing here changes it, so nothing is offered.
+  await bridge.call("robot_model.set", { path: ROBOT });
+  await expect(host).toHaveAttribute("data-robot-model", /^test-robot#/, SETTLE);
+  await expect(form).toHaveCount(0);
+  await expect(host).toHaveAttribute("data-bumpers", "");
+  // Atlas's own robot again: its alliance and frame sizes.
+  await bridge.call("robot_model.clear", {});
+  await expect(host).toHaveAttribute("data-robot-model", "", SETTLE);
+  await expect(form.locator('input[type="number"]')).toHaveCount(4);
+  expect(errors).toEqual([]);
+});

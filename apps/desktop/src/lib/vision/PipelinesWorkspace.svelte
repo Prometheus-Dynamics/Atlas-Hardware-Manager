@@ -48,7 +48,7 @@
     type PaletteCategory,
     type SocketType,
   } from "./eidosCatalog";
-  import { PATCH_APPLIES, boardGroup, codeSpans, editedDocument, paramsFromEntry, patchArg, readableKind, runGraph, runIsDocument, runSettings, settingInputs } from "./boardPipeline";
+  import { PATCH_APPLIES, besideNeighbours, boardGroup, codeSpans, documentValues, editedDocument, paramsFromEntry, patchArg, readableKind, runGraph, runIsDocument, runSettings, settingInputs } from "./boardPipeline";
 
   let {
     boardId,
@@ -1106,6 +1106,10 @@
   /** Whether a pipeline's run, as the board reports it, is not the document Apply sent. */
   let runDiffers = $state<Record<string, boolean>>({});
   let applying = $state(false);
+  /** What Apply carries over to the pipeline it ran, by the uids its run's plan gives the nodes (`run<index>`, the
+   *  index in the document sent): where the user put each node, the node selected, and each node's settings as the
+   *  board stored them (read back from `board.pipeline.graph`). The run's plan draws only kinds and wires. */
+  const appliedLayout: Record<string, { at: Map<string, { x: number; y: number }>; selected: string; values: Map<string, Record<string, unknown>> }> = {};
 
   /** Apply: the edited plan to the board, the way a stored pipeline is sent and run (`board.pipeline.deploy`). The
    *  board's own document for the pipeline (`board.pipeline.graph`) is edited as the page shows the plan
@@ -1119,6 +1123,7 @@
     if (!bid || applying) return;
     applying = true;
     try {
+      const editedPlan = clonePlan(pipe);
       const held = tryParseJson(await call<unknown>("board.pipeline.graph", { id: bid, name }));
       const built = editedDocument(held?.document, pipe);
       if ("refused" in built) {
@@ -1141,6 +1146,20 @@
       }
       if (bid !== boardId) return;
       sentDocuments[target] = built.document;
+      const at = new Map<string, { x: number; y: number }>();
+      for (const n of pipe.nodes) {
+        const index = built.indexOf.get(n.uid);
+        if (index !== undefined) at.set(`run${index}`, { x: n.x, y: n.y });
+      }
+      const selectedIndex = built.indexOf.get(selectedNodeUid);
+      // The settings shown after are the board's: the document it stored, read back.
+      const stored = tryParseJson(await call<unknown>("board.pipeline.graph", { id: bid, name: target }));
+      appliedLayout[target] = {
+        at,
+        selected: selectedIndex === undefined ? "" : `run${selectedIndex}`,
+        values: documentValues(stored?.document),
+      };
+      if (bid !== boardId) return;
       // The preset's own plan is the board's again; the edit now runs as its own pipeline.
       const plan = boardPlans[name];
       if (plan && target !== name) {
@@ -1149,7 +1168,32 @@
       }
       if (target === name) boardPlans = Object.fromEntries(Object.entries(boardPlans).filter(([k]) => k !== name));
       await loadBoardPipelines(true);
-      if (pipelines.some((p) => p.id === target)) activePipeId = target;
+      // Until the board reports the run's plan, the applied pipeline is drawn as the plan sent (its nodes by the
+      // uids the run will give them): the canvas never goes empty or moves in between.
+      const ran = pipelines.find((p) => p.id === target);
+      if (ran && ran.nodes.length === 0) {
+        const uidOf = (uid: string) => {
+          const index = built.indexOf.get(uid);
+          return index === undefined ? uid : `run${index}`;
+        };
+        const carried = appliedLayout[target]!;
+        ran.nodes = editedPlan.nodes.map((n) => {
+          const values = carried.values.get(uidOf(n.uid)) ?? {};
+          return {
+            ...n,
+            uid: uidOf(n.uid),
+            params: n.params.map((p) => (p.key in values ? { ...p, value: values[p.key] as typeof p.value } : p)),
+          };
+        });
+        ran.edges = editedPlan.edges.map((e) => ({ ...e, id: `${uidOf(e.fromNode)}:${e.fromPort}>${uidOf(e.toNode)}:${e.toPort}`, fromNode: uidOf(e.fromNode), toNode: uidOf(e.toNode) }));
+        // Drawn by Atlas, not yet the board's: the run's plan replaces it (`adoptRunGraph`).
+        ran.runKey = "";
+        pipelines = [...pipelines];
+      }
+      if (pipelines.some((p) => p.id === target)) {
+        activePipeId = target;
+        if (appliedLayout[target]!.selected) selectedNodeUid = appliedLayout[target]!.selected;
+      }
       notice = { tone: "ok", text: `Applied as "${target}": the board restarted it.` };
     } catch (err) {
       notice = { tone: "err", text: err instanceof Error ? err.message : String(err) };
@@ -1203,6 +1247,33 @@
       params: (n.kind?.params ?? []).map((p) => ({ ...cloneParam(p), ...(applies.includes(p.key) ? {} : { readonly: true }) })),
     }));
     applyParamMapToNodes(nodes, runSettingsOf[pipeId] ?? {});
+    // A plan Apply ran: each node where the user put it (one the board added, beside its neighbours), with the
+    // settings the board stored, and the selection kept.
+    const carried = appliedLayout[pipeId];
+    if (carried) {
+      const placed = new Map<string, { x: number; y: number }>();
+      for (const n of nodes) {
+        const p = carried.at.get(n.uid);
+        if (p) {
+          n.x = p.x;
+          n.y = p.y;
+          placed.set(n.uid, p);
+        }
+      }
+      for (const n of nodes) {
+        if (placed.has(n.uid)) continue;
+        const p = besideNeighbours(n.uid, placed, built.edges);
+        if (p) {
+          n.x = p.x;
+          n.y = p.y;
+        }
+      }
+      for (const n of nodes) {
+        const values = carried.values.get(n.uid);
+        if (!values) continue;
+        for (const param of n.params) if (param.key in values) param.value = values[param.key] as typeof param.value;
+      }
+    }
     boardPlans = { ...boardPlans, [pipeId]: clonePlan({ nodes, edges: built.edges }) };
     pipe.runKey = key;
     if (!edited) {
@@ -1210,7 +1281,8 @@
       pipe.edges = built.edges;
     }
     if (activePipeId === pipeId && !pipe.nodes.some((n) => n.uid === selectedNodeUid)) {
-      selectedNodeUid = pipe.nodes[1]?.uid ?? pipe.nodes[0]?.uid ?? "";
+      const kept = carried?.selected && pipe.nodes.some((n) => n.uid === carried.selected) ? carried.selected : "";
+      selectedNodeUid = kept || (pipe.nodes[1]?.uid ?? pipe.nodes[0]?.uid ?? "");
     }
     pipelines = [...pipelines];
   }

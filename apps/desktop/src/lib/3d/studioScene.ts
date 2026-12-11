@@ -87,6 +87,9 @@ export interface RazeCameraOptions {
   diffuserColor?: number;
   /** Emissive intensity for LED diffuser. Default 0.65. */
   diffuserIntensity?: number;
+  /** The diffuser's own colour is its light's, so the ring reads in that colour under a bright room light, which
+   * turns the default near-white diffuser white whatever it glows. Default off. */
+  ringTinted?: boolean;
 }
 
 export interface SystemcoreMeshOptions {
@@ -1167,6 +1170,55 @@ function robotModelMaterial(mesh: THREE.Mesh, m: THREE.Material): THREE.Material
  * once per `key` (its name and revision); each call returns a clone sharing the template's GPU buffers, ready to
  * stand where {@link createStudioRobotMesh}'s chassis would.
  */
+/** A word in a CAD part's name (or a parent's) that makes it a bumper. */
+const BUMPER_WORDS = ["bumper", "bumpers"];
+/** A word in a bumper part's name saying it is the team number on the bumper: it keeps its own colour. */
+const BUMPER_NUMBER_WORDS = ["digit", "digits", "number", "numbers", "numerals", "decal", "decals", "lettering"];
+/** The alliance colours of a model's bumpers: the built-in robot's fabric colours (`buildDiffuse`), plain, as a CAD
+ * part has no texture coordinates for the fabric. */
+let modelBumperMats: { red: THREE.MeshStandardMaterial; blue: THREE.MeshStandardMaterial } | null = null;
+
+function nameWords(name: string): string[] {
+  return name
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+/** Paints a robot model's bumper parts (a part whose name or a parent's has the word "bumper") in the alliance's
+ * colour, leaving the team number on them (a part named "digits", "number", "decal", ...) as it is. Returns the
+ * names of the parts painted: none when the CAD names no bumper. */
+export function paintModelBumpers(model: THREE.Object3D, alliance: "red" | "blue"): string[] {
+  modelBumperMats ??= {
+    red: markShared(
+      new THREE.MeshStandardMaterial({ color: new THREE.Color().setRGB(186 / 255, 30 / 255, 34 / 255, THREE.SRGBColorSpace), roughness: 0.95, metalness: 0.02 }),
+    ),
+    blue: markShared(
+      new THREE.MeshStandardMaterial({ color: new THREE.Color().setRGB(30 / 255, 80 / 255, 214 / 255, THREE.SRGBColorSpace), roughness: 0.95, metalness: 0.02 }),
+    ),
+  };
+  const paint = alliance === "red" ? modelBumperMats.red : modelBumperMats.blue;
+  const painted: string[] = [];
+  model.traverse((node) => {
+    const mesh = node as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    let number = false;
+    for (let at: THREE.Object3D | null = mesh; at && at !== model; at = at.parent) {
+      const words = nameWords(at.name);
+      if (words.some((w) => BUMPER_NUMBER_WORDS.includes(w))) number = true;
+      if (words.some((w) => BUMPER_WORDS.includes(w))) {
+        if (!number) {
+          mesh.material = paint;
+          mesh.renderOrder = 0;
+          painted.push(mesh.name || at.name);
+        }
+        return;
+      }
+    }
+  });
+  return painted;
+}
+
 export async function createRobotModelMesh(key: string, glb: ArrayBuffer): Promise<THREE.Group> {
   if (robotModelTemplate?.key !== key) {
     const scene = new GLTFLoader()
@@ -1430,7 +1482,7 @@ export async function loadRazeCameraMesh(opts: RazeCameraOptions = {}): Promise<
   const template = await getRazeTemplate();
   if (template) {
     const diffuserMat = new THREE.MeshStandardMaterial({
-      color: 0xf6f1f2,
+      color: opts.ringTinted ? diffuserColor : 0xf6f1f2,
       roughness: 0.38,
       transparent: true,
       opacity: 0.9,

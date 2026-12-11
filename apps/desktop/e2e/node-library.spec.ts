@@ -159,3 +159,66 @@ test("Contrast Stretch's Low and High are settings, sent as typed constants", as
   await expect(graphCard.locator("[data-pipe-nodes]")).toHaveText(`${canvas} nodes`, SETTLE);
   expect(((await bridge.call("board.pipeline.list", { id })) as { pipelines: { name: string; nodes: number | null }[] }).pipelines.find((p) => p.name === "apriltag-live (edited)")?.nodes).toBe(canvas + 1);
 });
+
+// Apply runs the edited plan as its own pipeline; the page keeps what the user did to it: every node where the user put
+// it (the one added and moved too), the node being edited still selected, and its settings as the board stored them
+// (`board.pipeline.graph`), not the catalog's defaults.
+test("Apply keeps each node where it was put, the node selected, and shows the settings the board stored", async ({ app, bridge }) => {
+  const { ws, library, id } = await openNodes(app, bridge, true);
+  await search(library, "contrast_stretch");
+  await library.locator(".pal-card").click();
+  const titled = (title: string) => ws.locator("[data-graph-node]").filter({ has: app.locator(".g-node-head").getByText(title, { exact: true }) });
+  const stretch = titled("Contrast Stretch");
+  await expect(stretch).toHaveCount(1);
+  // Moved by its head, 90 px right and 60 down.
+  const head = stretch.locator(".g-node-head");
+  const box = (await head.boundingBox())!;
+  await app.mouse.move(box.x + 30, box.y + box.height / 2);
+  await app.mouse.down();
+  await app.mouse.move(box.x + 120, box.y + box.height / 2 + 60, { steps: 12 });
+  await app.mouse.up();
+  await head.click();
+  await expect(stretch).toHaveClass(/selected/);
+  for (const [key, value] of [["low", "32"], ["high", "223"]] as const) {
+    const input = ws.locator(`[data-param="${key}"] input`);
+    await input.fill(value);
+    await input.press("Enter");
+    await expect(input).toHaveValue(value);
+  }
+  // Each node by its title, where it stands.
+  const layout = async () =>
+    (
+      await ws.locator("[data-graph-node]").evaluateAll((nodes) =>
+        nodes.map((n) => `${n.querySelector(".g-node-head b")?.textContent?.trim()}@${(n as HTMLElement).style.left},${(n as HTMLElement).style.top}`),
+      )
+    ).sort();
+  const before = await layout();
+  expect(before).toHaveLength(8);
+
+  await ws.locator("[data-plan-apply]").click();
+  await expect
+    .poll(async () => ((await bridge.call("board.pipeline.list", { id })) as { active: { graph: string } | null }).active?.graph, SETTLE)
+    .toBe("apriltag-live (edited)");
+  await expect(ws.locator("[data-plan-edited]")).toHaveCount(0, SETTLE);
+  await expect.poll(layout, SETTLE).toEqual(before);
+  await expect(ws.locator(".g-node.selected .g-node-head")).toContainText("Contrast Stretch");
+  // The inspector's values are the board's, read back.
+  const kept = (await bridge.call("board.pipeline.graph", { id, name: "apriltag-live (edited)" })) as {
+    document: { graph: { nodes: { id: string; consts?: Record<string, { value: number }> }[] } };
+  };
+  const stored = kept.document.graph.nodes.find((n) => n.id === "eidos:filter.contrast_stretch")!.consts!;
+  expect([stored.low!.value, stored.high!.value]).toEqual([32, 223]);
+  // A setting the running pipeline cannot take live is shown, not offered: its value as text.
+  const shown = async (key: string) => {
+    const row = ws.locator(`[data-param="${key}"]`);
+    return (await row.locator(".param-ro").count()) > 0 ? (await row.locator(".param-ro").textContent())?.trim() : await row.locator("input").inputValue();
+  };
+  await expect.poll(() => shown("low"), SETTLE).toBe(String(stored.low!.value));
+  await expect.poll(() => shown("high"), SETTLE).toBe(String(stored.high!.value));
+  // Once the board's report of the run is drawn (its settings the run cannot take live are shown as text), all
+  // still holds.
+  await expect(ws.locator('[data-param="low"] .param-ro')).toHaveCount(1, SETTLE);
+  expect(await layout()).toEqual(before);
+  await expect(ws.locator(".g-node.selected .g-node-head b")).toHaveText("Contrast Stretch");
+  expect([await shown("low"), await shown("high")]).toEqual(["32", "223"]);
+});

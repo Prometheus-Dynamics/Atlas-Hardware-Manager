@@ -270,6 +270,14 @@
   // For the page's tests: the CAD parts hidden ("shown" with the switch on), and each stand-in's mount as drawn.
   let cadPartsDrawn = $state("");
   let cadBoardsDrawn = $state("");
+  /** Where the marked board (the camera this page places) is on the mount view's canvas: `x,y,r` in CSS pixels, its
+   * middle and how far its body reaches around it; empty while it is not drawn. What a check reads its ring at. */
+  let markedAt = $state("");
+  /** The robot model's parts painted in the alliance's colour (its bumpers, by name): none when its CAD names none,
+   * and then the alliance has nothing to change. */
+  let modelBumpers = $state<string[]>([]);
+  /** The alliance the model's bumpers were last painted in. */
+  let bumpersPainted = $state("");
 
   let webglFailed = $state(false);
   let setGizmoModeFn: ((mode: "translate" | "rotate") => void) | null = null;
@@ -2459,8 +2467,14 @@
         const THREE = await loadThree();
         const { OrbitControls } = await loadOrbitControls();
         const { TransformControls } = await loadTransformControls();
-        const { createRobotModelMesh, createStudioLighting, createStudioRobotMesh, disposeStudioObject, loadRazeCameraMesh } =
-          await loadStudioScene();
+        const {
+          createRobotModelMesh,
+          createStudioLighting,
+          createStudioRobotMesh,
+          disposeStudioObject,
+          loadRazeCameraMesh,
+          paintModelBumpers,
+        } = await loadStudioScene();
         if (gone || !hostEl) return;
 
         const renderer = new THREE.WebGLRenderer({
@@ -2548,14 +2562,18 @@
               .then((mesh) => {
                 if (gone || gen !== chassisGen) return disposeStudioObject(mesh);
                 clear();
+                modelBumpers = paintModelBumpers(mesh, bumperColor);
+                bumpersPainted = bumperColor;
                 robotGroup.add(mesh);
-                // The same forward heading arrow as on the built-in robot, just above the model's top.
+                // The same forward heading arrow as on the built-in robot, just above the model's top: from near its
+                // back to a little past its middle, so its head is not over a camera at the front.
                 const box = new THREE.Box3().setFromObject(mesh);
+                const tail = Math.min(box.min.x, -0.2) * 0.8;
                 robotGroup.add(
                   new THREE.ArrowHelper(
                     new THREE.Vector3(1, 0, 0),
-                    new THREE.Vector3(0, box.max.y + 0.02, 0),
-                    Math.max(box.max.x, 0.2) * 0.96,
+                    new THREE.Vector3(tail, box.max.y + 0.02, 0),
+                    Math.max(box.max.x, 0.2) * 0.3 - tail,
                     0x10b981,
                     0.08,
                     0.05,
@@ -2571,6 +2589,7 @@
           }
           clear();
           robotDrawn = "";
+          modelBumpers = [];
           forwardArrow = 0;
 
           const mesh = createStudioRobotMesh({
@@ -2612,6 +2631,7 @@
           diffuserColor: 0xe5484d,
           // Lit as the other boards' rings are (`rebuildStandIns`, 1.15): the board this page calibrates reads red.
           diffuserIntensity: 1.15,
+          ringTinted: true,
         });
         if (gone) return;
         camVisual.add(razeCam);
@@ -2679,6 +2699,7 @@
                   scale: 1,
                   diffuserColor: Number.parseInt(s.ring.slice(1), 16),
                   diffuserIntensity: 1.15,
+                  ringTinted: true,
                 });
                 if (gone || gen !== standInGen) return disposeStudioObject(board);
                 at.add(board);
@@ -2700,11 +2721,41 @@
           })();
         };
 
-        // Interactive 3D TransformControls Gizmo
+        // Interactive 3D TransformControls Gizmo. It holds a handle, not the board: to move, the handle stands above the
+        // board (by a gap that grows with the view's distance, as the gizmo does), so its arrows and planes never cover
+        // the board being placed; a thin line joins them. To turn, the handle is the board itself (the rings go round
+        // it). The board follows the handle (`objectChange`).
+        const handle = new THREE.Object3D();
+        scene.add(handle);
+        let handleGap = 0;
+        const leaderGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
+        const leader = new THREE.Line(
+          leaderGeo,
+          new THREE.LineBasicMaterial({ color: 0xdfe4ea, transparent: true, opacity: 0.6, depthTest: false }),
+        );
+        leader.renderOrder = 999;
+        scene.add(leader);
+        const placeLeader = () => {
+          const at = leaderGeo.getAttribute("position") as InstanceType<typeof THREE.BufferAttribute>;
+          at.setXYZ(0, handle.position.x, handle.position.y, handle.position.z);
+          // To the board's top, not across its face.
+          at.setXYZ(1, camMount.position.x, camMount.position.y + 0.035, camMount.position.z);
+          at.needsUpdate = true;
+          leaderGeo.computeBoundingSphere();
+        };
+        const placeHandle = () => {
+          handle.position.copy(camMount.position);
+          handle.quaternion.copy(camMount.quaternion);
+          handleGap = gizmoMode === "translate" ? 0.11 * camera.position.distanceTo(camMount.position) + 0.05 : 0;
+          handle.position.y += handleGap;
+          leader.visible = camMount.visible && handleGap > 0;
+          placeLeader();
+        };
         const tCtrl = new TransformControls(camera, renderer.domElement);
         tCtrl.setMode(gizmoMode);
         tCtrl.setSize(0.75);
-        tCtrl.attach(camMount);
+        placeHandle();
+        tCtrl.attach(handle);
         const tHelper = tCtrl.getHelper();
         scene.add(tHelper);
         setGizmoModeFn = (mode) => {
@@ -2723,6 +2774,10 @@
           needsRender = true;
           shadowDirty = true;
           if (!isGizmoDragging) return;
+          camMount.position.copy(handle.position);
+          camMount.position.y -= handleGap;
+          camMount.quaternion.copy(handle.quaternion);
+          placeLeader();
           mountX = Number(camMount.position.x.toFixed(3));
           mountY = Number((-camMount.position.z).toFixed(3));
           mountZ = Number(Math.max(0.06, camMount.position.y).toFixed(3));
@@ -2735,6 +2790,36 @@
           rollDeg = Number(m.roll.toFixed(1));
           userEdited();
         });
+
+        // Looks at the marked board's face: from in front of it (where its lens looks), a little to one side and
+        // above, near enough that the board reads, the robot round it.
+        let facedFor = "";
+        const faceMarked = () => {
+          const look = new THREE.Vector3(0, 0, 1).applyQuaternion(camMount.quaternion);
+          look.y = 0;
+          if (look.lengthSq() < 1e-6) look.set(1, 0, 0);
+          look.normalize();
+          const side = new THREE.Vector3(0, 1, 0).cross(look).normalize();
+          const from = look.addScaledVector(side, 0.45).add(new THREE.Vector3(0, 0.42, 0)).normalize();
+          controls.target.copy(camMount.position);
+          camera.position.copy(camMount.position).addScaledVector(from, 1.15);
+          controls.update();
+          needsRender = true;
+          shadowDirty = true;
+        };
+        // A point's place on the canvas, `x,y,r` in CSS pixels, with `r` how far `reach` metres across the view goes.
+        const screenOf = (p: InstanceType<typeof THREE.Vector3>, reach: number) => {
+          if (!hostEl) return "";
+          const w = hostEl.clientWidth;
+          const h = hostEl.clientHeight;
+          const c = p.clone().project(camera);
+          const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+          const e = p.clone().addScaledVector(right, reach).project(camera);
+          const x = ((c.x + 1) / 2) * w;
+          const y = ((1 - c.y) / 2) * h;
+          const r = Math.abs(((e.x - c.x) / 2) * w);
+          return `${x.toFixed(1)},${y.toFixed(1)},${r.toFixed(1)}`;
+        };
 
         const resize = () => {
           if (!hostEl) return;
@@ -2762,6 +2847,7 @@
           rebuildChassis();
           if (tCtrl.mode !== gizmoMode) {
             tCtrl.setMode(gizmoMode);
+            placeHandle();
             needsRender = true;
           }
           // No camera or gizmo is drawn until the mount is known (from the board or the user).
@@ -2769,6 +2855,7 @@
           if (camMount.visible !== (mount !== null)) {
             camMount.visible = mount !== null;
             tHelper.visible = mount !== null;
+            placeHandle();
             needsRender = true;
           }
           if (mount && !isGizmoDragging) {
@@ -2780,6 +2867,7 @@
               camMount.rotation.y = ((mount.yawDeg + 90) * Math.PI) / 180;
               camMount.rotation.x = (mount.pitchDeg * Math.PI) / 180;
               camMount.rotation.z = (mount.rollDeg * Math.PI) / 180;
+              placeHandle();
               needsRender = true;
               shadowDirty = true;
             }
@@ -2790,11 +2878,18 @@
             lastStandIns = standInKey;
             rebuildStandIns(standInKey);
           }
+          // A model that has camera places opens looking at the marked board's face, once each model.
+          const model = robotModel;
+          if (model && model.cameras.length > 0 && robotDrawn === model.key && mount && facedFor !== model.key) {
+            facedFor = model.key;
+            faceMarked();
+          }
           if (!glLost && (needsRender || isGizmoDragging || isOrbiting || dampingActive)) {
             needsRender = false;
             prevCamPos.copy(camera.position);
             prevTarget.copy(controls.target);
             controls.update();
+            if (!isGizmoDragging) placeHandle();
             if (!isOrbiting) {
               const movedSq = prevCamPos.distanceToSquared(camera.position) + prevTarget.distanceToSquared(controls.target);
               if (movedSq < 1e-8) dampingActive = false;
@@ -2804,6 +2899,7 @@
               shadowDirty = false;
             }
             renderer.render(scene, camera);
+            markedAt = camMount.visible ? screenOf(camMount.position, 0.05) : "";
           }
           raf = requestAnimationFrame(loop);
         };
@@ -2937,6 +3033,8 @@
             data-forward-arrow={forwardArrow}
             data-cad-parts={cadPartsDrawn}
             data-cad-boards={cadBoardsDrawn}
+            data-marked-at={markedAt}
+            data-bumpers={modelBumpers.length > 0 ? `${bumpersPainted}:${modelBumpers.join(",")}` : ""}
             bind:this={hostEl}
           ></div>
           <div class="gizmo-bar">
@@ -2969,9 +3067,11 @@
       </div>
 
       <aside class="mount-form">
-        <div class="form-sec">
+        <!-- With the team's model drawn, only what changes it is here: the alliance, when its CAD names bumpers. -->
+        {#if !robotModel || modelBumpers.length > 0}
+        <div class="form-sec" data-chassis-form>
           <div style="display:flex;align-items:center;justify-content:space-between">
-            <b>FRC Swerve Robot Chassis</b>
+            <b>{robotModel ? robotModel.name : "FRC Swerve Robot Chassis"}</b>
             {#if teamNumber}<span class="chip neu mono">Team {teamNumber}</span>{/if}
           </div>
           <div class="num-grid">
@@ -2982,6 +3082,7 @@
                 <button type="button" class:on={bumperColor === "blue"} onclick={() => { bumperColor = "blue"; userEdited(); }}>Blue Alliance</button>
               </div>
             </div>
+            {#if !robotModel}
             <label class="nf">
               <span class="faint">Frame Length ({prefs.unitLength})</span>
               <input
@@ -3034,8 +3135,10 @@
                 }}
               />
             </label>
+            {/if}
           </div>
         </div>
+        {/if}
 
         <div class="form-sec">
           <b>Camera Translation ({prefs.unitLength})</b>

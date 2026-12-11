@@ -384,7 +384,10 @@ function constOf(p: CatalogParam): { type: string; value: unknown } | null {
  *  as `id`, its name as `label`, the settings changed from the board's defaults as typed constants); the wires
  *  between the page's nodes are the page's, and every other wire of the document (the host bridge's, node 0, among
  *  them) is kept. `requires` is left out: the board fills it from the nodes (HeliOS 56baa5d8). */
-export function editedDocument(boardDocument: unknown, page: { nodes: readonly ShownNode[]; edges: readonly ShownEdge[] }): { document: Record<string, any> } | { refused: string } {
+export function editedDocument(
+  boardDocument: unknown,
+  page: { nodes: readonly ShownNode[]; edges: readonly ShownEdge[] },
+): { document: Record<string, any>; indexOf: Map<string, number> } | { refused: string } {
   const doc = boardDocument && typeof boardDocument === "object" ? (JSON.parse(JSON.stringify(boardDocument)) as Record<string, any>) : null;
   const nodes: any[] | null = Array.isArray(doc?.graph?.nodes) ? doc!.graph.nodes : null;
   const edges: any[] = Array.isArray(doc?.graph?.edges) ? doc!.graph.edges : [];
@@ -441,7 +444,40 @@ export function editedDocument(boardDocument: unknown, page: { nodes: readonly S
   delete doc.requires;
   doc.metadata = { ...(doc.metadata && typeof doc.metadata === "object" ? doc.metadata : {}), editor: { edited: true } };
   doc.graph = { ...doc.graph, nodes: kept, edges: wires };
-  return { document: doc };
+  // `indexOf`: each page node's index in the document sent, which is its index in the run's plan (`run<index>`).
+  return { document: doc, indexOf };
+}
+
+/** Each node's settings as a stored document holds them (`board.pipeline.graph`'s `document`), by the uid its run's
+ *  plan gives it (`run<index>`): its typed constants' values. */
+export function documentValues(document: unknown): Map<string, Record<string, unknown>> {
+  const nodes: any[] = Array.isArray((document as any)?.graph?.nodes) ? (document as any).graph.nodes : [];
+  const out = new Map<string, Record<string, unknown>>();
+  nodes.forEach((n, at) => {
+    const consts = n?.consts && typeof n.consts === "object" ? (n.consts as Record<string, any>) : null;
+    if (!consts) return;
+    const values = Object.fromEntries(
+      Object.entries(consts).flatMap(([key, c]) => (c && typeof c === "object" && "value" in c ? [[key, c.value]] : [])),
+    );
+    if (Object.keys(values).length > 0) out.set(`run${at}`, values);
+  });
+  return out;
+}
+
+/** Where a node the board added (one the page never placed) stands: beside the placed nodes it is wired to, a column
+ *  after those that feed it (or before those it feeds), below them; null when it is wired to none of them. */
+export function besideNeighbours(
+  uid: string,
+  placed: ReadonlyMap<string, { x: number; y: number }>,
+  edges: readonly { fromNode: string; toNode: string }[],
+): { x: number; y: number } | null {
+  const feeds = edges.filter((e) => e.toNode === uid).map((e) => placed.get(e.fromNode)).filter((p) => p !== undefined);
+  const fed = edges.filter((e) => e.fromNode === uid).map((e) => placed.get(e.toNode)).filter((p) => p !== undefined);
+  const near = feeds.length > 0 ? feeds : fed;
+  if (near.length === 0) return null;
+  const x = (feeds.length > 0 ? Math.max(...feeds.map((p) => p.x)) + 252 : Math.min(...fed.map((p) => p.x)) - 252);
+  const y = Math.max(...near.map((p) => p.y)) + 40;
+  return { x: Math.max(12, x), y };
 }
 
 /** Whether a run's plan (`run.plan_explain`) is the document sent: each of its nodes at its index, of its kind. The
