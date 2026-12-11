@@ -125,6 +125,12 @@
     }
   }
 
+  /** On to the cameras: the camera cases are used at once, each at its first mount, when none is chosen yet. */
+  function toCameras() {
+    step = "cameras";
+    if (chosen.length === 0) for (const o of offered) if (o.why === "case") useAsCamera(o.part.node);
+  }
+
   function useAsCamera(node: number) {
     const part = parts.find((p) => p.node === node);
     if (!part || !frame || chosen.some((c) => c.node === node)) return;
@@ -443,7 +449,7 @@
               </div>
               <div class="ri-field"><span>Size</span><b class="mono" data-robot-size>{sizeMm}</b></div>
               <span class="sp"></span>
-              <button type="button" class="btn pri" data-frame-ok disabled={!frame} onclick={() => (step = "cameras")}>Up and forward are right</button>
+              <button type="button" class="btn pri" data-frame-ok disabled={!frame} onclick={toCameras}>Up and forward are right</button>
             {:else}
               <div class="ri-list" data-camera-parts>
                 {#each offered as o (o.part.node)}
@@ -453,10 +459,11 @@
                     class:on={selected === o.part.node}
                     data-camera-part={o.part.name}
                     data-why={o.why}
+                    data-used={chosen.some((c) => c.node === o.part.node) ? "1" : "0"}
                     onclick={() => (selected = o.part.node)}
                   >
                     <span>{o.part.name}</span>
-                    <span class="faint mono">{o.why === "name" ? "name" : "size"}</span>
+                    <span class="faint mono">{chosen.some((c) => c.node === o.part.node) ? "camera" : o.why}</span>
                   </button>
                 {:else}
                   <div class="faint">No part is named or sized like a camera: click one in the view.</div>

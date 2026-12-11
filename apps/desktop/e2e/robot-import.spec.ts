@@ -49,7 +49,9 @@ test("the robot frame from up and forward, and a camera part's first mount", () 
   expect(flipped(flipped(left))).toEqual(left);
   expect(near(flipped({ ...front, tilt: 20 }).tilt, -20)).toBe(true);
 
-  // Named camera parts first (the highest of a named branch), then camera-sized ones; rods and plates are not.
+  // Camera cases first (the highest of a case's branch), then other parts named for a camera (the highest of a
+  // named branch); camera-sized parts only when nothing is named (then the highest of a sized branch). Rods and
+  // plates are not offered.
   const part = (node: number, name: string, parent: number | null, box: Frame["box"], camera = false): CadPart => ({
     node,
     name,
@@ -66,11 +68,23 @@ test("the robot frame from up and forward, and a camera part's first mount", () 
     part(5, "Rod", 0, { min: [0, 0, 0], max: [0.1, 0.016, 0.016] }),
     // Named for a camera but 0.62 m long: what holds a camera.
     part(6, "Camera Rods", 0, { min: [-0.49, 0.41, 0.15], max: [0.13, 0.43, 0.16] }, true),
+    // An assembly named for a camera that holds a case (Jack's "Front Camera Assembly").
+    part(7, "Front Camera Assembly", 0, { min: [0.3, 0.2, -0.05], max: [0.42, 0.26, 0.05] }, true),
+    part(8, "FrontHelios Case", 7, { min: [0.36, 0.2, -0.03], max: [0.4, 0.245, 0.03] }, true),
+    part(9, "Revision block", 0, { min: [0, 0, 0], max: [0.2, 0.2, 0.2] }),
   ]);
   expect(offered.map((o) => [o.part.name, o.why])).toEqual([
-    ["Helios Case", "name"],
-    ["Sensor box", "size"],
+    ["Helios Case", "case"],
+    ["FrontHelios Case", "case"],
+    ["Front Camera Assembly", "name"],
   ]);
+  const unnamed = cameraParts([
+    part(0, "Test Robot", null, BOX),
+    part(4, "Sensor box", 0, { min: [0, 0, 0], max: [0.05, 0.04, 0.03] }),
+    part(5, "Sensor lid", 4, { min: [0, 0.03, 0], max: [0.05, 0.04, 0.03] }),
+    part(10, "Rod", 0, { min: [0, 0, 0], max: [0.1, 0.016, 0.016] }),
+  ]);
+  expect(unnamed.map((o) => [o.part.name, o.why])).toEqual([["Sensor box", "size"]]);
 });
 
 test("a robot's CAD is chosen, framed, given its cameras (one set on the board) and kept", async ({ app, bridge }) => {
@@ -111,19 +125,21 @@ test("a robot's CAD is chosen, framed, given its cameras (one set on the board) 
   await expect(view).toHaveAttribute("data-frame", "+y,+x");
   await dialog.locator("[data-frame-ok]").click();
 
-  // The camera parts by name, each picked and used: its first mount from its box.
+  // The camera cases are offered first and used at once, each at its first mount from its box.
   const offered = dialog.locator("[data-camera-part]");
   await expect(offered).toHaveCount(2);
-  await expect(offered.nth(0)).toHaveAttribute("data-why", "name");
+  await expect(offered.nth(0)).toHaveAttribute("data-why", "case");
+  await expect(offered.nth(0)).toHaveAttribute("data-used", "1");
+  await expect(offered.nth(1)).toHaveAttribute("data-used", "1");
   const fields = (cam: number) => dialog.locator("[data-chosen-camera]").nth(cam).locator("[data-mount-field]");
   const values = async (cam: number) => Promise.all((await fields(cam).all()).map((f) => f.inputValue()));
+  await expect(dialog.locator("[data-chosen-camera]")).toHaveCount(2);
+  await expect.poll(() => values(0)).toEqual(["384.5", "0", "222.5", "0", "0", "0"]);
+  await expect.poll(() => values(1)).toEqual(["0", "334.5", "102.5", "90", "0", "0"]);
+  // A part already a camera is picked, not used twice.
   await offered.nth(0).click();
   await expect(view).toHaveAttribute("data-selected-part", "Helios Case");
-  await dialog.locator("[data-use-camera]").click();
-  await expect.poll(() => values(0)).toEqual(["384.5", "0", "222.5", "0", "0", "0"]);
-  await offered.nth(1).click();
-  await dialog.locator("[data-use-camera]").click();
-  await expect.poll(() => values(1)).toEqual(["0", "334.5", "102.5", "90", "0", "0"]);
+  await expect(dialog.locator("[data-use-camera]")).toBeDisabled();
 
   // Flip turns it round and back; a number typed moves it; remove and use again gives the first mount back.
   const second = dialog.locator("[data-chosen-camera]").nth(1);

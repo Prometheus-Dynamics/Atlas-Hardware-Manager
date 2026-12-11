@@ -95,20 +95,64 @@ export type CadPart = Box & { node: number; name: string; parent: number | null;
 const CAMERA_SIZE = { least: 0.015, most: 0.15 };
 /** A part named for a camera but longer than this is what holds one (a rod, a rail), not the camera. */
 const NAMED_MOST = 0.3;
+/** At most this many parts offered by their size alone. */
+const SIZED_MOST = 12;
 
-/** The parts a person is offered as cameras: those named so (the highest of a named branch only), then those
- *  sized like a camera case, each said why. */
-export function cameraParts(parts: CadPart[]): { part: CadPart; why: "name" | "size" }[] {
+/** The words that name a camera's own case (a camera a team mounts), as a word's start. */
+const CASE_WORDS = ["helios", "raze", "limelight", "photon"] as const;
+
+/** Whether a word of `name` starts with one of `words`: at the start, after a non-letter, or at a capital after a
+ *  small letter ("Revision" does not start a word with "vision"; "FrontHelios" does with "helios"). */
+export function startsWord(name: string, words: readonly string[]): boolean {
+  const lower = name.toLowerCase();
+  for (let i = 0; i < name.length; i++) {
+    const prev = name[i - 1] ?? "";
+    const start = i === 0 || !/[a-z0-9]/i.test(prev) || (/[A-Z]/.test(name[i]!) && /[a-z]/.test(prev));
+    if (start && words.some((w) => lower.startsWith(w, i))) return true;
+  }
+  return false;
+}
+
+/** Why a part is offered as a camera: a camera's own case (used at once), named for a camera, or sized like one. */
+export type CameraOffer = { part: CadPart; why: "case" | "name" | "size" };
+
+/** The parts a person is offered as cameras, each said why: camera cases first (the highest of a case's branch),
+ *  then other parts named for a camera (the highest of a named branch); only when there are none, the first parts
+ *  sized like a camera case (the highest of a sized branch). */
+export function cameraParts(parts: CadPart[]): CameraOffer[] {
   const byNode = new Map(parts.map((p) => [p.node, p]));
   const longest = (p: CadPart) => Math.max(...[0, 1, 2].map((k) => p.max[k]! - p.min[k]!));
-  const named = parts.filter(
-    (p) => p.camera && longest(p) <= NAMED_MOST && !(p.parent !== null && byNode.get(p.parent)?.camera && longest(byNode.get(p.parent)!) <= NAMED_MOST),
-  );
-  const sized = parts.filter((p) => {
-    if (p.camera) return false;
-    const s = [0, 1, 2].map((k) => p.max[k]! - p.min[k]!).sort((a, b) => a - b);
-    // A case is a box: not a rod or a plate (its smallest side at least a quarter of its largest).
-    return s[0]! >= CAMERA_SIZE.least && s[2]! <= CAMERA_SIZE.most && s[0]! >= s[2]! / 4 && !p.name.startsWith("=>");
+  const isCase = (p: CadPart) => startsWord(p.name, CASE_WORDS) && longest(p) <= NAMED_MOST;
+  const above = (p: CadPart, test: (q: CadPart) => boolean) => {
+    for (let at = p.parent; at !== null; ) {
+      const q = byNode.get(at);
+      if (!q) return false;
+      if (test(q)) return true;
+      at = q.parent;
+    }
+    return false;
+  };
+  const cases = parts.filter((p) => isCase(p) && !above(p, isCase));
+  const inCase = (p: CadPart) => isCase(p) || above(p, isCase);
+  const namedHere = (p: CadPart) => p.camera && longest(p) <= NAMED_MOST && !inCase(p);
+  const parentOf = (p: CadPart) => (p.parent === null ? undefined : byNode.get(p.parent));
+  const named = parts.filter((p) => {
+    const parent = parentOf(p);
+    return namedHere(p) && !(parent && namedHere(parent));
   });
-  return [...named.map((part) => ({ part, why: "name" as const })), ...sized.map((part) => ({ part, why: "size" as const }))];
+  // A case is a box: not a rod or a plate (its smallest side at least a quarter of its largest). Only when no part
+  // is named for a camera: a robot has a hundred camera-sized parts (wheels, motors, hubs), so then they are noise.
+  const boxLike = (p: CadPart) => {
+    const s = [0, 1, 2].map((k) => p.max[k]! - p.min[k]!).sort((a, b) => a - b);
+    return s[0]! >= CAMERA_SIZE.least && s[2]! <= CAMERA_SIZE.most && s[0]! >= s[2]! / 4 && !p.name.startsWith("=>");
+  };
+  const sized =
+    cases.length + named.length > 0
+      ? []
+      : parts.filter((p) => !p.camera && boxLike(p) && !above(p, boxLike)).slice(0, SIZED_MOST);
+  return [
+    ...cases.map((part) => ({ part, why: "case" as const })),
+    ...named.map((part) => ({ part, why: "name" as const })),
+    ...sized.map((part) => ({ part, why: "size" as const })),
+  ];
 }
