@@ -135,7 +135,7 @@ test("an edited plan of a running preset shows no flow on what the board is not 
 });
 
 // A node count the page does not know is not printed: a stored pipeline's card shows the count of the document the
-// board keeps (`board.pipeline.list` `pipelines[].nodes`), a preset the board makes its document for only when it
+// board keeps (`board.pipeline.list` `pipelines[].nodes`) as its canvas draws it (less the host bridge), a preset the board makes its document for only when it
 // runs shows none, a running one shows its run's plan, and the node list's tab shows the board's count.
 test("a pipeline's card shows a node count only when the board gives it", async ({ app, bridge }) => {
   await demoSettled(app);
@@ -165,7 +165,8 @@ test("a pipeline's card shows a node count only when the board gives it", async 
   const ws = app.locator('[data-workspace="pipelines"]');
   const card = (name: string) =>
     ws.locator(".pipe-list .pipe-wrap").filter({ has: app.locator(".pipe-name").getByText(name, { exact: true }) });
-  await expect(card("my-tags").locator("[data-pipe-nodes]")).toHaveText("3 nodes", SETTLE);
+  // The board counts 3 (its host bridge too); the canvas draws the camera and the detector.
+  await expect(card("my-tags").locator("[data-pipe-nodes]")).toHaveText("2 nodes", SETTLE);
   await expect(card("mapping-3d-live")).toBeVisible();
   await expect(card("mapping-3d-live").locator("[data-pipe-nodes]")).toHaveCount(0);
   await expect(ws.locator(".pipe-list")).not.toContainText("0 nodes");

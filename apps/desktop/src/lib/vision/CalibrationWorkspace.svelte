@@ -2610,7 +2610,8 @@
           includeLensAssembly: true,
           scale: 1.35,
           diffuserColor: 0xe5484d,
-          diffuserIntensity: 0.6,
+          // Lit as the other boards' rings are (`rebuildStandIns`, 1.15): the board this page calibrates reads red.
+          diffuserIntensity: 1.15,
         });
         if (gone) return;
         camVisual.add(razeCam);

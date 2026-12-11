@@ -48,7 +48,7 @@
     type PaletteCategory,
     type SocketType,
   } from "./eidosCatalog";
-  import { PATCH_APPLIES, boardGroup, editedDocument, paramsFromEntry, patchArg, readableKind, runGraph, runIsDocument, runSettings, settingInputs } from "./boardPipeline";
+  import { PATCH_APPLIES, boardGroup, codeSpans, editedDocument, paramsFromEntry, patchArg, readableKind, runGraph, runIsDocument, runSettings, settingInputs } from "./boardPipeline";
 
   let {
     boardId,
@@ -638,6 +638,7 @@
       ...(p.options ? { options: [...p.options], choice: p.choice ?? p.options[0] } : {}),
       ...(p.text !== undefined ? { text: p.text, placeholder: p.placeholder } : {}),
       ...(p.readonly ? { readonly: true } : {}),
+      ...(p.unranged ? { unranged: true } : {}),
       // The board's type and default: what Apply needs to send a change as a typed constant (`constOf`).
       ...(p.boardType !== undefined ? { boardType: p.boardType, boardDefault: p.boardDefault } : {}),
     };
@@ -1074,11 +1075,13 @@
   /** Each stored pipeline's node count as the board gives it (`pipelines[].nodes`: the document it keeps for a graph
    *  of the user's own, host bridge included; null for a preset, whose document is made when it runs). */
   let boardNodeCount = $state<Record<string, number | null>>({});
-  /** A pipeline's node count when it is known: the board's, else the plan the page holds; null when not known. */
+  /** A pipeline's node count as its canvas draws it: the plan the page holds, else the board's count less the host
+   *  bridge (node 0 of a graph document, which the canvas never draws); null when not known. The board's count
+   *  for an edited graph is one more than its canvas otherwise. */
   function nodeCount(pipe: PipelineDef): number | null {
+    if (pipe.nodes.length > 0) return pipe.nodes.length;
     const given = boardNodeCount[pipe.id];
-    if (typeof given === "number") return given;
-    return pipe.nodes.length > 0 ? pipe.nodes.length : null;
+    return typeof given === "number" ? Math.max(0, given - 1) : null;
   }
   /** Each running pipeline's settings as the board last reported them (`runSettings`). */
   const runSettingsOf: Record<string, Record<string, unknown>> = {};
@@ -4304,6 +4307,32 @@
         }}
       />
     </label>
+  {:else if param.unranged}
+    <!-- A number the board gives no range for: typed, never on a made-up slider. -->
+    <label class="param-sel-row" data-param={param.key} data-param-number>
+      <span class="param-sel-lbl">{param.label}</span>
+      <input
+        class="inp mono param-sel"
+        type="number"
+        aria-label={param.label}
+        step={param.step}
+        min={Number.isFinite(param.min) ? param.min : undefined}
+        value={param.value}
+        onchange={(e) => {
+          const input = e.currentTarget as HTMLInputElement;
+          let n = Number(input.value);
+          if (input.value.trim() === "" || !Number.isFinite(n)) {
+            input.value = String(param.value);
+            return;
+          }
+          if (param.step >= 1) n = Math.round(n);
+          if (Number.isFinite(param.min)) n = Math.max(param.min, n);
+          input.value = String(n);
+          param.value = n;
+          schedulePipelinePatch(node, param, n, false);
+        }}
+      />
+    </label>
   {:else}
     <div data-param={param.key}>
       <StudioControl
@@ -4863,7 +4892,9 @@
                           <b class="ell">{item.name}</b>
                           <span class="src-pill src-{item.source.toLowerCase()}">{item.source}</span>
                         </div>
-                        <div class="pal-desc">{item.desc}</div>
+                        <div class="pal-desc">
+                          {#each codeSpans(item.desc) as piece, at (at)}{#if piece.code}<code>{piece.text}</code>{:else}{piece.text}{/if}{/each}
+                        </div>
                         <div class="pal-card-foot">
                           <span class="lib-socks">
                             {#each item.inputs as p, pi (`in-${pi}`)}
@@ -6960,6 +6991,11 @@
     font-size: 10.5px;
     line-height: 1.32;
     color: var(--fg-muted);
+  }
+  .pal-desc code {
+    font-family: var(--font-code);
+    font-size: 10px;
+    color: var(--fg);
   }
   .pal-card-foot {
     display: flex;

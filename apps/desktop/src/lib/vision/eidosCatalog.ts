@@ -42,6 +42,8 @@ export type PaletteCategory =
   | "AI & ML"
   | "Pose & Geometry"
   | "Outputs & Publish"
+  | "Features & Motion"
+  | "Drawing & Overlays"
   | "Math & Logic";
 
 export type CategoryMeta = {
@@ -61,6 +63,8 @@ export const PALETTE_CATEGORIES: CategoryMeta[] = [
   { id: "AI & ML",               label: "AI & ML",               color: "#8b5cf6", shortDesc: "YOLO object detection, image classification & 2D detection export" },
   { id: "Pose & Geometry",       label: "Pose & Geometry",       color: "#a855f7", shortDesc: "PnP, IMU fusion, multi-tag pose, transforms & Kalman" },
   { id: "Outputs & Publish",     label: "Outputs & Publish",     color: "#e5484d", shortDesc: "Annotated streams, Orion, NT4, map/depth export & record" },
+  { id: "Features & Motion",     label: "Features & Motion",     color: "#84cc16", shortDesc: "Corners, keypoints, matching, optical flow & motion masks" },
+  { id: "Drawing & Overlays",    label: "Drawing & Overlays",    color: "#f472b6", shortDesc: "Tag, pose, contour & detection overlays drawn on frames" },
   { id: "Math & Logic",          label: "Math & Logic",          color: "#ec4899", shortDesc: "Gates, debouncing, boolean logic & smoothing" },
 ];
 
@@ -91,6 +95,8 @@ export type CatalogParam = {
   options?: string[];
   /** Currently selected string choice when `options` is provided. */
   choice?: string;
+  /** A number the board declares no range for: a number box, not a slider (`paramsFromConfig`). */
+  unranged?: boolean;
   /** Optional free-text string value (e.g. MJPEG URL, NT4 table, Orion peer ID). */
   text?: string;
   placeholder?: string;

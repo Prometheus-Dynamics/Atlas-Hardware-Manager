@@ -71,15 +71,19 @@ export function paramsFromConfig(config: unknown): CatalogParam[] {
         const options = choices.includes(choice) ? [...choices] : [choice, ...choices];
         out.push({ key, label, value: Math.max(0, options.indexOf(choice)), min: 0, max: options.length - 1, step: 1, options, choice, boardType: type, boardDefault: given });
       } else if (typeof given === "number" && /^(u|i)\d+$|^f\d+$/.test(type)) {
+        // A slider runs over the range the board declares (a run setting's, `SETTING_RANGES`); a number the board
+        // gives no range for is a number box (a range made up from the default, 0 to 4 times it, put a setting's
+        // real values out of reach: Contrast Stretch's High, 0 to 255, on a 0 to 940 slider).
         const range = SETTING_RANGES[key];
         const whole = type.startsWith("u") || type.startsWith("i");
         out.push({
           key,
           label,
           value: given,
-          min: range?.min ?? (type.startsWith("u") ? 0 : Math.min(0, given)),
-          max: range?.max ?? Math.max(1, Math.abs(given) * 4),
+          min: range?.min ?? (type.startsWith("u") ? 0 : Number.NEGATIVE_INFINITY),
+          max: range?.max ?? Number.POSITIVE_INFINITY,
           step: range?.step ?? (whole ? 1 : 0.01),
+          ...(range ? {} : { unranged: true }),
           boardType: type,
           boardDefault: given,
         });
@@ -106,20 +110,107 @@ export function paramsFromEntry(entry: { config?: unknown; inputs?: unknown }): 
   return [...paramsFromConfig(entry.config), ...paramsFromConfig([{ fields: settingInputs(entry.inputs) }])];
 }
 
-/** A node kind's id read as words, for a kind Atlas has none for and no board label is known: its last part,
- *  `eidos:filter.contrast_stretch` → "Contrast Stretch". */
+/** How a word of a kind's id is written in its title: an acronym in capitals, a joining word in lower case. */
+const ID_WORDS: Record<string, string> = {
+  hls: "HLS",
+  hsv: "HSV",
+  rgb: "RGB",
+  lab: "Lab",
+  luv: "Luv",
+  xyz: "XYZ",
+  ycbcr: "YCbCr",
+  yuv: "YUV",
+  orb: "ORB",
+  fast: "FAST",
+  brief: "BRIEF",
+  io: "I/O",
+  pnp: "PnP",
+  ransac: "RANSAC",
+  clahe: "CLAHE",
+  clahe64: "CLAHE 64",
+  lut: "LUT",
+  imu: "IMU",
+  ml: "ML",
+  nt4: "NT4",
+  json: "JSON",
+  mjpeg: "MJPEG",
+  pgm: "PGM",
+  ppm: "PPM",
+  sbs: "SBS",
+  yolo: "YOLO",
+  sim3: "Sim(3)",
+  f32: "F32",
+  "2d": "2D",
+  "3d": "3D",
+  to: "to",
+  of: "of",
+  and: "and",
+  from: "from",
+};
+
+/** A node kind's id read as words, for a kind Atlas has none for and no board label is known: what follows its first
+ *  part, `eidos:filter.contrast_stretch` → "Contrast Stretch", `eidos:color.hls_to_rgb` → "HLS to RGB",
+ *  `eidos:draw.frame_overlay.additive` → "Frame Overlay Additive". */
 export function readableKind(id: string): string {
-  const last = id.split(":").pop()!.split(".").pop()!;
-  return last.split(/[_-]+/).filter(Boolean).map((w) => w[0]!.toUpperCase() + w.slice(1)).join(" ") || id;
+  const parts = id.split(":").pop()!.split(".");
+  const rest = parts.length > 1 ? parts.slice(1) : parts;
+  const words = rest.join("_").split(/[_-]+/).filter(Boolean);
+  return (
+    words
+      .map((w, at) => {
+        const known = ID_WORDS[w.toLowerCase()];
+        if (known && !(at === 0 && known === known.toLowerCase())) return known;
+        return w[0]!.toUpperCase() + w.slice(1);
+      })
+      .join(" ") || id
+  );
 }
 
-/** The group a board's node kind is listed in when Atlas has no words for it: the board's own category, else its id's
- *  first part (`eidos:filter.x` → "Filter", `lemnos.imu` → "Lemnos"). */
+/** The group each part of the catalog's ids is listed in, by what its kinds do: one group for one meaning, Atlas's
+ *  words (the board's catalog gives no group). */
+const DOMAIN_GROUPS: Record<string, string> = {
+  styx: "Camera & Input",
+  io: "Camera & Input",
+  stereo: "Camera & Input",
+  lemnos: "Sensors",
+  filter: "Filters & Preprocess",
+  pyramid: "Filters & Preprocess",
+  sampling: "Filters & Preprocess",
+  geometry: "Filters & Preprocess",
+  color: "Color & Threshold",
+  mask: "Color & Threshold",
+  contour: "Contours & Morphology",
+  aruco: "AprilTag & Fiducials",
+  detectors: "AprilTag & Fiducials",
+  ml: "AI & ML",
+  calibration: "Pose & Geometry",
+  localization: "Pose & Geometry",
+  estimation: "Pose & Geometry",
+  mapping: "Pose & Geometry",
+  dense: "Pose & Geometry",
+  depth: "Pose & Geometry",
+  helios: "Pose & Geometry",
+  export: "Outputs & Publish",
+  features: "Features & Motion",
+  motion: "Features & Motion",
+  draw: "Drawing & Overlays",
+};
+
+/** The group a board's node kind is listed in when Atlas has no words for it: the board's own category when it gives
+ *  one, else its id part's (`DOMAIN_GROUPS`: `eidos:filter.x` → "Filters & Preprocess"), else that part as words. */
 export function boardGroup(id: string, category?: unknown): string {
   if (typeof category === "string" && category.trim()) return category.trim();
   const rest = id.includes(":") ? id.slice(id.indexOf(":") + 1) : id;
   const first = rest.split(".")[0] || rest;
-  return readableKind(first);
+  return DOMAIN_GROUPS[first.toLowerCase()] ?? readableKind(first);
+}
+
+/** A board's description in pieces, its code marks (`low..=high`) apart: shown as code, never as backticks. */
+export function codeSpans(text: string): { code: boolean; text: string }[] {
+  return text
+    .split("`")
+    .map((piece, at) => ({ code: at % 2 === 1, text: piece }))
+    .filter((piece) => piece.text.length > 0);
 }
 
 export type RunNode = {
