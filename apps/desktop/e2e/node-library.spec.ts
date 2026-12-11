@@ -8,7 +8,7 @@
 // `odd`, sent as typed constants; and a graph's card counts its nodes as its canvas draws them.
 import type { Locator, Page } from "@playwright/test";
 import { DEMO, SETTLE, demoSettled, expect, test } from "./bridge";
-import { fitSetting, paramsFromConfig } from "../src/lib/vision/boardPipeline";
+import { fitSetting, paramsFromConfig, refusalText } from "../src/lib/vision/boardPipeline";
 
 /** Sets a node setting as a user types it: a slider's value typed in its value box, or a number box. */
 async function setSetting(ws: Locator, key: string, value: string) {
@@ -32,6 +32,14 @@ async function settingShown(ws: Locator, key: string): Promise<string | undefine
   if ((await row.locator(".sc-val").count()) > 0) return (await row.locator(".sc-val").textContent())?.trim();
   return row.locator("input").inputValue();
 }
+
+test("a refused deploy is shown in the board's words, whole", () => {
+  const said = "node 3 (eidos:depth.stereo) port `num_disparities`: 999 is above its maximum 256";
+  expect(refusalText([{ message: said, severity: "error" }])).toBe(said);
+  expect(refusalText([{ message: said }, { message: "second" }])).toBe(`${said}\nsecond`);
+  expect(refusalText(said)).toBe(said);
+  expect(refusalText([])).toBe("The board did not store the graph, and did not say why.");
+});
 
 test("a setting's control is what the board declares: a slider over min..max, else a number box; odd kept odd", () => {
   const [both, low, none, odd] = paramsFromConfig([

@@ -45,6 +45,8 @@
     flex: 1;
     min-width: 0;
     word-break: break-word;
+    /* A message of several lines (a board's diagnostics, one a line) keeps its lines. */
+    white-space: pre-line;
   }
   .notice-close {
     flex: none;

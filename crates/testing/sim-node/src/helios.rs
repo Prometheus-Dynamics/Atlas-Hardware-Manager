@@ -147,7 +147,7 @@ pub const GRAPHS: [&str; 7] = [
 /// its run report gives its nodes ([`FIXTURE`]).
 pub const STEPS: [(&str, f64); 2] = [("Camera Input", 1200.0), ("AprilTag Pose", 800.0)];
 /// The board.pipeline answers of a host built as daedalusd builds one, with the plugins an image loads, kept as
-/// HeliOS wrote them (`board-pipeline.json`, helios-api `conformance::simulator_fixture` at HeliOS 9cbe8105; its
+/// HeliOS wrote them (`board-pipeline.json`, helios-api `conformance::simulator_fixture` at HeliOS 8ed2c62e; its
 /// `from` names each library's commit and that it was built on a PC, not a board): the catalog's pages, the list,
 /// and for each preset its document (`board.pipeline.graph`) and a run's report (`board.pipeline.heatmap` `run`).
 pub const FIXTURE: &str = include_str!("board-pipeline.json");
@@ -848,6 +848,13 @@ impl Journal {
                 "put_graph failed: graph `{name}` was not stored: not a daedalus.graph document"
             ));
         }
+        // A setting outside the limits its kind declares is refused, nothing stored (HeliOS 8ed2c62e: `ok` false,
+        // the first diagnostic naming the node, the port and the limit).
+        if let Some(message) = self.range_refusal(&document) {
+            return Ok(
+                json!({ "ok": false, "graph": name, "diagnostics": [{ "message": message }] }),
+            );
+        }
         self.stored.retain(|(kept, _)| *kept != name);
         self.stored.push((name.clone(), document));
         if args.get("activate").and_then(Value::as_bool) != Some(true) {
@@ -862,6 +869,46 @@ impl Journal {
         }
         let started = self.activate(&start)?;
         Ok(json!({ "ok": true, "graph": name, "run_id": started["run_id"] }))
+    }
+
+    /// The first setting in `document` outside its kind's declared `min`/`max` (or even where `odd`), in words.
+    fn range_refusal(&self, document: &Value) -> Option<String> {
+        let nodes = document["graph"]["nodes"].as_array()?;
+        for (index, node) in nodes.iter().enumerate() {
+            let kind = node["id"].as_str().unwrap_or_default();
+            let Some(entry) = self.catalog.iter().find(|entry| entry["id"] == kind) else {
+                continue;
+            };
+            let ports = entry["inputs"].as_array().into_iter().flatten().chain(
+                entry["config"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|group| group["fields"].as_array().into_iter().flatten()),
+            );
+            let Some(consts) = node["consts"].as_object() else {
+                continue;
+            };
+            for port in ports {
+                let Some(key) = port["name"].as_str() else {
+                    continue;
+                };
+                let Some(value) = consts.get(key).and_then(|c| c["value"].as_f64()) else {
+                    continue;
+                };
+                let at = format!("node {index} ({kind}) port `{key}`");
+                if let Some(min) = port["min"].as_f64().filter(|min| value < *min) {
+                    return Some(format!("{at}: {value} is below its minimum {min}"));
+                }
+                if let Some(max) = port["max"].as_f64().filter(|max| value > *max) {
+                    return Some(format!("{at}: {value} is above its maximum {max}"));
+                }
+                if port["odd"] == true && value.rem_euclid(2.0) != 1.0 {
+                    return Some(format!("{at}: {value} must be odd"));
+                }
+            }
+        }
+        None
     }
 
     /// The document a graph of the user's own is kept as, by name.
@@ -1256,8 +1303,14 @@ impl Journal {
                     '='
                 });
             }
+            // A saved calibration's lens numbers, else the uncalibrated nominal lens (HeliOS 32724b82: `intrinsics`
+            // says which).
+            let saved = self.calibration.saved_at((width, height));
+            let lens =
+                |key: &str, nominal: f64| saved.and_then(|c| c[key].as_f64()).unwrap_or(nominal);
             out["depth"] = json!({
                 "camera": CALIBRATION_STREAM,
+                "intrinsics": if saved.is_some() { "calibration" } else { "default" },
                 "min_m": 0.5,
                 "max_m": 10.0,
                 "grid_w": gw,
@@ -1267,10 +1320,10 @@ impl Journal {
                 // into a cloud and a surface mesh with these.
                 "width": width,
                 "height": height,
-                "fx": f64::from(width) * 0.9,
-                "fy": f64::from(width) * 0.9,
-                "cx": f64::from(width) * 0.5,
-                "cy": f64::from(height) * 0.5,
+                "fx": lens("fx", f64::from(width) * 0.9),
+                "fy": lens("fy", f64::from(width) * 0.9),
+                "cx": lens("cx", f64::from(width) * 0.5),
+                "cy": lens("cy", f64::from(height) * 0.5),
                 "points": [[0.0, 0.0, 1.4], [-0.3, 0.1, 1.8], [0.35, -0.1, 2.2]],
             });
         }
@@ -2340,6 +2393,90 @@ mod tests {
                 ty.starts_with('?') || object.contains_key(name),
                 "{shape} field `{name}` is left out"
             );
+        }
+    }
+
+    /// A graph whose setting is outside its kind's declared limits is refused whole and nothing is stored (HeliOS
+    /// 8ed2c62e); every preset's own document is within them.
+    #[test]
+    fn a_deploy_outside_a_declared_range_is_refused_naming_the_node_port_and_limit() {
+        let mut journal = Journal {
+            catalog: catalog_nodes(usize::MAX),
+            ..Journal::new()
+        };
+        for preset in GRAPHS {
+            let document = preset_document(preset);
+            if !document.is_null() {
+                assert_eq!(journal.range_refusal(&document), None, "{preset}");
+            }
+        }
+        let mut document = preset_document("stereo-depth-live");
+        let index = document["graph"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|node| node["id"] == "eidos:depth.stereo")
+            .unwrap();
+        document["graph"]["nodes"][index]["consts"]["num_disparities"]["value"] = json!(999);
+        let args =
+            json!({ "name": "too-wide", "graph_json": document.to_string(), "activate": true });
+        let answer = journal
+            .answer("board.pipeline.deploy", args.to_string().as_bytes())
+            .unwrap();
+        assert_eq!(answer["ok"], false);
+        assert_eq!(
+            answer["diagnostics"][0]["message"],
+            format!(
+                "node {index} (eidos:depth.stereo) port `num_disparities`: 999 is above its maximum 256"
+            )
+        );
+        assert!(journal.stored_document("too-wide").is_none());
+    }
+
+    /// A depth sample says where its lens numbers came from (HeliOS 32724b82 `intrinsics`): the nominal lens before a
+    /// calibration is saved for the stream's size, the saved calibration's numbers after.
+    #[test]
+    fn a_depth_sample_names_its_lens_default_until_a_calibration_is_saved() {
+        let mut journal = Journal {
+            catalog: catalog_nodes(1),
+            ..Journal::new()
+        };
+        journal
+            .answer(
+                "board.pipeline.activate",
+                br#"{"name":"stereo-depth-live"}"#,
+            )
+            .unwrap();
+        let period = crate::styx::frame_period_ns(crate::styx::CAM0_FPS_MILLI);
+        let depth = journal.detections_at(40 * period)["depth"].clone();
+        assert_eq!(depth["intrinsics"], "default");
+        let (width, _) = crate::calibration::SIZE;
+        assert_eq!(depth["fx"].as_f64(), Some(f64::from(width) * 0.9));
+
+        journal.calibration.set_target(true);
+        journal
+            .answer(
+                "calibration.start",
+                br#"{"target":{"kind":"chessboard","cols":9,"rows":6,"square_m":0.025},"capture":"auto"}"#,
+            )
+            .unwrap();
+        for n in 0..(9_000_000_000 / period) {
+            journal.calibration.update_at(n * period).unwrap();
+        }
+        journal.answer("calibration.solve", b"").unwrap();
+        journal.calibration.result_update().unwrap();
+        journal
+            .answer("calibration.save", br#"{"force":true}"#)
+            .unwrap();
+        let saved = journal
+            .calibration
+            .saved_at(crate::calibration::SIZE)
+            .unwrap()
+            .clone();
+        let depth = journal.detections_at(41 * period)["depth"].clone();
+        assert_eq!(depth["intrinsics"], "calibration");
+        for key in ["fx", "fy", "cx", "cy"] {
+            assert_eq!(depth[key], saved[key], "{key}");
         }
     }
 

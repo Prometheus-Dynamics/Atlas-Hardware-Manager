@@ -507,6 +507,8 @@ test("3D Depth's clip opens on the board's own depths and reaches as far as a de
   const reading = (what: string) => async () =>
     Number.parseFloat((await depth.locator(`label.dd-field:has([data-depth-${what}]) .mono`).textContent()) ?? "");
   await expect.poll(reading("far"), SETTLE).toBeGreaterThan(8.5);
+  // No calibration is saved on the simulated board: its depth is placed with a default lens, and says so.
+  await expect(depth.locator('[data-depth-lens="default"]')).toHaveText("Not calibrated: placed with a default lens");
   expect(await reading("far")()).toBeLessThanOrEqual(9.1);
   expect(await reading("near")()).toBeGreaterThanOrEqual(1.5);
   expect(await reading("near")()).toBeLessThan(1.9);

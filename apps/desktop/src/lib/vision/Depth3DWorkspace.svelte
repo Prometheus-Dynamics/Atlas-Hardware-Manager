@@ -124,6 +124,14 @@
   let selectedCamId = $state<string>("");
   let userPickedCam = $state(false);
   let depthSourceCamera = $state<string | null>(null);
+  /** Where the depth's lens numbers came from (the sample's `intrinsics`, HeliOS 32724b82): "calibration" (the
+   *  stream's saved calibration), "default" (an uncalibrated nominal lens), "graph" (set by the user's graph); null
+   *  when the board does not say. */
+  let depthLens = $state<string | null>(null);
+  const LENS_WORDS: Record<string, string> = {
+    default: "Not calibrated: placed with a default lens",
+    graph: "Lens numbers set by the graph",
+  };
   let historyFrames = $state<1 | 10 | 25 | 60>(10);
   let pointSizePx = $state(2.0);
   let nearClipM = $state(0.2);
@@ -890,6 +898,7 @@
     if (typeof d.camera === "string" && d.camera.trim()) {
       depthSourceCamera = d.camera.trim();
     }
+    depthLens = typeof d.intrinsics === "string" && d.intrinsics.trim() ? d.intrinsics.trim() : null;
 
     const now = performance.now();
     rxTimestamps.push(now);
@@ -1381,6 +1390,7 @@
     hasMapStream = false;
     slamState = null;
     depthSourceCamera = null;
+    depthLens = null;
     userPickedCam = false;
     if (!bid) return;
 
@@ -2143,6 +2153,10 @@
       <span class="chip neu mono" data-depth-status="standby">
         <span class="dot off"></span>Standby · No depth stream
       </span>
+    {/if}
+
+    {#if (depthPointCount > 0 || hasGridStream) && depthLens && depthLens !== "calibration"}
+      <span class="chip warn mono" data-depth-lens={depthLens}>{LENS_WORDS[depthLens] ?? `Lens: ${depthLens}`}</span>
     {/if}
 
     {#if slamState}

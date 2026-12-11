@@ -48,7 +48,7 @@
     type PaletteCategory,
     type SocketType,
   } from "./eidosCatalog";
-  import { PATCH_APPLIES, besideNeighbours, boardGroup, codeSpans, documentValues, editedDocument, fitSetting, paramsFromEntry, patchArg, readableKind, runGraph, runIsDocument, runSettings, settingInputs } from "./boardPipeline";
+  import { PATCH_APPLIES, besideNeighbours, boardGroup, codeSpans, documentValues, editedDocument, fitSetting, paramsFromEntry, refusalText, patchArg, readableKind, runGraph, runIsDocument, runSettings, settingInputs } from "./boardPipeline";
 
   let {
     boardId,
@@ -1141,8 +1141,7 @@
         }),
       );
       if (answer?.ok === false) {
-        const said = answer.diagnostics;
-        notice = { tone: "err", text: typeof said === "string" ? said : JSON.stringify(said ?? "The board did not store the graph.") };
+        notice = { tone: "err", text: refusalText(answer.diagnostics) };
         return;
       }
       if (bid !== boardId) return;

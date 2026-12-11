@@ -175,6 +175,20 @@ const ID_WORDS: Record<string, string> = {
 /** A node kind's id read as words, for a kind Atlas has none for and no board label is known: what follows its first
  *  part, `eidos:filter.contrast_stretch` → "Contrast Stretch", `eidos:color.hls_to_rgb` → "HLS to RGB",
  *  `eidos:draw.frame_overlay.additive` → "Frame Overlay Additive". */
+/** A refused deploy's words, whole (HeliOS 8ed2c62e: `ok` false, `diagnostics[0].message` names the node, the port
+ *  and the limit): each diagnostic's message, one a line; a board that says it in one string, that string. */
+export function refusalText(diagnostics: unknown): string {
+  if (typeof diagnostics === "string" && diagnostics.trim()) return diagnostics.trim();
+  if (Array.isArray(diagnostics)) {
+    const said = diagnostics
+      .map((d) => (typeof d === "string" ? d : d && typeof d === "object" ? (d as { message?: unknown }).message : undefined))
+      .filter((m): m is string => typeof m === "string" && m.trim() !== "")
+      .map((m) => m.trim());
+    if (said.length > 0) return said.join("\n");
+  }
+  return "The board did not store the graph, and did not say why.";
+}
+
 export function readableKind(id: string): string {
   const parts = id.split(":").pop()!.split(".");
   const rest = parts.length > 1 ? parts.slice(1) : parts;

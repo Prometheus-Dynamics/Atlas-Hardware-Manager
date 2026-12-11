@@ -117,8 +117,8 @@ test("board.pipeline.catalog pages, and the Nodes list holds every page's nodes"
   await app.getByRole("tab", { name: /^Nodes\b/ }).click();
   const library = app.locator("[data-node-library]");
   await library.getByPlaceholder(/Search nodes/).fill("styx.stereo_source");
-  // The last page's last node is there: the palette asked after every `next`.
-  await expect(library.locator(".pal-card", { hasText: "Stereo Camera Pair" })).toHaveCount(1, SETTLE);
+  // The last page's last node is there: the palette asked after every `next`. Its title is the board's own.
+  await expect(library.locator(".pal-card", { hasText: "Stereo Camera Input" })).toHaveCount(1, SETTLE);
 });
 
 // With daedalusd running, the Pipelines page reads the board's answers by helios/api/board.toml's shapes: the

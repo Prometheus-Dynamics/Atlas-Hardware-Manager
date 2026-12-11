@@ -156,6 +156,11 @@ impl Session {
 }
 
 impl Calibration {
+    /// The calibration saved for a frame size, if one is.
+    pub fn saved_at(&self, size: (u32, u32)) -> Option<&Value> {
+        self.saved.iter().find(|(s, _)| *s == size).map(|(_, c)| c)
+    }
+
     /// Whether the simulated camera sees a target.
     pub fn set_target(&mut self, on: bool) {
         self.target = on;
