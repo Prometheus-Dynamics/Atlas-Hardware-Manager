@@ -188,7 +188,14 @@ test("the 3D field reads each camera's calibration and mount once, by its Styx i
   await expect(app.locator('[data-workspace="results"]')).toBeVisible(SETTLE);
   await app.locator('[data-results-mode="field"]').click();
   await expect(app.locator('[data-workspace="field"]')).toBeVisible(SETTLE);
-  await expect.poll(() => asked.filter((a) => a.name === "board.calibration.get").length, SETTLE).toBeGreaterThan(0);
+  // Both of the simulated board's cameras read (a snapshot after the first left the second's read to come inside
+  // the hold below on a loaded runner: ddff70cc, CI).
+  await expect
+    .poll(() => new Set(asked.filter((a) => a.name === "board.calibration.get").map((a) => a.camera)).size, SETTLE)
+    .toBe(2);
+  await expect
+    .poll(() => new Set(asked.filter((a) => a.name === "board.camera.mount.get").map((a) => a.camera)).size, SETTLE)
+    .toBe(2);
   // The board's camera listing is read again every second; six of those pass, and nothing is asked again.
   const seen = asked.length;
   await app.waitForTimeout(6_000);

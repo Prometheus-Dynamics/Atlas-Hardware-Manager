@@ -81,7 +81,9 @@ test("the board's 3D view keeps one WebGL context while its motion stream pauses
   const before = await made(app);
   const first = await canvas.elementHandle();
   const stopTiming = await timeFrames(app);
-  // Ten pauses of 3 s (past the view's 2 s live window), each followed by samples again.
+  // Ten pauses of 3 s (past the view's 2 s live window), each followed by samples again until the view is live.
+  // A resume that ended at once (the next pause a bridge call later) left its samples arriving inside that pause, so
+  // a loaded runner saw one pause not yet stale at 3 s (ddff70cc, CI).
   const staleShown: boolean[] = [];
   for (let pause = 0; pause < 10; pause += 1) {
     await bridge.call("sim.node", { imu_quiet: true });
@@ -90,6 +92,7 @@ test("the board's 3D view keeps one WebGL context while its motion stream pauses
     await bridge.call("sim.node", { imu_quiet: false });
     await expect(view.locator(".three-host canvas")).toBeVisible(SETTLE);
     await expect(view.locator('[data-imu-unavailable]')).toHaveCount(0, SETTLE);
+    await expect(view.locator(".three-host")).toHaveAttribute("data-stale", "false", SETTLE);
   }
   const frames = await stopTiming();
   const contexts = (await made(app)) - before;

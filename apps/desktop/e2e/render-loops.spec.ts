@@ -77,11 +77,20 @@ async function orbit(app: Page, canvas: Locator) {
   await app.mouse.move(cx, cy);
   await app.mouse.down();
   const marks: [number, number][] = [[Date.now(), await draws()]];
-  for (let i = 0; i < 120; i += 1) {
+  // A drag of 120 moves or 4 s, whichever ends first: each move waits for the page to take it, so where the view is
+  // drawn in software (a CI runner: the field view at well under a frame a second) a set count of moves ran past
+  // the test's time (ddff70cc, CI).
+  const dragStart = Date.now();
+  let halfMarked = false;
+  for (let i = 0; i < 120 && Date.now() - dragStart < 4000; i += 1) {
     await app.mouse.move(cx + Math.sin(i / 10) * box.width * 0.3, cy + Math.cos(i / 14) * box.height * 0.15);
     await app.waitForTimeout(16);
-    if (i === 59) marks.push([Date.now(), await draws()]);
+    if (!halfMarked && (i === 59 || Date.now() - dragStart >= 2000)) {
+      halfMarked = true;
+      marks.push([Date.now(), await draws()]);
+    }
   }
+  if (!halfMarked) marks.push([Date.now(), await draws()]);
   marks.push([Date.now(), await draws()]);
   await app.mouse.up();
   const ft = await app.evaluate(() => {
