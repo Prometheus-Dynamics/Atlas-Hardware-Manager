@@ -67,3 +67,8 @@ export function href(page: PageName, arg = "", tab = ""): string {
 export function go(page: PageName, arg = "", tab = "") {
   location.hash = href(page, arg, tab).slice(1);
 }
+
+/** Like `go`, in the place of the page shown: Back does not come to it again. */
+export function goInPlace(page: PageName, arg = "", tab = "") {
+  location.replace(href(page, arg, tab));
+}

@@ -30,7 +30,7 @@
   import { keepBoardOpen } from "../api/live";
   import { IS_WEB_MODE } from "../api/mode";
   import { app, breadcrumb, inventory, logUiError, scan, topic } from "../stores/app.svelte";
-  import { go, route } from "../stores/route.svelte";
+  import { go, goInPlace, route } from "../stores/route.svelte";
   import { clock, dayTime, eventTime, size, uptime } from "../ui/format";
   import { isHosted, nameOf, pageOf, reachedBy, stateOf } from "../devices/state";
   import { tree } from "../devices/tree";
@@ -563,13 +563,18 @@
     };
   });
 
-  // Keep `workspace` synced when navigating via Sidebar `?tab=` links or Ctrl+K Command Palette.
+  // The tab the address names (Sidebar `?tab=` links, the command palette), once the board offers it. A tab that is
+  // clicked goes into the address too: an address still naming the old one took the click back at the next thing the
+  // board said, and a link to a tab left by a click did nothing.
+  const routeTab = $derived.by((): LegacyWorkspace | "" => {
+    const t = route.tab as LegacyWorkspace | "";
+    if (route.page !== "board" || route.arg !== id || t === "") return "";
+    const offered = t === "field" || t === "depth3d" || (t === "cameras" && hasVisionStudio) || workspaces.some((w) => w.id === t);
+    return offered ? t : "";
+  });
   $effect(() => {
-    const t = route.tab as LegacyWorkspace;
-    if (route.page === "board" && route.arg === id && t) {
-      if (t === "field" || t === "depth3d" || t === "cameras" || workspaces.some((w) => w.id === t)) {
-        selectWorkspace(t, false);
-      }
+    if (routeTab !== "") {
+      selectWorkspace(routeTab, false);
     } else if (route.page === "board" && route.arg === id && route.tab === "" && isStandaloneWeb) {
       workspace = "overview";
     }
@@ -591,9 +596,10 @@
     }
     workspace = resolved;
     systemMenuOpen = false;
-    if (syncRoute && isStandaloneWeb) {
-      go("board", id, resolved);
-    }
+    if (!syncRoute) return;
+    // On its own the board page's tabs are the app's pages, and Back goes through them.
+    if (isStandaloneWeb) go("board", id, resolved);
+    else goInPlace("board", id, resolved);
   }
 
   const productStr = $derived(
