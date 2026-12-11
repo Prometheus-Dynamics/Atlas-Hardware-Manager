@@ -168,7 +168,8 @@
       await call("robot_model.import_keep", {
         name: shown.name,
         matrix: frameMatrix(frame),
-        cameras: chosen.map((c) => ({ name: c.name, mount: c.mount })),
+        // The part's node too: the 3D views draw our board in its place and hide it.
+        cameras: chosen.map((c) => ({ name: c.name, mount: c.mount, node: c.node })),
       });
       close();
     } catch (e) {

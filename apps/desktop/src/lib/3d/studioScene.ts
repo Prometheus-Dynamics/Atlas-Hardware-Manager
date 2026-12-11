@@ -1185,6 +1185,14 @@ export async function createRobotModelMesh(key: string, glb: ArrayBuffer): Promi
             if (seeThrough) mesh.renderOrder = 2;
           }
         });
+        // Each part keeps the CAD node it was made from, so a part can be found again by the CAD's own index (a
+        // camera a robot import picked) in every clone.
+        for (const [object, at] of gltf.parser.associations) {
+          const node = (at as { nodes?: number } | undefined)?.nodes;
+          if ((object as THREE.Object3D).isObject3D && typeof node === "number") {
+            (object as THREE.Object3D).userData.gltfNode = node;
+          }
+        }
         markSceneShared(gltf.scene);
         return gltf.scene;
       });
@@ -1446,6 +1454,8 @@ export async function loadRazeCameraMesh(opts: RazeCameraOptions = {}): Promise<
       // after the part), so the openings show what plugs in there. A part with neither is case plastic.
       const own = mesh.material as THREE.Material;
       mesh.material = partMats[part] ?? (own?.name ? own : mats.top);
+      // The ring's light, found again to show a board's state on it.
+      if (part === "DIFFUSER") mesh.userData.razeRing = true;
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       if (edgeLines && (part === "TOP" || part === "BOTTOM")) {

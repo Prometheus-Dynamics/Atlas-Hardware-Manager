@@ -6,7 +6,9 @@
 // mounted upside down (`mounting` saying "inverted"). An entry with a `mount` of Atlas's own is taken as it is.
 import type { Mount } from "./calibrationMath";
 
-export type CadCamera = { name: string; mount: Mount };
+/** A camera of the CAD: its name (the CAD part's), its mount, and the CAD node of its part when the import picked one
+ *  (an index into the model's nodes). */
+export type CadCamera = { name: string; mount: Mount; node?: number };
 
 const AXES: Record<string, [number, number, number]> = {
   "+x": [1, 0, 0],
@@ -60,8 +62,9 @@ export function parseCadCameras(raw: unknown): CadCamera[] {
   for (const entry of list as Record<string, unknown>[]) {
     if (!entry || typeof entry !== "object") continue;
     const name = typeof entry.name === "string" && entry.name.trim() ? entry.name.trim() : `Camera ${out.length + 1}`;
+    const node = Number.isInteger(entry.node) && (entry.node as number) >= 0 ? { node: entry.node as number } : {};
     if (isMount(entry.mount)) {
-      out.push({ name, mount: { ...entry.mount } });
+      out.push({ name, mount: { ...entry.mount }, ...node });
       continue;
     }
     const at = entry.position_robot_m;
@@ -69,7 +72,7 @@ export function parseCadCameras(raw: unknown): CadCamera[] {
     const facing = typeof entry.facing_robot === "string" ? facingOf(entry.facing_robot) : null;
     if (!facing) continue;
     const inverted = typeof entry.mounting === "string" && /invert|upside/i.test(entry.mounting);
-    out.push({ name, mount: mountFacing(at as number[], facing, inverted) });
+    out.push({ name, mount: mountFacing(at as number[], facing, inverted), ...node });
   }
   return out;
 }

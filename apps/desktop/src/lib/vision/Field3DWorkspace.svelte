@@ -18,6 +18,7 @@
   import { call } from "../api/client";
   import { followBoardTopic } from "../api/live";
   import type { BoardCamera } from "../board/types";
+  import { parseLook } from "../led/ledLook";
   import { cameraTitle, isReplay } from "../board/types";
   import Icon from "../ui/Icon.svelte";
   import RobotImport from "./RobotImport.svelte";
@@ -659,7 +660,78 @@
       };
     }),
   );
-  const drawnCams = $derived([...rigCams, ...cadCams]);
+  // Our board in each camera part of the robot's CAD, at the part's mount and true size, with the part hidden; the
+  // `cad-parts` switch shows the CAD's own parts instead. A CAD camera is a board's when one of the rig's cameras has
+  // its mount (within 1 mm and 1°: a mount set from the CAD): that camera stands there, its ring lit in the board's
+  // state colour (the look of the LED state the board shows, `board.led.status` and `.states`). One with no board has
+  // its ring in a neutral light.
+  let showCadParts = $state(false);
+  const NEUTRAL_RING = "#dfe4ea";
+  function sameMount(a: RigCam, b: RigCam): boolean {
+    if (a.x === null || a.y === null || a.z === null || b.x === null || b.y === null || b.z === null) return false;
+    if (Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) > 0.001) return false;
+    const near = (p: number | null, q: number | null) => p !== null && q !== null && Math.abs(((p - q + 540) % 360) - 180) <= 1;
+    return near(a.yawDeg, b.yawDeg) && near(a.pitchDeg, b.pitchDeg) && near(a.rollDeg, b.rollDeg);
+  }
+  function boardOfCam(id: string): string | null {
+    if (id.startsWith("rig:")) return fleetRig.entries.find((e) => `rig:${e.key}` === id)?.boardId ?? null;
+    return boardId || null;
+  }
+  const cadStandIns = $derived(
+    cadCams.map((cad) => {
+      const rig = rigCams.find((rc) => sameMount(rc, cad)) ?? null;
+      return { cad, rig, board: rig ? boardOfCam(rig.id) : null };
+    }),
+  );
+  // Each standing-in board's state colour, read every few seconds while it stands in; none while its board answers
+  // none.
+  let ringColours = $state<Record<string, string | null>>({});
+  const standInBoards = $derived(
+    [...new Set(cadStandIns.map((s) => s.board).filter((b): b is string => !!b))].join("\n"),
+  );
+  $effect(() => {
+    const list = standInBoards ? standInBoards.split("\n") : [];
+    if (list.length === 0) return;
+    let alive = true;
+    const read = async () => {
+      for (const id of list) {
+        try {
+          const [status, states] = await Promise.all([
+            call<{ state?: string }>("board.led.status", { id }),
+            call<{ name: string; look: string }[]>("board.led.states", { id }),
+          ]);
+          const look = states.find((s) => s.name === status.state)?.look;
+          const colour = look ? (parseLook(look)?.colour ?? null) : null;
+          if (alive && ringColours[id] !== colour) ringColours = { ...ringColours, [id]: colour };
+        } catch {
+          if (alive && ringColours[id] !== null && ringColours[id] !== undefined) ringColours = { ...ringColours, [id]: null };
+        }
+      }
+    };
+    void read();
+    const timer = window.setInterval(() => void read(), 3000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  });
+  // Each stand-in as drawn (the camera drawn there, the CAD part's name, its ring's colour), as text: a reading that
+  // changes none of them draws nothing again.
+  const standInKey = $derived(
+    JSON.stringify(
+      cadStandIns.map(({ cad, rig, board }) => ({
+        id: rig?.id ?? cad.id,
+        name: cad.label,
+        ring: (board ? ringColours[board] : null) ?? NEUTRAL_RING,
+      })),
+    ),
+  );
+  // A CAD camera a rig camera stands at is drawn once, as that camera.
+  const drawnCams = $derived([...rigCams, ...cadStandIns.filter((s) => !s.rig).map((s) => s.cad)]);
+  // For the page's tests: the CAD parts hidden (`shown` when the switch shows them), and each stand-in's mount as
+  // drawn, `name=forward,left,up,turn,tilt,roll@ring:camera` (the camera standing there).
+  let cadPartsDrawn = $state("");
+  let cadBoardsDrawn = $state("");
 
   // Camera Rig / Fleet Extrinsics UI state
   let rigAddOpen = $state(false);
@@ -867,7 +939,15 @@
   $effect(() => {
     const list = drawnCams;
     void camLenses;
+    void standInKey;
+    void showCadParts;
     rebuildCamsFn?.(list);
+  });
+  $effect(() => {
+    void robotModel;
+    void showCadParts;
+    void robotDrawn;
+    applyCadPartsFn?.();
   });
 
   // The cameras as the board reads go: their ids, so a new listing of the same cameras (each second) reads nothing
@@ -1486,6 +1566,7 @@
 
   let rebuildCamsFn: ((cams: RigCam[]) => void) | null = null;
   let rebuildRobotChassisFn: (() => void) | null = null;
+  let applyCadPartsFn: (() => void) | null = null;
 
   const selectedTag = $derived(tags.find((t) => tagKeyOf(t) === selectedTagKey) ?? null);
   const selectedTagQuat = $derived(
@@ -3256,6 +3337,7 @@
                 clear();
                 robotChassisGroup.add(mesh);
                 robotDrawn = model.key;
+                applyCadParts();
                 markDirty(true);
               })
               .catch((error) => {
@@ -3291,6 +3373,31 @@
           deckControllerGroup.add(scMesh);
           markDirty(true);
         });
+        // Each CAD camera's part (its node, or the one part of its name when the CAD's conversion named it only) is
+        // hidden while our board stands in it.
+        const applyCadParts = () => {
+          const model = robotChassisGroup.children[0];
+          const cams = robotModel?.cameras ?? [];
+          if (!model || model.name !== "robot-model" || cams.length === 0) {
+            cadPartsDrawn = "";
+            return;
+          }
+          const all: InstanceType<typeof THREE.Object3D>[] = [];
+          model.traverse((o) => all.push(o));
+          const clean = (s: string) => s.replace(/\s/g, "_").replace(/[[\].:/]/g, "");
+          const hidden: string[] = [];
+          for (const cam of cams) {
+            const byNode = cam.node === undefined ? undefined : all.find((o) => o.userData.gltfNode === cam.node);
+            const named = all.filter((o) => o.name === cam.name || o.name === clean(cam.name));
+            const part = byNode ?? (named.length === 1 ? named[0] : undefined);
+            if (!part) continue;
+            part.visible = showCadParts;
+            if (!showCadParts) hidden.push(cam.name);
+          }
+          cadPartsDrawn = showCadParts ? "shown" : hidden.join(",");
+          markDirty(true);
+        };
+        applyCadPartsFn = applyCadParts;
         rebuildRobotChassisFn = rebuildRobotChassis;
         rebuildRobotChassis();
 
@@ -3345,6 +3452,11 @@
             for (const m of nominalMats.splice(0)) m.dispose();
             const cones: string[] = [];
             const floors: string[] = [];
+            const standIns = new Map(
+              (JSON.parse(untrack(() => standInKey)) as { id: string; name: string; ring: string }[]).map((s) => [s.id, s]),
+            );
+            const partsShown = untrack(() => showCadParts);
+            const boards: string[] = [];
             camAnchors.clear();
             camOutlines.clear();
             camPickables.length = 0;
@@ -3360,26 +3472,52 @@
               mount.rotation.x = (-mc.pitchDeg * Math.PI) / 180;
               mount.rotation.z = (mc.rollDeg * Math.PI) / 180;
 
-              const camModel = await loadRazeCameraMesh({
-                includeLensAssembly: false,
-                scale: 1.35,
-                diffuserColor: c.colorInt,
-                diffuserIntensity: 1.15,
-              });
-              if (gone || gen !== camBuildGen) return;
-              camModel.traverse((n) => {
-                const mesh = n as InstanceType<typeof THREE.Mesh>;
-                if (mesh.isMesh) {
-                  mesh.userData = { ...mesh.userData, camId: c.id };
-                  camPickables.push(mesh);
-                }
-              });
-              mount.add(camModel);
+              // A CAD camera's stand-in is our board at its true size, its ring lit; the rig's own cameras are drawn
+              // larger, in their camera's colour. With the CAD's parts shown, the part stands there instead.
+              const standIn = standIns.get(c.id);
+              if (!(standIn && partsShown)) {
+                const camModel = await loadRazeCameraMesh({
+                  includeLensAssembly: false,
+                  scale: standIn ? 1 : 1.35,
+                  diffuserColor: standIn ? Number.parseInt(standIn.ring.slice(1), 16) : c.colorInt,
+                  diffuserIntensity: 1.15,
+                });
+                if (gone || gen !== camBuildGen) return;
+                camModel.traverse((n) => {
+                  const mesh = n as InstanceType<typeof THREE.Mesh>;
+                  if (mesh.isMesh) {
+                    mesh.userData = { ...mesh.userData, camId: c.id };
+                    camPickables.push(mesh);
+                  }
+                });
+                mount.add(camModel);
+              }
+              if (standIn && !partsShown) {
+                // The mount as drawn, read back from the drawn transform (robot frame: x forward, y left, z up).
+                const look = new THREE.Vector3(0, 0, 1).applyQuaternion(mount.quaternion);
+                const top = new THREE.Vector3(0, 1, 0).applyQuaternion(mount.quaternion);
+                const d = [look.x, -look.z, look.y];
+                const u = [top.x, -top.z, top.y];
+                const flat = Math.hypot(d[0]!, d[1]!);
+                // The up a camera with no roll has: the robot's up, square to where it looks.
+                const level = [-d[0]! * d[2]!, -d[1]! * d[2]!, 1 - d[2]! * d[2]!];
+                const ln = Math.hypot(...level) || 1;
+                const l0 = level.map((v) => v / ln);
+                const cross = [l0[1]! * u[2]! - l0[2]! * u[1]!, l0[2]! * u[0]! - l0[0]! * u[2]!, l0[0]! * u[1]! - l0[1]! * u[0]!];
+                const rollRad = Math.atan2(cross[0]! * d[0]! + cross[1]! * d[1]! + cross[2]! * d[2]!, l0[0]! * u[0]! + l0[1]! * u[1]! + l0[2]! * u[2]!);
+                const r2d = (r: number) => ((r * 180) / Math.PI).toFixed(2);
+                const m = (v: number) => v.toFixed(4);
+                boards.push(
+                  `${standIn.name}=${m(mount.position.x)},${m(-mount.position.z)},${m(mount.position.y)},` +
+                    `${r2d(Math.atan2(d[1]!, d[0]!))},${r2d(Math.atan2(d[2]!, flat))},${r2d(rollRad)}@${standIn.ring}:${c.id}`,
+                );
+              }
 
               const outline = new THREE.LineSegments(
                 camOutlineGeo,
                 new THREE.LineBasicMaterial({ color: c.colorInt, transparent: true, opacity: 0.95 }),
               );
+              if (standIn) outline.scale.setScalar(1 / 1.35);
               mount.add(outline);
               camOutlines.set(c.id, outline);
 
@@ -3477,6 +3615,7 @@
               camMountsGroup.add(mount);
             }
             drawnCones = cones.join(";");
+            cadBoardsDrawn = boards.join(";");
             drawnFloors = floors.join(";");
             markDirty(true);
           })();
@@ -4905,6 +5044,8 @@
             class:measure-cursor={workspaceMode === "live" && measureMode}
             data-robot-model={robotDrawn}
             data-cad-cameras={cadCams.length}
+            data-cad-parts={cadPartsDrawn}
+            data-cad-boards={cadBoardsDrawn}
             data-cones={drawnCones}
             data-cone-floors={drawnFloors}
             bind:this={hostEl}
@@ -5179,6 +5320,15 @@
               title="Toggle robot keyframe trajectory trail"
               onclick={() => { showTrajLayer = !showTrajLayer; markDirtyFn?.(false); }}
             >Trail</button>
+            {#if cadCams.length > 0}
+              <button
+                type="button"
+                class="dock-pill"
+                class:on={showCadParts}
+                data-layer="cad-parts"
+                onclick={() => { showCadParts = !showCadParts; markDirtyFn?.(false); }}
+              >CAD cameras</button>
+            {/if}
           </div>
         </div>
 
