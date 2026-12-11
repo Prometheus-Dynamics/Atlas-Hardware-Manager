@@ -233,9 +233,11 @@ test("Contrast Stretch's Low and High are settings, sent as typed constants", as
     consts: { low: { type: "int", value: 24 }, high: { type: "int", value: 200 } },
   });
 
-  // The applied graph's card counts its nodes as its canvas draws them (the board counts its host bridge too).
-  const canvas = await ws.locator("[data-graph-node]").count();
-  expect(canvas).toBe(8);
+  // The applied graph's card counts its nodes as its canvas draws them (the board counts its host bridge too). Until
+  // the board's plan of the run arrives the canvas draws the plan as sent, without the host (7 on a slow CI runner,
+  // d77fa0e9): the count is read once the run's plan is drawn.
+  await expect(ws.locator("[data-graph-node]")).toHaveCount(8, SETTLE);
+  const canvas = 8;
   await ws.getByRole("tab", { name: /^Graphs\b/ }).click();
   const graphCard = ws.locator(".pipe-list .pipe-wrap", { hasText: "apriltag-live (edited)" });
   await expect(graphCard.locator("[data-pipe-nodes]")).toHaveText(`${canvas} nodes`, SETTLE);

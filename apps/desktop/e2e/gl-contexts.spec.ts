@@ -81,14 +81,23 @@ test("the board's 3D view keeps one WebGL context while its motion stream pauses
   const before = await made(app);
   const first = await canvas.elementHandle();
   const stopTiming = await timeFrames(app);
-  // Ten pauses of 3 s (past the view's 2 s live window), each followed by samples again until the view is live.
-  // A resume that ended at once (the next pause a bridge call later) left its samples arriving inside that pause, so
-  // a loaded runner saw one pause not yet stale at 3 s (ddff70cc, CI).
+  // Ten pauses, each shown stale (past the view's 2 s live window; how soon is the held test's measure below), each
+  // followed by samples again until the view is live. A page short of CPU handles the samples sent before a pause up
+  // to a second late, and the window counts from when the page has them: with its CPU slowed 12 times a pause went
+  // stale after 2.5 to 3.1 s, so a look at a fixed 3 s missed half (as on d77fa0e9's CI runner). Each pause is given
+  // 6 s.
   const staleShown: boolean[] = [];
   for (let pause = 0; pause < 10; pause += 1) {
     await bridge.call("sim.node", { imu_quiet: true });
-    await app.waitForTimeout(3000);
-    staleShown.push((await view.locator('.three-host[data-stale="true"]').count()) === 1);
+    staleShown.push(
+      await view
+        .locator('.three-host[data-stale="true"]')
+        .waitFor({ timeout: 6000 })
+        .then(
+          () => true,
+          () => false,
+        ),
+    );
     await bridge.call("sim.node", { imu_quiet: false });
     await expect(view.locator(".three-host canvas")).toBeVisible(SETTLE);
     await expect(view.locator('[data-imu-unavailable]')).toHaveCount(0, SETTLE);
