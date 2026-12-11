@@ -758,6 +758,22 @@ impl SimNode {
         Ok(())
     }
 
+    /// Sets what one camera sees (see [`crate::helios::SimHelios::set_camera_tags`]).
+    ///
+    /// # Errors
+    ///
+    /// When no simulated helios-api runs.
+    pub fn set_camera_tags(
+        &self,
+        camera: &str,
+        tags: Option<Vec<crate::helios::PlacedTag>>,
+    ) -> Result<(), String> {
+        let helios = lock(&self.helios);
+        let helios = helios.as_ref().ok_or("no simulated helios-api runs")?;
+        helios.set_camera_tags(camera, tags);
+        Ok(())
+    }
+
     /// Sets what the simulated board is doing for its IMU (`motion`) and whether it has a magnetometer.
     ///
     /// # Errors

@@ -2,6 +2,7 @@
 // with `topic(name)`; it is `undefined` until the core has said it once.
 
 import { call, follow, type Snapshot, type Update } from "../api/client";
+import { tagCamera } from "../vision/cameraResults";
 import type { Inventory, Job, Scan, Settings } from "../api/types";
 
 export const app = $state({
@@ -59,7 +60,10 @@ export function subscribeLive<T>(name: string, fn: (sample: T) => void): () => v
  *  `board_fast:` (IMU rate/integration) and `calibration:` remain per-sample so no IMU timestamps drop. */
 const COALESCED_LIVE = ["detections:", "depth:", "map:"];
 const isCoalescedLive = (name: string) => COALESCED_LIVE.some((prefix) => name.startsWith(prefix));
-const pendingLive = new Map<string, unknown>();
+/** A detections sample waits beside the other cameras': each names one, and one's does not stand for another's. */
+const pendingLive = new Map<string, { name: string; data: unknown }>();
+const pendingKey = (name: string, data: unknown) =>
+  name.startsWith("detections:") ? `${name} ${tagCamera(data as Record<string, unknown>)}` : name;
 let liveFlushScheduled = false;
 
 function scheduleLiveFlush() {
@@ -68,11 +72,9 @@ function scheduleLiveFlush() {
   const run = () => {
     liveFlushScheduled = false;
     if (pendingLive.size === 0) return;
-    const batch = Array.from(pendingLive.entries());
+    const batch = Array.from(pendingLive.values());
     pendingLive.clear();
-    for (const [name, data] of batch) {
-      liveSubs.get(name)?.forEach((fn) => fn(data));
-    }
+    for (const { name, data } of batch) liveSubs.get(name)?.forEach((fn) => fn(data));
   };
   if (typeof requestAnimationFrame === "function" && !document.hidden) {
     requestAnimationFrame(run);
@@ -84,14 +86,17 @@ function scheduleLiveFlush() {
 function takeLive(name: string, data: unknown) {
   if (data === null || data === undefined) {
     liveLatest.delete(name);
-    pendingLive.delete(name);
+    for (const [key, waiting] of pendingLive) if (waiting.name === name) pendingLive.delete(key);
     return;
   }
   if (typeof data !== "object") return;
   liveLatest.set(name, data);
   if (!liveSubs.has(name)) return;
   if (isCoalescedLive(name)) {
-    pendingLive.set(name, data);
+    // The newest goes last.
+    const key = pendingKey(name, data);
+    pendingLive.delete(key);
+    pendingLive.set(key, { name, data });
     scheduleLiveFlush();
   } else {
     liveSubs.get(name)?.forEach((fn) => fn(data));

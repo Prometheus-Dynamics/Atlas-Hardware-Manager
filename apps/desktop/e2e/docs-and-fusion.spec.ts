@@ -531,8 +531,11 @@ test("the 3D Field has an interactive 3D Measure tool with point placement and c
     // and the robot's structural edges), never only the floor; with Shift held at that same spot it is freehand.
     const hover = app.locator('[data-workspace="field"] [data-measure-hover]');
     let snappedAt: { x: number; y: number; kind: string } | null = null;
-    for (let gy = 0.3; gy <= 0.75 && !snappedAt; gy += 0.05) {
-      for (let gx = 0.2; gx <= 0.8 && !snappedAt; gx += 0.04) {
+    // From the middle of the near field, where its structure stands, then up: CI draws in software, seconds a position
+    // (2026-12-10: 60 positions of bare floor came first and took the whole test's time there).
+    for (const gy of [0.55, 0.6, 0.65, 0.7, 0.75, 0.5, 0.45, 0.4, 0.35, 0.3]) {
+      if (snappedAt) break;
+      for (let gx = 0.28; gx <= 0.8 && !snappedAt; gx += 0.04) {
         const x = Math.round(box.x + box.width * gx);
         const y = Math.round(box.y + box.height * gy);
         // A panel over the field takes the pointer there: nothing is ever picked, and the wait below runs out.

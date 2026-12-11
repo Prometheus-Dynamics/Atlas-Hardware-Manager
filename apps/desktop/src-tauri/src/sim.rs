@@ -1593,6 +1593,23 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 #[serde(default)]
                 reason: String,
             }
+            /// A tag where it is from the camera (atlas-sim-node `helios::PlacedTag`).
+            #[derive(Deserialize)]
+            struct CameraTag {
+                id: u64,
+                translation: [f64; 3],
+                /// Facing the camera unless it says otherwise.
+                #[serde(default = "facing")]
+                quat: [f64; 4],
+            }
+            fn facing() -> [f64; 4] {
+                [1.0, 0.0, 0.0, 0.0]
+            }
+            #[derive(Deserialize)]
+            struct CameraTags {
+                camera: String,
+                tags: Option<Vec<CameraTag>>,
+            }
             #[derive(Deserialize)]
             struct Hook {
                 /// Seconds to move the board's slot clock on.
@@ -1639,6 +1656,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 tags: Option<String>,
                 /// The first tag's id and how far ahead of the camera it is, in metres: `[20, 2.3]`.
                 tag_at: Option<(u64, f64)>,
+                /// What one camera sees: `{camera, tags: [{id, translation, quat}]}`, or `tags` null for a camera that
+                /// gives no results.
+                camera_tags: Option<CameraTags>,
                 /// How the simulated board takes a pipeline start or stop: `none`, `refuse` (refused with a reason)
                 /// or `silent` (never answered) (atlas-sim-node `helios::PipelineFault`).
                 pipeline_fault: Option<String>,
@@ -1772,6 +1792,20 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                     let helios = helios.and_then(|()| {
                         hook.tag_at
                             .map_or(Ok(()), |(id, ahead)| node.set_tag_at(id, ahead))
+                    });
+                    let helios = helios.and_then(|()| {
+                        hook.camera_tags.map_or(Ok(()), |seen| {
+                            let tags = seen.tags.map(|tags| {
+                                tags.into_iter()
+                                    .map(|tag| atlas_sim_node::helios::PlacedTag {
+                                        id: tag.id,
+                                        translation: tag.translation,
+                                        quat: tag.quat,
+                                    })
+                                    .collect()
+                            });
+                            node.set_camera_tags(&seen.camera, tags)
+                        })
                     });
                     let helios = helios.and_then(|()| {
                         pipeline_fault.map_or(Ok(()), |fault| node.set_pipeline_fault(fault))

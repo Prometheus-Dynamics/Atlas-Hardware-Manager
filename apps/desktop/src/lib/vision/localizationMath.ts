@@ -6,6 +6,7 @@
 // - WPILib AprilTag local frame (FRC tag map & 3D mesh): +X front normal out of tag, +Y left, +Z up.
 
 import { camerasMatch } from "./cameraMatch";
+import { tagCamera } from "./cameraResults";
 
 export type TagFamily = "36h11" | "16h5" | "25h9" | "36h10" | "aruco_4x4" | "aruco_5x5" | "aruco_6x6";
 export type TagKey = string; // `${TagFamily}:${number}`
@@ -298,7 +299,7 @@ export function solveDetectionSample(
   tags: MapTag[],
   prev: { x: number; y: number; headingDeg?: number | null },
 ): SolvedSample {
-  const camName = typeof sample.camera === "string" ? sample.camera : "";
+  const camName = tagCamera(sample);
 
   const detArr = Array.isArray(sample.detections) ? (sample.detections as Record<string, unknown>[]) : [];
   const poseArr = Array.isArray(sample.poses) ? (sample.poses as Record<string, unknown>[]) : [];

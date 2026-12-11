@@ -18,6 +18,8 @@
   import Lazy from "../ui/Lazy.svelte";
   import PrefsControls from "../ui/PrefsControls.svelte";
   import { extractQuat, extractVec3, normalizeTagFamily, wpiQuatToRpyDeg } from "./localizationMath";
+  import { CameraResults, tagCamera } from "./cameraResults";
+  import { camerasMatch } from "./cameraMatch";
   import type { MlClassScore, MlDetection, MlPayload, MlTimingUs } from "./MlOverlay.svelte";
   import type { ResultTab } from "./ActivePipelinesBar.svelte";
 
@@ -111,6 +113,8 @@
   let activeRuns = $state<LiveRunSummary[]>([]);
   let activeGraph = $state<string | null>(null);
   let detRateHz = $state<number | null>(null);
+  /** What each of the board's cameras found last. */
+  const cameraResults = new CameraResults<{ pose: LivePoseSummary | null; rows: LiveTagRow[] }>();
   let livePose = $state<LivePoseSummary | null>(null);
   let tagRows = $state<LiveTagRow[]>([]);
   let mlPayload = $state<MlPayload | null>(null);
@@ -132,6 +136,7 @@
     activeRuns = [];
     activeGraph = null;
     detRateHz = null;
+    cameraResults.clear();
     livePose = null;
     tagRows = [];
     mlPayload = null;
@@ -159,6 +164,15 @@
     }
     // Grid cells are not points: a point count comes only from a points list.
     depthPtsCount = Array.isArray(d.points) ? d.points.length : 0;
+  }
+
+  /** Shows what all the cameras found last: the robot's place from one that gives it, every camera's tags. */
+  function showCameraResults() {
+    livePose = cameraResults.lead((result) => result.pose !== null)?.pose ?? null;
+    tagRows = cameraResults
+      .all()
+      .flatMap((result) => result.rows)
+      .sort((a, b) => (a.distM ?? 999) - (b.distM ?? 999) || a.id - b.id);
   }
 
   function ingestDetections(raw: unknown) {
@@ -197,6 +211,7 @@
     }
 
     // Robot pose summary
+    let pose: LivePoseSummary | null = null;
     const rp = (s.robot_pose ?? s.field_to_robot ?? s.field_pose) as Record<string, unknown> | undefined;
     if (rp && typeof rp === "object" && rp.valid !== false) {
       const tr = extractVec3(rp.translation ?? rp);
@@ -209,7 +224,7 @@
             : null;
         const rawSrc =
           typeof rp.source === "string" ? rp.source : rp.imu_fused === true ? "vision+imu" : rp.imu_fused === false ? "vision" : null;
-        livePose = {
+        pose = {
           x: Math.round(tr[0] * 100) / 100,
           y: Math.round(tr[1] * 100) / 100,
           z: Math.round(tr[2] * 100) / 100,
@@ -223,15 +238,11 @@
                 : null,
           rmsPx: typeof rp.rms_px === "number" && Number.isFinite(rp.rms_px) ? Math.round(rp.rms_px * 100) / 100 : null,
         };
-      } else {
-        livePose = null;
       }
-    } else {
-      livePose = null;
     }
 
     // AprilTag detections & poses
-    const camName = typeof s.camera === "string" && s.camera.trim() ? s.camera.trim() : null;
+    const camName = tagCamera(s) || null;
     const defaultFam = normalizeTagFamily(typeof s.family === "string" ? s.family : "36h11");
     const detArr = Array.isArray(s.detections) ? (s.detections as Record<string, unknown>[]) : [];
     const poseArr = Array.isArray(s.poses) ? (s.poses as Record<string, unknown>[]) : [];
@@ -273,7 +284,7 @@
         typeof marginRaw === "number" && Number.isFinite(marginRaw) ? Math.round(marginRaw * 10) / 10 : null;
 
       rows.push({
-        key,
+        key: `${camName}:${key}`,
         id,
         family: familyReported ? family : null,
         camera: typeof item.camera === "string" && item.camera.trim() ? item.camera.trim() : camName,
@@ -286,8 +297,8 @@
         margin,
       });
     }
-    rows.sort((a, b) => (a.distM ?? 999) - (b.distM ?? 999) || a.id - b.id);
-    tagRows = rows;
+    cameraResults.take(s, { pose, rows }, now, (name) => (camerasMatch(name, camName) ? (camName ?? name) : name));
+    showCameraResults();
 
     // ML / AI detections & classifications
     const rawMl = (s.ml ?? null) as MlPayload | null;
@@ -325,6 +336,8 @@
       const now = performance.now();
       if (detRxAtMs > 0 && now - detRxAtMs > STALE_MS) {
         clearDetectionsState();
+      } else if (cameraResults.drop(now, STALE_MS)) {
+        showCameraResults();
       }
       if (depthRxAtMs > 0 && now - depthRxAtMs > STALE_MS) {
         clearDepthStatus();

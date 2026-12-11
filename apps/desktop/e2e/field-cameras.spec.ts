@@ -1,0 +1,161 @@
+import { CameraResults, tagCamera } from "../src/lib/vision/cameraResults";
+import { mountTransform } from "../src/lib/vision/calibrationMath";
+import type { Page } from "@playwright/test";
+import { type Bridge, DEMO, SETTLE, demoSettled, expect, test } from "./bridge";
+
+// Two cameras on one board, each with its own tag pipeline: a result names one camera, and the page shows them all.
+const FRONT = "lemnos:cam0";
+const REAR = "lemnos:cam1";
+const ID = DEMO.running.id;
+/** A tag of the field 2 m ahead of its camera, facing it. */
+const tag = (id: number, across = 0) => ({ id, translation: [across, 0, 2] });
+
+async function sees(bridge: Bridge, camera: string, tags: object[] | null) {
+  await bridge.call("sim.node", { camera_tags: { camera, tags } });
+}
+
+/** The board's field page, a tag pipeline on each camera: the front one sees tag 1, the rear one nothing. */
+async function twoCameras(app: Page, bridge: Bridge) {
+  await demoSettled(app);
+  await bridge.call("sim.node", { helios_catalog: 3, styx: true });
+  await expect
+    .poll(async () => ((await bridge.call("board.helios.offers", { id: ID })) as { calls: string[] }).calls, SETTLE)
+    .toContain("board.pipeline.activate");
+  await sees(bridge, FRONT, [tag(1)]);
+  await sees(bridge, REAR, []);
+  for (const [camera, forward, turn] of [[FRONT, 0.3, 0], [REAR, -0.3, 180]] as const) {
+    const transform = mountTransform({ forward, left: 0, up: 0.5, turn, tilt: 0, roll: 0 });
+    await bridge.call("board.camera.mount.set", { id: ID, camera, transform });
+  }
+  await bridge.call("board.pipeline.activate", { id: ID, name: "sim-apriltag" });
+  await bridge.call("board.pipeline.activate", { id: ID, name: "sim-color", socket: "/run/styx/cameras/lemnos_cam1-sim.isp1.sock", additive: true });
+  await app.locator("aside.side").getByText(DEMO.running.name, { exact: true }).click();
+  await app.locator('[data-ws="results"]').click();
+  const field = app.locator('[data-workspace="field"]');
+  await expect(field.locator('[data-loc-status="live"]')).toBeVisible(SETTLE);
+  return field;
+}
+
+/** Every text the elements of `selector` have together over the next two seconds (30 results of each camera). */
+function texts(app: Page, selector: string): Promise<string[]> {
+  return app.evaluate(
+    (selector) =>
+      new Promise<string[]>((done) => {
+        const seen = new Set<string>();
+        const until = performance.now() + 2000;
+        const look = () => {
+          seen.add([...document.querySelectorAll(selector)].map((el) => el.textContent?.trim()).join(", "));
+          if (performance.now() < until) requestAnimationFrame(look);
+          else done([...seen]);
+        };
+        look();
+      }),
+    selector,
+  );
+}
+
+const positions = (app: Page) => texts(app, '[data-workspace="field"] [data-loc-status]');
+
+test("a camera that sees no tag, or sees one and loses it, neither hides nor moves the robot another one places", async ({ app, bridge }) => {
+  const field = await twoCameras(app, bridge);
+  const count = field.locator("[data-det-count]");
+  const host = field.locator(".three-host");
+  await expect(count).toHaveText("1", SETTLE);
+  // Settled where the front camera puts it, and there it stays while the rear one's results find nothing.
+  const before = await positions(app);
+  expect(before).toHaveLength(1);
+  expect(before[0]).toMatch(/^X \d+\.\d+m/);
+
+  // The rear camera finds a tag: both cameras' tags and sight lines, each in its camera's colour, the robot unmoved.
+  await sees(bridge, REAR, [tag(5, 0.4)]);
+  await expect(count).toHaveText("2", SETTLE);
+  await expect(host).toHaveAttribute("data-sightlines", "2");
+  const colours = await field.locator("[data-detections-table] .cam-swatch").evaluateAll((all) => all.map((el) => (el as HTMLElement).style.background));
+  expect(new Set(colours).size).toBe(2);
+  expect(await positions(app)).toEqual(before);
+
+  // And loses it again.
+  await sees(bridge, REAR, []);
+  await expect(count).toHaveText("1", SETTLE);
+  expect(await positions(app)).toEqual(before);
+});
+
+test("with a tag pipeline on each camera, the detections list both's and a pipeline's page its own", async ({ app, bridge }) => {
+  await twoCameras(app, bridge);
+  await sees(bridge, REAR, [tag(5, 0.4)]);
+  await app.locator('[data-results-mode="detections"]').click();
+  await expect(app.locator("[data-results-tag-count]")).toHaveText("2", SETTLE);
+  expect(await texts(app, "[data-results-tag-table] tbody b")).toEqual(["#1, #5"]);
+
+  // The front camera's pipeline, while the rear one's results come between: its one tag, never the rear camera's.
+  await app.locator('[data-ws="pipelines"]').click();
+  const ws = app.locator('[data-workspace="pipelines"]');
+  await ws.locator(".pipe-wrap", { has: app.locator(".pipe-name", { hasText: /^sim-apriltag$/ }) }).locator(".pipe-item").click();
+  await expect.poll(() => texts(app, '[data-workspace="pipelines"] [data-out-row]'), SETTLE).toEqual([expect.stringMatching(/^#1 2\.00m/)]);
+  await expect(ws.locator("[data-out-row]")).toHaveCount(1);
+});
+
+test("a camera that gives no more results leaves the field page, and the other one places the robot", async ({ app, bridge }) => {
+  const field = await twoCameras(app, bridge);
+  const count = field.locator("[data-det-count]");
+  await expect(count).toHaveText("1", SETTLE);
+  const [front] = await positions(app);
+  await sees(bridge, REAR, [tag(5, 0.4)]);
+  await expect(count).toHaveText("2", SETTLE);
+
+  // The front camera dies: its tag goes, and the rear one places the robot from then on.
+  await sees(bridge, FRONT, null);
+  await expect(count).toHaveText("1", SETTLE);
+  await expect(field.locator("[data-detections-table] .det-btn")).toContainText("#5");
+  const after = await positions(app);
+  expect(after).toHaveLength(1);
+  expect(after[0]).toMatch(/^X \d+\.\d+m/);
+  expect(after[0]).not.toBe(front);
+
+  // With both dead nothing is shown.
+  await sees(bridge, REAR, null);
+  await expect(field.locator('[data-loc-status="standby"]')).toHaveText("Standby · No live pose", SETTLE);
+});
+
+test("each camera's newest result is kept, by the camera whose tags it carries", () => {
+  const name = (camera: string) => camera.replace(/\.isp\d$/, "");
+  const results = new CameraResults<string>();
+  // Another camera's run made the board send it: the tags are still the front's.
+  expect(tagCamera({ camera: "rear", apriltag_camera: "front" })).toBe("front");
+  expect(tagCamera({ camera: "rear" })).toBe("rear");
+
+  results.take({ camera: "front.isp1", timestamp_ns: 1 }, "front 1", 0, name);
+  results.take({ camera: "rear.isp1", timestamp_ns: 1 }, "rear 1", 10, name);
+  expect(results.lead(() => true)).toBe("front 1");
+  // A second stream of one camera is that camera.
+  results.take({ camera: "front.isp0", timestamp_ns: 2 }, "front 2", 20, name);
+  expect(results.all(results.lead(() => true))).toEqual(["front 2", "rear 1"]);
+
+  // The lead changes when it places no robot, and stays changed.
+  results.take({ camera: "front.isp1", timestamp_ns: 3 }, "front none", 30, name);
+  expect(results.lead((value) => !value.endsWith("none"))).toBe("rear 1");
+  results.take({ camera: "front.isp1", timestamp_ns: 4 }, "front 4", 40, name);
+  expect(results.lead((value) => !value.endsWith("none"))).toBe("rear 1");
+  // It also changes when its result is half a second behind another's.
+  results.take({ camera: "front.isp1", timestamp_ns: 5 }, "front 5", 600, name);
+  expect(results.lead(() => true)).toBe("front 5");
+
+  // The same frame's result sent again does not keep a dead camera.
+  results.take({ camera: "front.isp1", timestamp_ns: 5 }, "front 5", 3000, name);
+  expect(results.drop(3101, 2500)).toBe(true);
+  // While the page stands still no result comes in, so none is older for it.
+  results.take({ camera: "front.isp1", timestamp_ns: 5 }, "front 5", 3200, name);
+  results.stoodStill(4000);
+  expect(results.drop(9000, 2500)).toBe(false);
+  expect(results.drop(9800, 2500)).toBe(true);
+  expect(results.size).toBe(0);
+
+  // A camera with no run any more goes at once, and all of them when no run finds tags.
+  const runs = [{ camera: "rear.isp1" }, { camera: "front.isp1" }];
+  results.take({ camera: "front.isp1", timestamp_ns: 6, runs }, "front 6", 4000, name);
+  results.take({ camera: "rear.isp1", timestamp_ns: 6, runs }, "rear 6", 4000, name);
+  results.take({ camera: "rear.isp1", timestamp_ns: 7, runs: runs.slice(0, 1) }, "rear 7", 4010, name);
+  expect(results.all()).toEqual(["rear 7"]);
+  results.take({ camera: "front.isp1", apriltag_camera: null, runs }, "no tags", 4020, name);
+  expect(results.all()).toEqual(["no tags"]);
+});

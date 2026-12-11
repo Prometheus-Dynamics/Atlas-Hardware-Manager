@@ -8,12 +8,16 @@
 //! it read by its capture time (`timestamp_ns`, `CLOCK_MONOTONIC`, the SPV1 preview's bytes 16..24): views are kept
 //! on capture unless the pose repeats a kept one, dropped, solved from 12, saved per size and read back.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Value, json};
 
 use crate::styx::{CAM0_FPS_MILLI, frame_period_ns, frame_time_ns, monotonic_ns};
 
 /// The stream a simulated calibration session reads, and its frame size (the simulated camera's).
 pub const STREAM: &str = "lemnos_cam0-sim.isp1";
+/// The stream of the board's second camera (Styx's `lemnos:cam1`), for a pipeline run on it.
+pub const STREAM_1: &str = "lemnos_cam1-sim.isp1";
 pub const SIZE: (u32, u32) = (160, 120);
 /// The fewest views a solve takes (Eidos `min_views`).
 pub const MIN_VIEWS: usize = 12;
@@ -55,8 +59,8 @@ pub struct Calibration {
     sessions: u64,
     saved: Vec<((u32, u32), Value)>,
     target: bool,
-    /// Where the camera sits on the robot (`camera.mount.set`), `None` before one is set.
-    mount: Option<Value>,
+    /// Where each camera sits on the robot (`camera.mount.set`), by its stream; none before one is set.
+    mounts: BTreeMap<String, Value>,
     /// Whether the board's tag graph runs (a pipeline is active): a store says it reloaded it.
     graph: bool,
 }
@@ -221,13 +225,17 @@ impl Calibration {
             }
             "calibration.get" => return self.get(args),
             "calibration.put" => return self.put(args),
-            "camera.mount.get" => return Ok(json!({"camera": STREAM, "transform": self.mount})),
+            "camera.mount.get" => {
+                let stream = stream_for(args.get("camera").and_then(Value::as_str).unwrap_or(""));
+                return Ok(json!({"camera": stream, "transform": self.mounts.get(stream)}));
+            }
             "camera.mount.set" => {
                 let transform = check_transform(args.get("transform").unwrap_or(&Value::Null))?;
-                self.mount = Some(transform.clone());
+                let stream = stream_for(args.get("camera").and_then(Value::as_str).unwrap_or(""));
+                self.mounts.insert(stream.to_owned(), transform.clone());
                 return Ok(json!({
-                    "camera": STREAM, "transform": transform,
-                    "path": format!("/data/calibrations/{STREAM}/mount.json"), "tag_graph": self.tag_graph(),
+                    "camera": stream, "transform": transform,
+                    "path": format!("/data/calibrations/{stream}/mount.json"), "tag_graph": self.tag_graph(),
                 }));
             }
             _ => {}
@@ -378,6 +386,15 @@ impl Calibration {
             "camera": STREAM, "path": format!("/data/calibrations/{STREAM}/{width}x{height}.json"),
             "tag_graph": self.tag_graph(),
         }))
+    }
+}
+
+/// The stream `camera` names: the second camera's under any of its names, the first one's else.
+pub fn stream_for(camera: &str) -> &'static str {
+    if camera.contains("cam1") {
+        STREAM_1
+    } else {
+        STREAM
     }
 }
 

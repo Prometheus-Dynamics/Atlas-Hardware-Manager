@@ -18,6 +18,8 @@
   import { IS_WEB_MODE } from "../api/mode";
   import { inventory, topic } from "../stores/app.svelte";
   import { followBoardTopic } from "../api/live";
+  import { camerasMatch } from "./cameraMatch";
+  import { tagCamera } from "./cameraResults";
   import type { BoardAction, BoardCamera, BoardDevice, BoardView } from "../board/types";
   import {
     cameraMatchesTarget,
@@ -1088,6 +1090,8 @@
   let liveHeatmapByKey = $state<Record<string, NodeTiming> | null>(null);
   let liveHeatmapTotalUs = $state<number | null>(null);
   let liveBoardDetections = $state<LiveDetection[] | null>(null);
+  /** The pipeline they came in for. */
+  let liveDetectionsOf = $state("");
   /** The frame size the board reported with its last detections; null until it does. */
   let liveFrameSize = $state<{ w: number; h: number } | null>(null);
   const patchTimers = new Map<string, number>();
@@ -1938,7 +1942,7 @@
   // capture time (`timestamp_ns`). The preview names its frames the same way (SPV1), so a result is drawn on its own
   // frame: whichever of the two comes in second makes the pair. `sequence` is only read for results that never came.
   type Shot = { ts: number; src: string };
-  type Result = { ts: number; items: LiveDetection[]; fw?: number; fh?: number };
+  type Result = { pipe: string; ts: number; items: LiveDetection[]; fw?: number; fh?: number };
   /** The preview frames and results of the last few seconds, by capture time. Not reactive: read by `pairShot`. */
   let shotRing: Shot[] = [];
   let resultRing: Result[] = [];
@@ -1983,6 +1987,7 @@
 
   function showResult(r: Result, shot: Shot | null) {
     liveBoardDetections = r.items;
+    liveDetectionsOf = r.pipe;
     liveFrameSize = r.fw && r.fh ? { w: r.fw, h: r.fh } : null;
     if (shot) pairedShot = shot;
   }
@@ -1991,7 +1996,7 @@
     newestShotTs = ts;
     shotRing.push({ ts, src });
     if (shotRing.length > 40) shotRing.shift();
-    const r = resultRing.find((x) => x.ts === ts);
+    const r = resultRing.find((x) => x.ts === ts && x.pipe === activePipe.id);
     if (r) showResult(r, { ts, src });
   }
 
@@ -2021,7 +2026,14 @@
       runningCameraByPipe = nextMap;
       if (syncedAnyParam) pipelines = [...pipelines];
     }
-    if (typeof sample.apriltag_camera === "string" && sample.apriltag_camera.trim()) {
+    // With a tag pipeline on each of several cameras, a result of another camera's says nothing of this one.
+    const ownCamera = runningCameraByPipe[activePipe.id];
+    const tagsOf = tagCamera(sample);
+    const another =
+      !isSelectedMlPipe && !isSelectedDepthPipe && Boolean(ownCamera) && tagsOf !== "" && !camerasMatch(ownCamera, tagsOf);
+    if (another) {
+      // Its tags are not drawn on this pipeline's picture.
+    } else if (typeof sample.apriltag_camera === "string" && sample.apriltag_camera.trim()) {
       apriltagSourceCamera = sample.apriltag_camera.trim();
     } else if (typeof sample.camera === "string" && sample.camera.trim() && !apriltagSourceCamera) {
       apriltagSourceCamera = sample.camera.trim();
@@ -2047,6 +2059,7 @@
       liveBoardDetections = null;
       return;
     }
+    if (another) return;
     const parsed = parseDetectionsResponse(sample);
     if (!parsed) return;
     lastResultAtMs = performance.now();
@@ -2064,7 +2077,7 @@
     const span = resultTimes.length > 1 ? resultTimes[resultTimes.length - 1]! - resultTimes[0]! : 0;
     const counted = span > 0 ? ((resultTimes.length - 1) * 1e9) / span : null;
     resultRate = typeof sample.rate_hz === "number" && sample.rate_hz > 0 ? sample.rate_hz : counted;
-    const r: Result = { ts: ts ?? -1, items: parsed.items, fw: parsed.fw, fh: parsed.fh };
+    const r: Result = { pipe: activePipe.id, ts: ts ?? -1, items: parsed.items, fw: parsed.fw, fh: parsed.fh };
     if (ts === null || newestShotTs === null) {
       showResult(r, null);
       return;
@@ -3573,7 +3586,7 @@
   const isDetectionsLive = $derived(isActiveRunning && liveBoardDetections !== null);
 
   const liveDetections = $derived.by((): LiveDetection[] => {
-    if (!isActiveRunning || liveBoardDetections === null) return [];
+    if (!isActiveRunning || liveBoardDetections === null || liveDetectionsOf !== activePipe.id) return [];
     // While the preview names its frames, a result is drawn only on the frame it was found on.
     if (newestShotTs !== null && !usePipelinePreviewMjpeg && !pairedFresh) return [];
     return liveBoardDetections;

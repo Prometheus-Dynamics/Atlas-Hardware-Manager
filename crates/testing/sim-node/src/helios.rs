@@ -35,6 +35,7 @@
 //! `Nt4Request::from_args` and `hostname_request` at HeliOS 4ca583c2). It is a test aid for the
 //! app's pages; nothing here stands for a board's behaviour beyond these shapes.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -216,6 +217,39 @@ impl Tags {
         }
     }
 }
+/// A tag in a simulated camera's view, as a result gives its pose: from the camera's optical frame (x right, y down,
+/// z forward, metres), with `quat` [w, x, y, z] the tag's own axes in it (the identity faces the camera).
+#[derive(Debug, Clone)]
+pub struct PlacedTag {
+    pub id: u64,
+    pub translation: [f64; 3],
+    pub quat: [f64; 4],
+}
+
+/// What the simulated cameras see.
+#[derive(Debug, Clone)]
+struct InView {
+    /// The first tag's id and how far ahead of the camera it is, in metres.
+    tag_at: (u64, f64),
+    /// What single cameras see instead, by their streams; `None` for one that gives no results.
+    cameras: BTreeMap<String, Option<Vec<PlacedTag>>>,
+}
+
+impl Default for InView {
+    fn default() -> Self {
+        Self {
+            tag_at: TAG_AT,
+            cameras: BTreeMap::new(),
+        }
+    }
+}
+
+/// The stream a camera socket carries (helios-api `calibration.rs` `stream_of`).
+fn stream_of(socket: &str) -> String {
+    let name = socket.rsplit('/').next().unwrap_or(socket);
+    name.strip_suffix(".sock").unwrap_or(name).to_owned()
+}
+
 /// How many catalog nodes a page of the simulated catalog holds.
 pub const CATALOG_PER_PAGE: usize = 2;
 /// How often a new journal line comes.
@@ -294,8 +328,7 @@ struct Journal {
     imu: Arc<Mutex<crate::imu_cal::ImuCal>>,
     /// How many tags a result carries (see [`Tags`]).
     tags: Tags,
-    /// The first tag's id and how far ahead of the camera it is, in metres.
-    tag_at: (u64, f64),
+    in_view: InView,
     leds: crate::led::Leds,
 }
 
@@ -308,6 +341,17 @@ struct Active {
     tracked: bool,
     pyramid_level: u64,
     tag_size_m: f64,
+    /// The stream of the camera it runs on.
+    camera: String,
+}
+
+/// A tag a run found in a frame: its middle and side in pixels, and where it is from the camera.
+struct Found {
+    id: u64,
+    at: (f64, f64),
+    side: f64,
+    translation: [f64; 3],
+    quat: [f64; 4],
 }
 
 impl Active {
@@ -516,7 +560,7 @@ impl Journal {
             catalog: Vec::new(),
             active_runs: Vec::new(),
             tags: Tags::Fixed(1),
-            tag_at: TAG_AT,
+            in_view: InView::default(),
             leds: crate::led::Leds::default(),
             runs: 0,
             calibration: crate::calibration::Calibration::default(),
@@ -561,6 +605,7 @@ impl Journal {
                 .get("tag_size_m")
                 .and_then(Value::as_f64)
                 .unwrap_or(0.1651),
+            camera: stream_of(&text("socket", CALIBRATION_STREAM)),
         };
         let additive = args
             .get("additive")
@@ -645,63 +690,105 @@ impl Journal {
         self.detections_at(crate::calibration::newest_frame_ns())
     }
 
-    /// The active pipeline's result for the simulated camera frame captured at `timestamp_ns`: its one tag, moving
-    /// across the frame, and its pose, stamped with that frame's capture time and sequence so a viewer draws it on
-    /// that very preview frame.
+    /// The active pipeline's result for the simulated camera frame captured at `timestamp_ns` (with several running,
+    /// the newest one's).
     fn detections_at(&self, timestamp_ns: u64) -> Value {
-        let Some(active) = self.active_runs.last() else {
-            return json!({ "active": false, "detections": [], "poses": [] });
-        };
+        match self.active_runs.last() {
+            Some(active) => self.result_of(active, timestamp_ns),
+            None => json!({ "active": false, "detections": [], "poses": [] }),
+        }
+    }
+
+    /// The tags a run finds in its camera's frame captured at `timestamp_ns`: those [`InView`] puts in that
+    /// camera's view, else one moving across the frame (and any more [`Tags`] asks for).
+    fn found(&self, active: &Active, timestamp_ns: u64) -> Vec<Found> {
+        let (width, height) = crate::calibration::SIZE;
+        let (width, height) = (f64::from(width), f64::from(height));
+        if let Some(Some(placed)) = self.in_view.cameras.get(&active.camera) {
+            let focal = width * 0.9;
+            return placed
+                .iter()
+                .map(|tag| {
+                    let [x, y, z] = tag.translation;
+                    let z = z.max(0.05);
+                    Found {
+                        id: tag.id,
+                        at: (width / 2.0 + focal * x / z, height / 2.0 + focal * y / z),
+                        side: focal * active.tag_size_m / z,
+                        translation: tag.translation,
+                        quat: tag.quat,
+                    }
+                })
+                .collect();
+        }
+        let period = crate::styx::frame_period_ns(crate::styx::CAM0_FPS_MILLI);
+        let rate_hz = f64::from(crate::styx::CAM0_FPS_MILLI) / 1000.0;
+        let phase = (timestamp_ns % 6_000_000_000) as f64 / 6e9 * std::f64::consts::TAU;
+        // The first tag moves across the middle; any more stand in a row above and below it, each a little further.
+        (0..self.tags.count_at(timestamp_ns / period, rate_hz))
+            .map(|k| {
+                let k = u64::from(k);
+                let slot = k as f64;
+                let (at, across) = if k == 0 {
+                    let at = (width * (0.5 + 0.25 * phase.sin()), height * 0.5);
+                    (at, 0.25 * phase.sin())
+                } else {
+                    let x = width * (0.12 + 0.11 * ((slot - 1.0) % 8.0));
+                    let y = if k % 2 == 0 {
+                        height * 0.8
+                    } else {
+                        height * 0.2
+                    };
+                    ((x, y), -0.6 + 0.15 * slot)
+                };
+                Found {
+                    id: self.in_view.tag_at.0 + k,
+                    at,
+                    side: 20.0,
+                    translation: [across, -0.05, self.in_view.tag_at.1 + 0.2 * slot],
+                    // The tag faces the camera head-on; without a rotation Atlas cannot place the robot on the field.
+                    quat: [1.0, 0.0, 0.0, 0.0],
+                }
+            })
+            .collect()
+    }
+
+    /// One run's result for its camera's frame captured at `timestamp_ns`, stamped with that frame's capture time and
+    /// sequence so a viewer draws it on that very preview frame.
+    fn result_of(&self, active: &Active, timestamp_ns: u64) -> Value {
         let period = crate::styx::frame_period_ns(crate::styx::CAM0_FPS_MILLI);
         let rate_hz = f64::from(crate::styx::CAM0_FPS_MILLI) / 1000.0;
         let (width, height) = crate::calibration::SIZE;
-        let phase = (timestamp_ns % 6_000_000_000) as f64 / 6e9 * std::f64::consts::TAU;
-        let (x, y, side) = (
-            f64::from(width) * (0.5 + 0.25 * phase.sin()),
-            f64::from(height) * 0.5,
-            20.0,
-        );
         let r = |v: f64| (v * 100.0).round() / 100.0;
         let sequence = timestamp_ns / period;
-        // The first tag moves across the middle; any more stand in a row above and below it, each a little further.
-        let found: Vec<(u64, f64, f64, f64)> = (0..self.tags.count_at(sequence, rate_hz))
-            .map(|k| {
-                let k = u64::from(k);
-                if k == 0 {
-                    (self.tag_at.0, x, y, 0.25 * phase.sin())
-                } else {
-                    let slot = k as f64;
-                    let x = f64::from(width) * (0.12 + 0.11 * ((slot - 1.0) % 8.0));
-                    let y = if k % 2 == 0 {
-                        f64::from(height) * 0.8
-                    } else {
-                        f64::from(height) * 0.2
-                    };
-                    (self.tag_at.0 + k, x, y, -0.6 + 0.15 * slot)
-                }
-            })
-            .collect();
+        let found = self.found(active, timestamp_ns);
         let detections: Vec<Value> = found
             .iter()
-            .map(|(id, x, y, _)| {
-                let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
-                    .map(|(dx, dy)| json!([r(x + dx * side / 2.0), r(y + dy * side / 2.0)]));
-                json!({ "id": id, "family": active.family, "hamming": 0, "decision_margin": 61.5, "corners": corners })
+            .map(|tag| {
+                let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(dx, dy)| {
+                    json!([
+                        r(tag.at.0 + dx * tag.side / 2.0),
+                        r(tag.at.1 + dy * tag.side / 2.0)
+                    ])
+                });
+                json!({ "id": tag.id, "family": active.family, "hamming": 0, "decision_margin": 61.5, "corners": corners })
             })
             .collect();
+        // The camera-to-tag pose as Eidos's AprilTag export writes it: translation and `quat` [w, x, y, z] in the
+        // tag's own axes (+x right, +y down, +z into the tag).
         let poses: Vec<Value> = found
             .iter()
-            .enumerate()
-            .map(|(k, (id, _, _, across))| {
-                let ahead = self.tag_at.1 + 0.2 * k as f64;
-                json!({ "id": id, "pose": { "translation": [r(*across), -0.05, r(ahead)], "quat": [1.0, 0.0, 0.0, 0.0] } })
+            .map(|tag| {
+                let pose = json!({ "translation": tag.translation.map(r), "quat": tag.quat });
+                json!({ "id": tag.id, "pose": pose })
             })
             .collect();
         let mut out = json!({
             "active": true,
             "graph": active.graph,
             "run_id": active.run_id,
-            "camera": CALIBRATION_STREAM,
+            "camera": active.camera,
+            "apriltag_camera": active.camera,
             "family": active.family,
             "tracked": active.tracked,
             "sequence": sequence,
@@ -711,9 +798,6 @@ impl Journal {
             "rate_hz": rate_hz,
             "at_ms": wall_ms(),
             "detections": detections,
-            // The camera-to-tag pose as Eidos's AprilTag export writes it: translation and `quat` [w, x, y, z] in the
-            // tag's own axes (+x right, +y down, +z into the tag). The simulated tag faces the camera head-on, so the
-            // rotation is the identity; without one Atlas cannot place the robot on the field.
             "poses": poses,
         });
         if self.active_runs.len() > 1 {
@@ -724,7 +808,7 @@ impl Journal {
                     json!({
                         "graph": run.graph,
                         "run_id": run.run_id,
-                        "camera": CALIBRATION_STREAM,
+                        "camera": run.camera,
                         "rate_hz": rate_hz,
                     })
                 })
@@ -1123,8 +1207,8 @@ pub struct SimHelios {
     imu: Arc<Mutex<crate::imu_cal::ImuCal>>,
     /// How many tags a result carries ([`Tags`], encoded), shared with the serving thread.
     tags: Arc<std::sync::atomic::AtomicU32>,
-    /// The first tag and its distance, shared with the serving thread.
-    tag_at: Arc<Mutex<(u64, f64)>>,
+    /// What the cameras see, shared with the serving thread.
+    in_view: Arc<Mutex<InView>>,
     /// How a pipeline start or stop is taken ([`PipelineFault`], encoded), shared with the serving thread.
     pipeline_fault: Arc<std::sync::atomic::AtomicU8>,
     /// What to do with the add-ons, taken by the serving thread.
@@ -1172,11 +1256,11 @@ impl SimHelios {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
         let target = Arc::new(AtomicBool::new(false));
-        let in_view = Arc::clone(&target);
+        let target_in_view = Arc::clone(&target);
         let tags = Arc::new(std::sync::atomic::AtomicU32::new(Tags::Fixed(1).encode()));
         let served_tags = Arc::clone(&tags);
-        let tag_at = Arc::new(Mutex::new(TAG_AT));
-        let served_tag_at = Arc::clone(&tag_at);
+        let in_view = Arc::new(Mutex::new(InView::default()));
+        let served_in_view = Arc::clone(&in_view);
         let pipeline_fault = Arc::new(std::sync::atomic::AtomicU8::new(
             PipelineFault::None.encode(),
         ));
@@ -1207,9 +1291,9 @@ impl SimHelios {
                         let _ = ready_tx.send(Ok(()));
                         served.run(
                             &flag,
-                            &in_view,
+                            &target_in_view,
                             &served_tags,
-                            &served_tag_at,
+                            &served_in_view,
                             &served_fault,
                             &served_orders,
                         );
@@ -1229,7 +1313,7 @@ impl SimHelios {
             target,
             imu,
             tags,
-            tag_at,
+            in_view,
             pipeline_fault,
             addon_orders,
             diagnostics,
@@ -1297,10 +1381,21 @@ impl SimHelios {
 
     /// Sets which tag the simulated camera finds first and how far ahead of it that tag is, in metres.
     pub fn set_tag_at(&self, id: u64, ahead_m: f64) {
-        *self
-            .tag_at
+        self.in_view
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = (id, ahead_m);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .tag_at = (id, ahead_m);
+    }
+
+    /// Sets what the camera `name` (any of its names) sees: these tags, each where it is from the camera; or with
+    /// `None`, that it gives no results at all, as a camera that died.
+    pub fn set_camera_tags(&self, name: &str, tags: Option<Vec<PlacedTag>>) {
+        let stream = crate::calibration::stream_for(name).to_owned();
+        self.in_view
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cameras
+            .insert(stream, tags);
     }
 
     /// Puts a calibration target in view of the simulated camera, or takes it away.
@@ -1435,7 +1530,7 @@ impl Served {
         stop: &AtomicBool,
         target: &AtomicBool,
         tags: &std::sync::atomic::AtomicU32,
-        tag_at: &Mutex<(u64, f64)>,
+        in_view: &Mutex<InView>,
         pipeline_fault: &std::sync::atomic::AtomicU8,
         addon_orders: &Mutex<Vec<AddonOrder>>,
     ) {
@@ -1461,9 +1556,11 @@ impl Served {
                 }
             }
             self.journal.tags = Tags::decode(tags.load(Ordering::SeqCst));
-            self.journal.tag_at = *tag_at
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.journal.in_view.clone_from(
+                &in_view
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
             self.journal
                 .calibration
                 .set_target(target.load(Ordering::SeqCst));
@@ -1566,9 +1663,15 @@ impl Served {
             return;
         }
         self.last_frame = at;
-        if !self.journal.active_runs.is_empty() {
-            let result = self.journal.detections_at(at);
-            self.give(0, &result);
+        let results: Vec<Value> = self
+            .journal
+            .active_runs
+            .iter()
+            .filter(|run| !matches!(self.journal.in_view.cameras.get(&run.camera), Some(None)))
+            .map(|run| self.journal.result_of(run, at))
+            .collect();
+        for result in &results {
+            self.give(0, result);
         }
         if let Some(update) = self.journal.calibration.update_at(at) {
             self.give(1, &update);
@@ -1854,7 +1957,7 @@ mod tests {
             .collect();
         assert_eq!(counts, vec![0, 1, 2, 3, 0]);
         journal.tags = Tags::Fixed(2);
-        journal.tag_at = (20, 2.3);
+        journal.in_view.tag_at = (20, 2.3);
         let placed = journal.detections_at(40 * period);
         assert_eq!(ids(&placed), vec![20, 21]);
         assert_eq!(placed["poses"][0]["pose"]["translation"][2], 2.3);

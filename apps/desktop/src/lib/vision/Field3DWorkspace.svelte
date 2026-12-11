@@ -76,6 +76,7 @@
     rotateVecByQuat,
     rpyDegToWpiQuat,
     solveDetectionSample,
+    type SolvedSample,
     tagSpaceGroundY,
     wpiQuatToRpyDeg,
     type MountedRigCam,
@@ -84,6 +85,7 @@
     type TagFamily,
     type TagKey,
   } from "./localizationMath";
+  import { CameraResults } from "./cameraResults";
 
   let {
     boardId = "",
@@ -272,6 +274,7 @@
 
   // Non-reactive live localization & mapping snapshot consumed directly by the 3D render loop (zero fake simulation!).
   const LIVE_STALE_MS = 2500;
+  const STALE_LOOK_MS = 500;
   const MAP_STALE_MS = 10000;
   const MAX_MAP_PTS = 32768;
   const MAX_DEPTH_PTS = 65536;
@@ -293,6 +296,9 @@
     detections: [],
     rxAtMs: 0,
   };
+
+  /** What each of the board's cameras found last. */
+  const cameraResults = new CameraResults<SolvedSample & { rateHz: number | null }>();
 
   let mapRxAtMs = 0;
   let depthRxAtMs = 0;
@@ -1316,6 +1322,7 @@
   function clearLiveTracking() {
     const hadAnything = liveState.hasPose || liveState.detections.length > 0 || hasLivePose || detections.length > 0;
     liveState = { hasPose: false, x: 0, y: 0, headingDeg: null, detections: [], rxAtMs: 0 };
+    cameraResults.clear();
     hasLivePose = false;
     poseRateHz = null;
     poseSource = null;
@@ -1338,10 +1345,26 @@
       return;
     }
     activeGraphName = typeof sample.graph === "string" && sample.graph ? sample.graph : null;
-    poseRateHz = typeof sample.rate_hz === "number" && Number.isFinite(sample.rate_hz) ? sample.rate_hz : null;
+    const rateHz = typeof sample.rate_hz === "number" && Number.isFinite(sample.rate_hz) ? sample.rate_hz : null;
+    const solved = { ...solveDetectionSample(sample, rigCams, tags, liveState), rateHz };
+    cameraResults.take(sample, solved, performance.now(), (name) => matchRigCamera(name, rigCams)?.id ?? name);
+    detectionsRead = true;
+    showCameraResults();
 
-    const solved = solveDetectionSample(sample, rigCams, tags, liveState);
-    const nextRows = solved.detections;
+    // Also consume optional `map` and `depth` payloads forwarded inside `detections` by HeliOS (`Eidos b4fc12c5`).
+    if (sample.map && typeof sample.map === "object") ingestMapSample(sample.map);
+    if (sample.depth && typeof sample.depth === "object") ingestDepthSample(sample.depth);
+    markDirtyFn?.(true);
+  }
+
+  /** Shows what all the cameras found last: the robot from one that places it, every camera's tags. */
+  function showCameraResults() {
+    const lead = cameraResults.lead((result) => result.hasPose);
+    const results = cameraResults.all(lead);
+    const solved = lead ?? results[0];
+    if (!solved) return;
+    poseRateHz = solved.rateHz;
+    const nextRows = results.flatMap((result) => result.detections);
 
     if (coordSpace === "tag" && nextRows.length > 0 && !nextRows.some((r) => r.tagKey === focusedTagKey)) {
       focusedTagKey = nextRows[0]!.tagKey;
@@ -1377,16 +1400,10 @@
       x: solved.x,
       y: solved.y,
       headingDeg: solved.headingDeg,
-      visibleTags: nextRows.map((d) => d.tagKey).sort((a, b) => a.localeCompare(b)),
+      visibleTags: [...new Set(nextRows.map((d) => d.tagKey))].sort((a, b) => a.localeCompare(b)),
     };
     // Rows with no distance sort last.
-    detectionsRead = true;
     detections = [...nextRows].sort((a, b) => (a.distM ?? Number.POSITIVE_INFINITY) - (b.distM ?? Number.POSITIVE_INFINITY));
-
-    // Also consume optional `map` and `depth` payloads forwarded inside `detections` by HeliOS (`Eidos b4fc12c5`).
-    if (sample.map && typeof sample.map === "object") ingestMapSample(sample.map);
-    if (sample.depth && typeof sample.depth === "object") ingestDepthSample(sample.depth);
-    markDirtyFn?.(true);
   }
 
   let rebuildCamsFn: ((cams: RigCam[]) => void) | null = null;
@@ -2099,9 +2116,23 @@
     const offDepth = followBoardTopic<unknown>(bid, "depth", (sample) => {
       ingestDepthSample(sample);
     });
+    let lookedAtMs = performance.now();
     const staleTimer = setInterval(() => {
       const now = performance.now();
-      if (liveState.rxAtMs > 0 && now - liveState.rxAtMs > LIVE_STALE_MS) {
+      // Loading the 3D scene stops the page for seconds: the results that waited meanwhile come in after this.
+      const stoodStillMs = now - lookedAtMs - STALE_LOOK_MS;
+      lookedAtMs = now;
+      if (stoodStillMs > STALE_LOOK_MS) {
+        cameraResults.stoodStill(stoodStillMs);
+        if (liveState.rxAtMs > 0) liveState.rxAtMs += stoodStillMs;
+      }
+      const dropped = cameraResults.drop(now, LIVE_STALE_MS);
+      if (cameraResults.size > 0) {
+        if (dropped) {
+          showCameraResults();
+          markDirtyFn?.(true);
+        }
+      } else if (dropped || (liveState.rxAtMs > 0 && now - liveState.rxAtMs > LIVE_STALE_MS)) {
         clearLiveTracking();
       }
       if (mapRxAtMs > 0 && now - mapRxAtMs > MAP_STALE_MS) {
@@ -2110,7 +2141,7 @@
       if (depthRxAtMs > 0 && now - depthRxAtMs > LIVE_STALE_MS) {
         clearDepthState();
       }
-    }, 500);
+    }, STALE_LOOK_MS);
     return () => {
       clearInterval(staleTimer);
       offDepth();
@@ -4091,6 +4122,7 @@
           }
 
           sightlines.visible = workspaceMode === "live" && rayCount > 0;
+          if (hostEl && hostEl.dataset.sightlines !== String(rayCount)) hostEl.dataset.sightlines = String(rayCount);
           if (sightlines.visible) {
             rayGeo.attributes.position!.needsUpdate = true;
             rayGeo.attributes.color!.needsUpdate = true;
@@ -4404,7 +4436,7 @@
       {/if}
     {:else}
       <span class="chip neu mono" data-loc-status="standby">
-        <span class="dot off"></span>{detections.length > 0 ? `${detections.length} tag${detections.length === 1 ? "" : "s"} · No field pose` : "Standby · No live pose"}
+        <span class="dot off"></span>{detections.length > 0 ? `${pose.visibleTags.length} tag${pose.visibleTags.length === 1 ? "" : "s"} · No field pose` : "Standby · No live pose"}
       </span>
     {/if}
     {#if workspaceMode === "live" && activeMountChip}
