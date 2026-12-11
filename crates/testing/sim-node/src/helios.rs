@@ -57,7 +57,7 @@ use serde_json::{Value, json};
 /// The program name it connects as (a board's is `helios-api`).
 pub const PROGRAM: &str = "helios-api";
 /// The calls it offers.
-pub const CALLS: [&str; 62] = [
+pub const CALLS: [&str; 63] = [
     "board.journal",
     "board.journal.units",
     "board.software.restart",
@@ -75,6 +75,7 @@ pub const CALLS: [&str; 62] = [
     "board.pipeline.stop",
     "board.pipeline.patch",
     "board.pipeline.deploy",
+    "board.pipeline.graph",
     "calibration.start",
     "calibration.frames",
     "calibration.capture",
@@ -157,6 +158,75 @@ fn pipelines() -> &'static Value {
 /// The plan of preset `graph` as a real board reports its run, or null for a preset no board was seen running.
 fn plan(graph: &str) -> Value {
     pipelines()["plans"][graph].clone()
+}
+
+/// The plan a run of a graph of the user's own reports, as daedalusd explains one it planned from that document with
+/// nothing inserted: each node at its document index, of its kind (`id`; `host` for the host bridge), named by its
+/// label, and the document's edges. */
+fn plan_of_document(document: &Value) -> Value {
+    let nodes = document["graph"]["nodes"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let kind = |node: &Value| {
+        if node["kind"] == "host_bridge" {
+            "host".to_owned()
+        } else {
+            node["id"].as_str().unwrap_or_default().to_owned()
+        }
+    };
+    let edges: Vec<Value> = document["graph"]["edges"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|edge| {
+            json!({
+                "from_node": edge["from"]["node"], "from_port": edge["from"]["port"],
+                "to_node": edge["to"]["node"], "to_port": edge["to"]["port"],
+                "conversion": [], "transfer": [],
+            })
+        })
+        .collect();
+    json!({
+        "nodes": nodes.iter().enumerate().map(|(at, node)| json!({ "id": kind(node), "node": at })).collect::<Vec<_>>(),
+        "labels": nodes.iter().enumerate().map(|(at, node)| node["label"].as_str().map_or_else(|| format!("{}#{at}", kind(node)), str::to_owned)).collect::<Vec<_>>(),
+        "edges": edges,
+        "ports": [],
+    })
+}
+
+/// The document a preset runs as, made from the plan a board was seen running it with (the sim keeps no constants:
+/// a board's document carries each node's, which the sim does not invent); null for a preset with no such plan.
+fn document_of_plan(graph: &str) -> Value {
+    let plan = plan(graph);
+    let Some(nodes) = plan["nodes"].as_array() else {
+        return Value::Null;
+    };
+    let labels = plan["labels"].as_array().cloned().unwrap_or_default();
+    let nodes: Vec<Value> = nodes
+        .iter()
+        .map(|node| {
+            let at = node["node"].as_u64().unwrap_or_default() as usize;
+            if node["id"] == "host" {
+                json!({ "id": "host", "kind": "host_bridge", "port_types": {} })
+            } else {
+                json!({ "id": node["id"], "label": labels.get(at).cloned().unwrap_or(Value::Null) })
+            }
+        })
+        .collect();
+    let edges: Vec<Value> = plan["edges"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|edge| {
+            json!({
+                "from": { "node": edge["from_node"], "port": edge["from_port"] },
+                "to": { "node": edge["to_node"], "port": edge["to_port"] },
+                "policy": { "kind": "latest_only" },
+            })
+        })
+        .collect();
+    json!({ "format": "daedalus.graph", "schema_version": 1, "metadata": {}, "graph": { "nodes": nodes, "edges": edges } })
 }
 /// The tag an active simulated pipeline sees.
 pub const TAG_ID: u64 = 7;
@@ -803,12 +873,51 @@ impl Journal {
         }
         self.stored.retain(|(kept, _)| *kept != name);
         self.stored.push((name.clone(), document));
-        if args.get("activate").and_then(Value::as_bool) == Some(true) {
-            return Err(format!(
-                "daedalusd start failed: `{name}` was stored; the simulated board runs only its presets"
-            ));
+        if args.get("activate").and_then(Value::as_bool) != Some(true) {
+            return Ok(json!({ "ok": true, "graph": name, "run_id": Value::Null }));
         }
-        Ok(json!({ "ok": true, "graph": name, "run_id": Value::Null }))
+        // Stored, then run under its name: a full restart of that pipeline's run, beside the others only when
+        // `additive` (else in place of the running one, as an activate).
+        self.active_runs.retain(|run| run.graph != name);
+        let mut start = json!({ "name": name, "additive": args.get("additive").cloned().unwrap_or(json!(false)) });
+        if let Some(socket) = args.get("socket") {
+            start["socket"] = socket.clone();
+        }
+        let started = self.activate(&start)?;
+        Ok(json!({ "ok": true, "graph": name, "run_id": started["run_id"] }))
+    }
+
+    /// The document a graph of the user's own is kept as, by name.
+    fn stored_document(&self, name: &str) -> Option<&Value> {
+        self.stored
+            .iter()
+            .find(|(kept, _)| kept == name)
+            .map(|(_, document)| document)
+    }
+
+    /// `board.pipeline.graph {name}` (no name: the active one): `{name, preset, document}`.
+    fn graph_document(&self, args: &Value) -> Result<Value, String> {
+        if !self.daedalus() {
+            return Err(NO_PIPELINES.to_owned());
+        }
+        let name = args
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .or_else(|| self.active_runs.last().map(|run| run.graph.clone()))
+            .ok_or("no pipeline is running")?;
+        if let Some(document) = self.stored_document(&name) {
+            return Ok(json!({ "name": name, "preset": Value::Null, "document": document }));
+        }
+        if !GRAPHS.contains(&name.as_str()) {
+            return Err(format!("no pipeline `{name}` is stored"));
+        }
+        let document = document_of_plan(&name);
+        if document.is_null() {
+            return Err(format!("`{name}`'s document is not simulated"));
+        }
+        Ok(json!({ "name": name, "preset": name, "document": document }))
     }
 
     fn activate(&mut self, args: &Value) -> Result<Value, String> {
@@ -908,7 +1017,7 @@ impl Journal {
             "run_id": active.run_id,
             "family": active.family,
             "heatmap": rows,
-            "run": run_report(active),
+            "run": run_report(active, self.stored_document(&active.graph)),
             "telemetry": Value::Null,
         })
     }
@@ -1434,6 +1543,7 @@ impl Journal {
             "board.pipeline.catalog" => Ok(self.catalog_page(&args)),
             "board.pipeline.activate" => self.activate(&args),
             "board.pipeline.deploy" => self.deploy(&args),
+            "board.pipeline.graph" => self.graph_document(&args),
             "board.pipeline.heatmap" => Ok(self.heatmap(&args)),
             "board.pipeline.patch" => self.patch(&args),
             "board.pipeline.detections" => Ok(self.detections()),
@@ -1866,8 +1976,9 @@ impl Served {
                     caller,
                     ..
                 })) => {
-                    let changes_a_pipeline =
-                        name == "board.pipeline.activate" || name == "board.pipeline.stop";
+                    let changes_a_pipeline = name == "board.pipeline.activate"
+                        || name == "board.pipeline.stop"
+                        || name == "board.pipeline.deploy";
                     let fault = PipelineFault::decode(pipeline_fault.load(Ordering::SeqCst));
                     // Never answered: the caller's own wait runs out (the board took it and went quiet).
                     if changes_a_pipeline && fault == PipelineFault::Silent {
@@ -2050,8 +2161,8 @@ fn catalog_nodes(count: usize) -> Vec<Value> {
 
 /// A run as `board.pipeline.heatmap` reports it in `run` (Daedalus's run report): its plan's nodes by name, and the
 /// plan (`plan_explain`: each node's kind, the wires), for a preset whose plan a board was seen giving; null else.
-fn run_report(active: &Active) -> Value {
-    let plan = plan(&active.graph);
+fn run_report(active: &Active, document: Option<&Value>) -> Value {
+    let plan = document.map_or_else(|| plan(&active.graph), plan_of_document);
     if plan.is_null() {
         return Value::Null;
     }
@@ -2434,6 +2545,48 @@ mod tests {
         assert_eq!(entry("my-tags")["nodes"], 2);
         assert_eq!(entry("my-tags")["preset"], Value::Null);
         assert_eq!(entry("apriltag-live")["nodes"], Value::Null);
+
+        // Read back as kept; a preset's document is made from the plan it runs.
+        let kept = journal
+            .answer("board.pipeline.graph", br#"{"name":"my-tags"}"#)
+            .unwrap();
+        assert_eq!(kept["preset"], Value::Null);
+        assert_eq!(kept["document"], document);
+        let preset = journal
+            .answer("board.pipeline.graph", br#"{"name":"apriltag-live"}"#)
+            .unwrap();
+        assert_eq!(
+            preset["document"]["graph"]["nodes"][0]["kind"],
+            "host_bridge"
+        );
+        assert_eq!(
+            preset["document"]["graph"]["nodes"][2]["id"],
+            "eidos:detectors.apriltag_pose"
+        );
+
+        // Deployed with `activate`: it runs in place of the running one, and its run reports its own document's plan.
+        journal
+            .answer("board.pipeline.activate", br#"{"name":"apriltag-live"}"#)
+            .unwrap();
+        let ran = journal
+            .answer(
+                "board.pipeline.deploy",
+                json!({ "name": "my-tags", "graph_json": document.to_string(), "activate": true })
+                    .to_string()
+                    .as_bytes(),
+            )
+            .unwrap();
+        assert!(ran["run_id"].is_u64());
+        let list = journal.answer("board.pipeline.list", b"{}").unwrap();
+        assert_eq!(list["active"]["graph"], "my-tags");
+        assert_eq!(list["runs"].as_array().unwrap().len(), 1);
+        let heatmap = journal
+            .answer("board.pipeline.heatmap", br#"{"name":"my-tags"}"#)
+            .unwrap();
+        assert_eq!(
+            heatmap["run"]["plan_explain"]["nodes"],
+            json!([{ "id": "host", "node": 0 }, { "id": "styx.source", "node": 1 }])
+        );
     }
 
     #[test]

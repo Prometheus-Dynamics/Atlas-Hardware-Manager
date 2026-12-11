@@ -3513,6 +3513,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         | "board.pipeline.stop"
         | "board.pipeline.patch"
         | "board.pipeline.deploy"
+        | "board.pipeline.graph"
         | "board.pipeline.rename"
         | "board.pipeline.delete"
         | "board.pipeline.heatmap"

@@ -67,7 +67,7 @@ export function paramsFromConfig(config: unknown): CatalogParam[] {
       if (choices) {
         const choice = String(given ?? choices[0]);
         const options = choices.includes(choice) ? [...choices] : [choice, ...choices];
-        out.push({ key, label, value: Math.max(0, options.indexOf(choice)), min: 0, max: options.length - 1, step: 1, options, choice });
+        out.push({ key, label, value: Math.max(0, options.indexOf(choice)), min: 0, max: options.length - 1, step: 1, options, choice, boardType: type, boardDefault: given });
       } else if (typeof given === "number" && /^(u|i)\d+$|^f\d+$/.test(type)) {
         const range = SETTING_RANGES[key];
         const whole = type.startsWith("u") || type.startsWith("i");
@@ -78,9 +78,11 @@ export function paramsFromConfig(config: unknown): CatalogParam[] {
           min: range?.min ?? (type.startsWith("u") ? 0 : Math.min(0, given)),
           max: range?.max ?? Math.max(1, Math.abs(given) * 4),
           step: range?.step ?? (whole ? 1 : 0.01),
+          boardType: type,
+          boardDefault: given,
         });
       } else {
-        out.push({ key, label, value: 0, min: 0, max: 0, step: 1, text: given === undefined || given === null ? "" : typeof given === "string" ? given : JSON.stringify(given) });
+        out.push({ key, label, value: 0, min: 0, max: 0, step: 1, text: given === undefined || given === null ? "" : typeof given === "string" ? given : JSON.stringify(given), boardType: type, boardDefault: given });
       }
     }
   }
@@ -157,13 +159,15 @@ export function runGraph(run: unknown, catalog: ReadonlyMap<string, CatalogNode>
     depth.set(uid, d);
     return d;
   };
-  const rows = new Map<number, number>();
+  // Down each column, a node starts below the one above it: a node is as tall as its longer port column (the Graph
+  // view's 34 px header, rows of 24 px, a settings row) with room for the timing strip and a gap.
+  const below = new Map<number, number>();
   for (const node of own.values()) {
     const d = at(node.uid, new Set());
-    const row = rows.get(d) ?? 0;
-    rows.set(d, row + 1);
+    const y = below.get(d) ?? 72;
     node.x = 36 + d * 252;
-    node.y = 72 + row * 150;
+    node.y = y;
+    below.set(d, y + 158 + 24 * Math.max(node.inputs.length, node.outputs.length));
   }
   return { nodes: [...own.values()], edges };
 }
@@ -194,4 +198,110 @@ export function patchArg(key: string, value: number | string): [string, unknown]
   if (!Number.isFinite(n)) return null;
   n = Math.min(range.max, Math.max(range.min, n));
   return [key, range.whole ? Math.round(n) : n];
+}
+
+/** A node and the wires of the plan the page shows, as the Graph view holds them. */
+type ShownNode = { uid: string; catalogId: string; name: string; params: CatalogParam[]; inputs: CatalogPort[]; outputs: CatalogPort[] };
+type ShownEdge = { fromNode: string; fromPort: number; toNode: string; toPort: number };
+
+/** A setting as a daedalus graph document's typed constant (`{type, value}`, HeliOS 2026-12-11: a bare value is
+ *  refused), when the user changed it from the board's default; null when it is the default or its board type has
+ *  no constant type here (it is then left to the node's own default, never guessed). */
+function constOf(p: CatalogParam): { type: string; value: unknown } | null {
+  const type = p.boardType ?? "";
+  let value: unknown;
+  let lit: string;
+  if (type === "bool") {
+    value = (p.choice ?? String(p.boardDefault)) === "true";
+    lit = "bool";
+  } else if (/^(u|i)\d+$/.test(type)) {
+    value = Math.round(p.value);
+    lit = "int";
+  } else if (/^f\d+$/.test(type)) {
+    value = p.value;
+    lit = "float";
+  } else if (type === "string" || type === "str" || p.options !== undefined) {
+    value = p.options !== undefined ? p.choice : p.text;
+    lit = "str";
+  } else {
+    return null;
+  }
+  return value === p.boardDefault ? null : { type: lit, value };
+}
+
+/** The document Apply sends: the board's own document for the pipeline (`board.pipeline.graph`), edited as the page
+ *  shows the plan. Nodes are referred to by their index in `nodes[]`, so: the page's nodes from the board's plan are
+ *  its document's (`run<index>`, of the same kind, else refused: the board's document is not the plan shown);
+ *  a node the page dropped leaves the array and every edge is renumbered; a node the page added is appended (its kind
+ *  as `id`, its name as `label`, the settings changed from the board's defaults as typed constants); the wires
+ *  between the page's nodes are the page's, and every other wire of the document (the host bridge's, node 0, among
+ *  them) is kept. `requires` is left out: the board fills it from the nodes (HeliOS 56baa5d8). */
+export function editedDocument(boardDocument: unknown, page: { nodes: readonly ShownNode[]; edges: readonly ShownEdge[] }): { document: Record<string, any> } | { refused: string } {
+  const doc = boardDocument && typeof boardDocument === "object" ? (JSON.parse(JSON.stringify(boardDocument)) as Record<string, any>) : null;
+  const nodes: any[] | null = Array.isArray(doc?.graph?.nodes) ? doc!.graph.nodes : null;
+  const edges: any[] = Array.isArray(doc?.graph?.edges) ? doc!.graph.edges : [];
+  if (!doc || !nodes) return { refused: "The board gave no graph document for this pipeline." };
+  const boardIndex = new Map<string, number>();
+  for (const node of page.nodes) {
+    const m = /^run(\d+)$/.exec(node.uid);
+    if (!m) continue;
+    const at = Number(m[1]);
+    if (nodes[at]?.id !== node.catalogId) {
+      return { refused: `The board's document for this pipeline does not hold "${node.name}" where its run does: Reset, then edit again.` };
+    }
+    boardIndex.set(node.uid, at);
+  }
+  const shown = new Set(boardIndex.values());
+  // The document's own nodes (not the host bridge) the page no longer shows are dropped.
+  const dropped = new Set(nodes.map((n, at) => (at > 0 && n?.kind !== "host_bridge" && !shown.has(at) ? at : -1)).filter((at) => at >= 0));
+  const renumber = new Map<number, number>();
+  const kept: any[] = [];
+  nodes.forEach((n, at) => {
+    if (dropped.has(at)) return;
+    renumber.set(at, kept.length);
+    kept.push(n);
+  });
+  const indexOf = new Map<string, number>();
+  for (const [uid, at] of boardIndex) indexOf.set(uid, renumber.get(at)!);
+  for (const node of page.nodes) {
+    if (indexOf.has(node.uid)) continue;
+    const consts = Object.fromEntries(node.params.flatMap((p) => {
+      const c = constOf(p);
+      return c ? [[p.key, c]] : [];
+    }));
+    indexOf.set(node.uid, kept.length);
+    kept.push({ id: node.catalogId, label: node.name, ...(Object.keys(consts).length > 0 ? { consts } : {}) });
+  }
+  const shownAfter = new Set(indexOf.values());
+  const wires: any[] = [];
+  for (const e of edges) {
+    const from = renumber.get(Number(e?.from?.node));
+    const to = renumber.get(Number(e?.to?.node));
+    if (from === undefined || to === undefined) continue;
+    if (shownAfter.has(from) && shownAfter.has(to)) continue;
+    wires.push({ ...e, from: { ...e.from, node: from }, to: { ...e.to, node: to } });
+  }
+  const byUid = new Map(page.nodes.map((n) => [n.uid, n]));
+  for (const e of page.edges) {
+    const from = byUid.get(e.fromNode);
+    const to = byUid.get(e.toNode);
+    const fromPort = from?.outputs[e.fromPort]?.name;
+    const toPort = to?.inputs[e.toPort]?.name;
+    if (!from || !to || !fromPort || !toPort) continue;
+    wires.push({ from: { node: indexOf.get(e.fromNode), port: fromPort }, to: { node: indexOf.get(e.toNode), port: toPort }, policy: { kind: "latest_only" } });
+  }
+  delete doc.requires;
+  doc.metadata = { ...(doc.metadata && typeof doc.metadata === "object" ? doc.metadata : {}), editor: { edited: true } };
+  doc.graph = { ...doc.graph, nodes: kept, edges: wires };
+  return { document: doc };
+}
+
+/** Whether a run's plan (`run.plan_explain`) is the document sent: each of its nodes at its index, of its kind. The
+ *  planner may add nodes after them (conversions, copies): those do not make it another plan. */
+export function runIsDocument(run: unknown, document: Record<string, any>): boolean {
+  const plan: any[] = Array.isArray((run as any)?.plan_explain?.nodes) ? (run as any).plan_explain.nodes : [];
+  const nodes: any[] = Array.isArray(document?.graph?.nodes) ? document.graph.nodes : [];
+  if (nodes.length === 0) return false;
+  const kindAt = new Map(plan.map((p) => [Number(p?.node), String(p?.id ?? "")]));
+  return nodes.every((n, at) => kindAt.get(at) === (n?.kind === "host_bridge" ? "host" : n?.id));
 }

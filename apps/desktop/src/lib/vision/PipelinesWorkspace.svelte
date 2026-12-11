@@ -49,7 +49,7 @@
     type PaletteCategory,
     type SocketType,
   } from "./eidosCatalog";
-  import { PATCH_APPLIES, paramsFromConfig, patchArg, runGraph, runSettings } from "./boardPipeline";
+  import { PATCH_APPLIES, editedDocument, paramsFromConfig, patchArg, runGraph, runIsDocument, runSettings } from "./boardPipeline";
 
   let {
     boardId,
@@ -1093,6 +1093,63 @@
     const wiresOf = (p: typeof plan) => p.edges.map((e) => wireKey(p.nodes, e)).sort().join(",");
     return nodesOf(pipe) !== nodesOf(plan) || wiresOf(pipe) !== wiresOf(plan);
   }
+  /** The documents Apply sent, by the name they run under: a run is checked against its own (`runIsDocument`). */
+  const sentDocuments: Record<string, Record<string, any>> = {};
+  /** Whether a pipeline's run, as the board reports it, is not the document Apply sent. */
+  let runDiffers = $state<Record<string, boolean>>({});
+  let applying = $state(false);
+
+  /** Apply: the edited plan to the board, the way a stored pipeline is sent and run (`board.pipeline.deploy`). The
+   *  board's own document for the pipeline (`board.pipeline.graph`) is edited as the page shows the plan
+   *  (`editedDocument`), stored under "<name> (edited)" (a graph of the user's own keeps its name) and run in place of
+   *  the running one: a full restart. A refusal is the board's own words, whole; nothing is stored then and the run
+   *  goes on. Done, the page shows the new pipeline as the board reports its run. */
+  async function applyPlan() {
+    const bid = boardId;
+    const pipe = activePipe;
+    const name = pipe.id;
+    if (!bid || applying) return;
+    applying = true;
+    try {
+      const held = tryParseJson(await call<unknown>("board.pipeline.graph", { id: bid, name }));
+      const built = editedDocument(held?.document, pipe);
+      if ("refused" in built) {
+        notice = { tone: "err", text: built.refused };
+        return;
+      }
+      const target = presetOf[name] === null ? name : `${name} (edited)`;
+      const answer = tryParseJson(
+        await call<unknown>("board.pipeline.deploy", {
+          id: bid,
+          name: target,
+          graph_json: JSON.stringify(built.document),
+          activate: true,
+        }),
+      );
+      if (answer?.ok === false) {
+        const said = answer.diagnostics;
+        notice = { tone: "err", text: typeof said === "string" ? said : JSON.stringify(said ?? "The board did not store the graph.") };
+        return;
+      }
+      if (bid !== boardId) return;
+      sentDocuments[target] = built.document;
+      // The preset's own plan is the board's again; the edit now runs as its own pipeline.
+      const plan = boardPlans[name];
+      if (plan && target !== name) {
+        const back = clonePlan(plan);
+        pipelines = pipelines.map((p) => (p.id === name ? { ...p, nodes: back.nodes, edges: back.edges } : p));
+      }
+      if (target === name) boardPlans = Object.fromEntries(Object.entries(boardPlans).filter(([k]) => k !== name));
+      await loadBoardPipelines(true);
+      if (pipelines.some((p) => p.id === target)) activePipeId = target;
+      notice = { tone: "ok", text: `Applied as "${target}": the board restarted it.` };
+    } catch (err) {
+      notice = { tone: "err", text: err instanceof Error ? err.message : String(err) };
+    } finally {
+      applying = false;
+    }
+  }
+
   const clonePlan = (p: { nodes: GraphNode[]; edges: GraphEdge[] }) => ({
     nodes: p.nodes.map((n) => ({
       ...n,
@@ -1883,7 +1940,12 @@
         const hmRaw = await call<unknown>("board.pipeline.heatmap", { id: bid, name: selectedId });
         if (!alive) return;
         const parsedHm = parseHeatmapResponse(hmRaw);
-        adoptRunGraph(selectedId, tryParseJson(hmRaw)?.run);
+        const hmRun = tryParseJson(hmRaw)?.run;
+        adoptRunGraph(selectedId, hmRun);
+        const sent = sentDocuments[selectedId];
+        if (sent && hmRun && typeof hmRun === "object" && hmRun.graph === selectedId) {
+          runDiffers = { ...runDiffers, [selectedId]: !runIsDocument(hmRun, sent) };
+        }
         if (parsedHm) {
           hasLiveDaedalus = true;
           liveHeatmapByKey = parsedHm.map;
@@ -4860,11 +4922,19 @@
     <!-- Graph-Mode-Only Compact Toolbar (Simple mode has ZERO second row!) -->
     {#if viewMode === "graph"}
       <div class="graph-subbar">
-        <span class="chip {isHeatmapLive ? 'ok' : 'neu'} mono" title="The board's own step timings for one frame, summed" data-pipeline-processing>
-          {totalMs !== null ? `processing ${totalMs.toFixed(1)} ms/frame` : "processing —"}
-        </span>
+        <!-- While the plan shown is edited, it is not what the board processes: its timing gives way to the edit's state. -->
+        {#if !planEdited}
+          <span class="chip {isHeatmapLive ? 'ok' : 'neu'} mono" title="The board's own step timings for one frame, summed" data-pipeline-processing>
+            {totalMs !== null ? `processing ${totalMs.toFixed(1)} ms/frame` : "processing —"}
+          </span>
+        {/if}
         {#if planEdited}
           <span class="chip warn mono" data-plan-edited>edited · not applied</span>
+          <button type="button" class="btn sm pri" data-plan-apply disabled={applying} onclick={applyPlan}>
+            {applying ? "Applying…" : "Apply · restarts the pipeline"}
+          </button>
+        {:else if runDiffers[activePipe.id]}
+          <span class="chip err mono" data-plan-differs>the board runs another plan than the one applied</span>
         {/if}
         <span class="sp"></span>
         <button

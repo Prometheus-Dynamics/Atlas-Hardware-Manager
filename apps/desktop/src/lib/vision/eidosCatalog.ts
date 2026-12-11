@@ -137,6 +137,10 @@ export type CatalogParam = {
   /** Shown, not offered: the board keeps it but would not apply a change (a preset's run setting it does not use,
    *  a node setting no call changes). */
   readonly?: boolean;
+  /** The board's type for the setting (`config[].fields[].type`, e.g. `u8`, `f64`, `bool`, `string`) and its
+   *  default: what a graph document's typed constant is written from. Absent for a setting no board gave. */
+  boardType?: string;
+  boardDefault?: unknown;
 };
 
 export type CatalogNode = {

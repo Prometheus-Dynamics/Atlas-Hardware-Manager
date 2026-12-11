@@ -435,6 +435,8 @@ pub const READS: &[(&str, &[&str])] = &[
     ("board.pipeline.activate", &[]),
     ("board.pipeline.stop", &[]),
     ("board.pipeline.patch", &[]),
+    ("board.pipeline.deploy", &["graph", "run_id"]),
+    ("board.pipeline.graph", &["name", "preset", "document"]),
     ("board.pipeline.delete", &[]),
     ("board.pipeline.heatmap", &["active", "heatmap"]),
     // Depth3DWorkspace.svelte with boardMesh.ts: the board's mesh, a page at a time.

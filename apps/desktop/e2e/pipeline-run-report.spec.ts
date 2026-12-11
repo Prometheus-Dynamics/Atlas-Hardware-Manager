@@ -184,3 +184,60 @@ test("the labels of two tags side by side do not cover each other", async ({ app
   const overlap = a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
   expect(overlap, `#3 at ${JSON.stringify(a)}, #4 at ${JSON.stringify(b)}`).toBe(false);
 });
+
+// Apply sends the edited plan the way a stored pipeline is sent and run: the board's own document for the pipeline
+// (board.pipeline.graph), edited as the page shows it, deployed as "<name> (edited)" and run in its place. The page
+// then shows that pipeline as the board reports its run. A refusal is the board's words, whole, and nothing changes.
+test("Apply sends the edited plan as a graph of the user's own, and the page shows its run as the board reports it", async ({ app, bridge }) => {
+  const { ws, active } = await runApriltag(app, bridge);
+  const id = DEMO.running.id;
+  await ws.locator('[data-pipe-mode="graph"]').click();
+  const nodes = ws.locator("[data-graph-node]");
+  await expect(nodes).toHaveCount(4, SETTLE);
+  await ws.getByRole("tab", { name: /^Nodes\b/ }).click();
+  const library = ws.locator("[data-node-library]");
+  await library.getByPlaceholder(/Search nodes/).fill("dense.map");
+  await library.locator(".pal-card").first().click();
+  await ws.getByRole("button", { name: "Arrange" }).click();
+  const from = nodes.filter({ hasText: "Camera Input" }).locator(".g-port-row.out").first();
+  const to = nodes.nth(4).locator(".g-port-row.in", { hasText: /^\s*frame\s*$/ });
+  const a = (await from.boundingBox())!;
+  const b = (await to.boundingBox())!;
+  await app.mouse.move(a.x + a.width - 4, a.y + a.height / 2);
+  await app.mouse.down();
+  await app.mouse.move(b.x + 20, b.y + b.height / 2, { steps: 8 });
+  await app.mouse.up();
+  await expect(ws.locator("[data-plan-edited]")).toBeVisible();
+
+  // Refused: the board's words, whole; the edit stays, and the preset still runs.
+  await bridge.call("sim.node", { pipeline_fault: "refuse" });
+  await ws.locator("[data-plan-apply]").click();
+  await expect(ws.getByRole("alert").filter({ hasText: "the board refused the pipeline change (simulated)" })).toBeVisible(SETTLE);
+  await expect(ws.locator("[data-plan-edited]")).toBeVisible();
+  expect((await active())?.graph).toBe("apriltag-live");
+
+  // Taken: the board keeps the edited document and runs it.
+  await bridge.call("sim.node", { pipeline_fault: "none" });
+  await ws.locator("[data-plan-apply]").click();
+  await expect.poll(async () => (await active())?.graph, SETTLE).toBe("apriltag-live (edited)");
+  const kept = (await bridge.call("board.pipeline.graph", { id, name: "apriltag-live (edited)" })) as {
+    preset: string | null;
+    document: { graph: { nodes: { id: string }[]; edges: { from: { node: number; port: string }; to: { node: number; port: string } }[] } };
+  };
+  expect(kept.preset).toBeNull();
+  const kinds = kept.document.graph.nodes.map((n) => n.id);
+  expect(kinds).toEqual(["host", "styx.source", "eidos:detectors.apriltag_pose", "eidos:aruco.multi_tag_pose", "eidos:export.apriltag_json", "eidos:dense.map"]);
+  const wires = kept.document.graph.edges.map((e) => `${e.from.node}.${e.from.port}>${e.to.node}.${e.to.port}`);
+  expect(wires).toContain("1.frame>5.frame");
+  expect(wires).toContain("4.json>0.apriltag_json");
+  expect(wires).toHaveLength(8);
+
+  // The page: the new pipeline, as its run reports it; nothing edited, everything it shows runs.
+  await ws.getByRole("tab", { name: /^Graphs\b/ }).click();
+  await expect(ws.locator(".pipe-list .pipe-wrap.on .pipe-name")).toHaveText("apriltag-live (edited)", SETTLE);
+  await expect(nodes).toHaveCount(5, SETTLE);
+  await expect(ws.locator("[data-edge]")).toHaveCount(7);
+  await expect(ws.locator("[data-edge] .wire-flow")).toHaveCount(7);
+  await expect(ws.locator("[data-plan-edited]")).toHaveCount(0);
+  await expect(ws.locator("[data-plan-differs]")).toHaveCount(0);
+});
