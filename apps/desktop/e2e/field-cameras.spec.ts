@@ -160,13 +160,18 @@ test("each camera's newest result is kept, by the camera whose tags it carries",
   expect(results.lead((value) => !value.endsWith("none"))).toBe("rear 1");
   results.take({ camera: "front.isp1", timestamp_ns: 4 }, "front 4", 40, name);
   expect(results.lead((value) => !value.endsWith("none"))).toBe("rear 1");
-  // It also changes when its result is half a second behind another's.
+  // A newer result of another camera does not take it over, however far behind the lead's is, while the lead's is
+  // kept; once the lead's is too old and goes, the other leads.
   results.take({ camera: "front.isp1", timestamp_ns: 5 }, "front 5", 600, name);
-  expect(results.lead(() => true)).toBe("front 5");
+  expect(results.lead(() => true)).toBe("rear 1");
+  results.take({ camera: "front.isp1", timestamp_ns: 6 }, "front 6", 2400, name);
+  expect(results.lead(() => true)).toBe("rear 1");
+  expect(results.drop(2600, 2500)).toBe(true);
+  expect(results.lead(() => true)).toBe("front 6");
 
   // The same frame's result sent again does not keep a dead camera.
-  results.take({ camera: "front.isp1", timestamp_ns: 5 }, "front 5", 3000, name);
-  expect(results.drop(3101, 2500)).toBe(true);
+  results.take({ camera: "front.isp1", timestamp_ns: 6 }, "front 6", 3000, name);
+  expect(results.drop(4901, 2500)).toBe(true);
   // While the page stands still no result comes in, so none is older for it.
   results.take({ camera: "front.isp1", timestamp_ns: 5 }, "front 5", 3200, name);
   results.stoodStill(4000);

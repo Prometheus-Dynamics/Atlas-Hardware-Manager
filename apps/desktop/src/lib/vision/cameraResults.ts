@@ -11,10 +11,6 @@ export function tagCamera(sample: Record<string, unknown>): string {
   return "";
 }
 
-/** How much older than the newest the result of the camera whose robot position is shown may be: past that, another
- *  camera's is shown. */
-const LEAD_MS = 500;
-
 type Kept<T> = { value: T; stampNs: number | null; atMs: number };
 
 /** Each camera's newest result, read as a `T`. */
@@ -66,13 +62,13 @@ export class CameraResults<T> {
     return this.#kept.size;
   }
 
-  /** The result to place the robot from, of those that `place` it: the same camera's while it does, so cameras that
-   *  differ by a little do not move the robot back and forth. Null when none does. */
+  /** The result to place the robot from, of those that `place` it: the same camera's for as long as it places it and
+   *  is kept (until it is too old, `drop`), so cameras that differ by a little do not move the robot back and forth.
+   *  Another camera's newer result does not take over: results come in bursts on a loaded board or PC, and a lead
+   *  half a second behind (CI 2026-12-11) moved the robot to the other camera's place and back. Null when none does. */
   lead(place: (value: T) => boolean): T | null {
     const placing = [...this.#kept].filter(([, kept]) => place(kept.value));
-    const newest = Math.max(...placing.map(([, kept]) => kept.atMs));
-    const live = placing.filter(([, kept]) => newest - kept.atMs <= LEAD_MS);
-    const chosen = live.find(([key]) => key === this.#lead) ?? live[0] ?? null;
+    const chosen = placing.find(([key]) => key === this.#lead) ?? placing[0] ?? null;
     this.#lead = chosen?.[0] ?? null;
     return chosen?.[1].value ?? null;
   }

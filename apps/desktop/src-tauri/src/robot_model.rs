@@ -42,8 +42,24 @@ pub const IMPORT_TOPIC: &str = "robot_import";
 static IMPORT: Mutex<Option<(u64, tokio::sync::oneshot::Sender<()>)>> = Mutex::new(None);
 static IMPORTS: AtomicU64 = AtomicU64::new(0);
 
-/// The converter: `ATLAS_STEP` when set, else `atlas-step` beside the app.
+/// A converter a test put in place of `atlas-step` for this process (`sim.converter`): one that stands still while it
+/// works, so a cancel is tested on a conversion that is surely running.
+static STAND_IN: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Puts `path` in place of the converter for this process; `None` puts the converter back.
+#[cfg(feature = "sim")]
+pub(crate) fn stand_in_converter(path: Option<PathBuf>) {
+    *STAND_IN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = path;
+}
+
+/// The converter: a test's stand-in, else `ATLAS_STEP` when set, else `atlas-step` beside the app.
 fn converter() -> Option<PathBuf> {
+    let stand_in = STAND_IN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
     let named = std::env::var_os("ATLAS_STEP")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
@@ -54,7 +70,7 @@ fn converter() -> Option<PathBuf> {
             "atlas-step"
         }))
     });
-    named.or(beside).filter(|p| p.is_file())
+    stand_in.or(named).or(beside).filter(|p| p.is_file())
 }
 
 fn stop_import() {

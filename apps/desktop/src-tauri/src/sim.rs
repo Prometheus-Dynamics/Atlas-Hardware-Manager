@@ -1436,6 +1436,16 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             Ok(serde_json::json!({ "path": path }))
         }
         // Any file the simulated person chooses next, by its path (a robot's CAD, say).
+        // A converter in place of `atlas-step` for this bridge (a script a test wrote); null puts it back.
+        "sim.converter" => {
+            #[derive(Deserialize)]
+            struct Converter {
+                path: Option<PathBuf>,
+            }
+            let Converter { path } = args(name, arguments)?;
+            crate::robot_model::stand_in_converter(path.clone());
+            Ok(serde_json::json!({ "path": path }))
+        }
         "sim.pick_file" => {
             #[derive(Deserialize)]
             struct File {

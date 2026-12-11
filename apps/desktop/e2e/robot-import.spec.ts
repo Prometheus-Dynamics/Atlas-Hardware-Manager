@@ -6,7 +6,7 @@
 // of test-robot.step, so this runs where the converter reads no STEP. Every number below follows from its boxes:
 // the robot x -400..400, y 0..245, z -350..350 mm; the front case x 369..400, y 200..245, z -30..30; the left case
 // x -30..30, y 80..125, z -350..-319.
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEMO, SETTLE, demoSettled, expect, test } from "./bridge";
 import { transformMount, type Transform } from "../src/lib/vision/calibrationMath";
@@ -196,61 +196,39 @@ test("a robot's CAD is chosen, framed, given its cameras (one set on the board) 
 });
 
 test("a conversion shows how far it is and stops when cancelled", async ({ app, bridge }, info) => {
-  test.setTimeout(240_000);
   await demoSettled(app);
-  // A model far over the budget (a fine grid, millions of triangles), so the converter works for a while.
-  const n = 1400;
-  const verts = (n + 1) * (n + 1);
-  const pos = new Float32Array(verts * 3);
-  for (let i = 0; i <= n; i++) for (let j = 0; j <= n; j++) pos.set([i / n, Math.sin(i * 0.37) * Math.cos(j * 0.21) * 0.01, j / n], (i * (n + 1) + j) * 3);
-  const idx = new Uint32Array(n * n * 6);
-  for (let i = 0, k = 0; i < n; i++)
-    for (let j = 0; j < n; j++, k += 6) {
-      const a = i * (n + 1) + j;
-      idx.set([a, a + 1, a + n + 1, a + 1, a + n + 2, a + n + 1], k);
-    }
-  const doc = {
-    asset: { version: "2.0" },
-    scene: 0,
-    scenes: [{ nodes: [0] }],
-    nodes: [{ name: "Plate", mesh: 0 }],
-    meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }],
-    accessors: [
-      { bufferView: 0, componentType: 5126, count: verts, type: "VEC3", min: [0, -0.01, 0], max: [1, 0.01, 1] },
-      { bufferView: 1, componentType: 5125, count: idx.length, type: "SCALAR" },
-    ],
-    bufferViews: [
-      { buffer: 0, byteOffset: 0, byteLength: pos.byteLength },
-      { buffer: 0, byteOffset: pos.byteLength, byteLength: idx.byteLength },
-    ],
-    buffers: [{ byteLength: pos.byteLength + idx.byteLength }],
-  };
-  let text = Buffer.from(JSON.stringify(doc));
-  text = Buffer.concat([text, Buffer.alloc((4 - (text.length % 4)) % 4, 0x20)]);
-  const bin = Buffer.concat([Buffer.from(pos.buffer), Buffer.from(idx.buffer)]);
-  const head = Buffer.alloc(12);
-  head.write("glTF", 0);
-  head.writeUInt32LE(2, 4);
-  head.writeUInt32LE(12 + 8 + text.length + 8 + bin.length, 8);
-  const chunk = (len: number, kind: string) => {
-    const b = Buffer.alloc(8);
-    b.writeUInt32LE(len, 0);
-    b.write(kind, 4, "latin1");
-    return b;
-  };
-  const big = info.outputPath("big-plate.glb");
-  writeFileSync(big, Buffer.concat([head, chunk(text.length, "JSON"), text, chunk(bin.length, "BIN\0"), bin]));
+  // A converter that says how far it is and then works on until it is stopped, in place of atlas-step: a real
+  // conversion's end cannot be timed (CI 2026-12-11 finished a million-triangle plate before the test looked).
+  const pidFile = info.outputPath("converter.pid");
+  const standIn = info.outputPath("converter.sh");
+  writeFileSync(standIn, `#!/bin/sh\necho $$ > '${pidFile}'\necho '{"step":"simplify","percent":37}'\nexec sleep 600\n`, { mode: 0o755 });
+  await bridge.call("sim.converter", { path: standIn });
 
   await app.locator("aside.side").getByText(DEMO.running.name, { exact: true }).click();
   await app.locator('[data-ws="results"]').click();
-  await bridge.call("sim.pick_file", { path: big });
+  await bridge.call("sim.pick_file", { path: CAD });
   await app.locator('[data-workspace="field"]').getByRole("button", { name: "Assets" }).click();
   await app.locator("[data-robot-import]").click();
   const dialog = app.locator("[data-robot-import-dialog]");
   await expect(dialog).toHaveAttribute("data-robot-import-dialog", "running", SETTLE);
-  await expect(dialog.locator("[data-import-progress]")).toBeVisible();
+  const progress = dialog.locator("[data-import-progress]");
+  await expect(progress).toHaveAttribute("data-import-progress", "37", SETTLE);
+  await expect(progress).toContainText("Making it light");
+  await expect(progress).toContainText("37%");
+  const pid = Number(readFileSync(pidFile, "utf8").trim());
+  const alive = () => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  expect(alive()).toBe(true);
+
   await dialog.locator("[data-import-cancel]").click();
   await expect(dialog).toHaveCount(0, SETTLE);
-  // Nothing was kept: Atlas's robot is still drawn.
+  // The converter was stopped, and nothing was kept: Atlas's robot is still drawn.
+  await expect.poll(alive, SETTLE).toBe(false);
   expect(await bridge.call("robot_model.get", {})).toBeNull();
 });
