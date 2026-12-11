@@ -8,7 +8,7 @@ use atlas_actions::CancelState;
 use atlas_actions::{Action, BoardActions, Reported};
 use atlas_board_slots::{BoardSlots, InstallRequest, SlotError, Source};
 use atlas_image::BoardOutcome;
-use atlas_jobs::JobId;
+use atlas_jobs::{JobId, JobStatus};
 use atlas_sim_node::{DEADLINE, names};
 use atlas_slots::{RemoveRefusal, Resolution, SlotList, Stage};
 use common::{BOARD, Rig, answered, answered_once, bundle_bytes, device, until, write_bundle};
@@ -53,9 +53,31 @@ async fn stage_is(rig: &Rig, job: JobId, what: &str, ready: impl Fn(&Stage) -> b
     eprintln!("{what}: after {:?}", started.elapsed());
 }
 
-/// Waits for an install to end with a slot (returns the slot id).
+/// Waits for an install to end with a slot (returns the slot id), and for its job to end: the job lets go of the
+/// board when its status turns finished, a moment after the install's stage is final, and a job submitted for the
+/// board before that is refused as held (gate 2026-12-11, e5316210: `DeviceHeld` on the next submit).
 async fn installed(rig: &Rig, job: JobId) -> String {
     stage_is(rig, job, "the install to finish", |stage| stage.is_final()).await;
+    let ended = tokio::time::timeout(DEADLINE, async {
+        while !rig.installs.jobs().get(job).is_some_and(|record| {
+            matches!(
+                record.status,
+                JobStatus::Done
+                    | JobStatus::Cancelled
+                    | JobStatus::Failed { .. }
+                    | JobStatus::Interrupted { .. }
+                    | JobStatus::Unknown { checking: None, .. }
+            )
+        }) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    assert!(
+        ended.is_ok(),
+        "the job did not end: {:?}",
+        rig.installs.jobs().get(job)
+    );
     match rig.installs.stage(job) {
         Some(Stage::Done { slot }) => slot,
         other => panic!("the install did not finish with a slot: {other:?}"),
