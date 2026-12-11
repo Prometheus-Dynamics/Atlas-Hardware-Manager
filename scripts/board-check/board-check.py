@@ -70,6 +70,17 @@ Items:
               as the results item says, within the same 15 s. Else RED, naming the camera and its state. A RED that KNOWN_RESTART_RED names is
               still RED, with its known owner and fix beside it, so it is not read as a new fault. A kill-lemnosd that
               is RED restarts styx-service after it, so the board is left with its cameras.
+  robot       the running tag pipeline places the robot from the tags it sees (`robot_pose`, what Atlas's field page
+              draws), and every tag seen has its own pose. Not checked when no tag is in view, or when the tags in view
+              do not stand as the board's field layout has them, so there is no one place to find. Read-only.
+  addons      every add-on that is on does its job: addon.list says running with nothing refused, its own page answers
+              (HTTP 200 on the board's address), each camera it holds streams and is held by it, PhotonVision's page
+              lists a camera, and the NetworkTables topics it was giving values on go on giving them. Read-only.
+  kill-addons (with the restarts) after the restarts above every one of those add-ons still does its job; then each
+              one's units are ended with SIGKILL, one add-on at a time, and it must do its job again within ADDON_BACK_S
+              (30 s) with nothing touched. So must every other add-on.
+  addons-boot (with settings' restart) every add-on that did its job before it does it again within ADDON_BOOT_S (90 s)
+              of the board answering, with nothing touched.
   ssh         SSH into the board as root (Orion's SSH; Orion docs/comm.md, "The SSH way in"), on every address of the
               board's this PC reaches, as the security switch stands. Off: a login with no key, and one with a key
               nobody enrolled, each run a command as root. On: both are refused, and --ssh-key (an operator's key the
@@ -98,6 +109,7 @@ Exit 0 when every item is GREEN, 1 otherwise, 2 when the board cannot be reached
 
 import argparse
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -377,7 +389,7 @@ def check_camera(rep, board, want):
     return True
 
 
-RESTART_ITEMS = ("capture", "restart-lemnosd", "restart-styx", "kill-lemnosd", "kill-styx")
+RESTART_ITEMS = ("capture", "restart-lemnosd", "restart-styx", "kill-lemnosd", "kill-styx", "kill-addons")
 # A restart's frames must come back within this of the unit being active again (coordinator 2026-12-10).
 RESTART_FRAMES_S = 15.0
 # How often styx.list is read while frames are waited for after a restart.
@@ -534,6 +546,208 @@ def check_results(rep, board, family, serial):
     ok, line = ResultWatch(board, resource, time.monotonic(), 10.0).lines(10.0)
     rep.add("results", ok, [f"running: {', '.join(str(r.get('graph')) for r in runs)}", line])
     return resource
+
+
+# An add-on ended by SIGKILL, or a board just restarted, has this long until its add-ons do their jobs again.
+ADDON_BACK_S = 30.0
+ADDON_BOOT_S = 90.0
+# How long an add-on's topics are listened to, and how far apart its state is read while it is waited for.
+ADDON_LISTEN_S = 3
+ADDON_POLL_S = 1.0
+
+
+def topics_of(resources):
+    """The topics `orion-run --resources` lists."""
+    return re.findall(r"^\s+topic (\S+)", resources, re.M)
+
+
+def new_values(watched):
+    """How many values came on an `orion-run --watch` topic after the kept ones it starts with."""
+    return sum(1 for t in re.findall(r"^t=([0-9.]+) ", watched, re.M) if float(t) > 0.25)
+
+
+def gives_values(board, topic):
+    try:
+        p = subprocess.run([ORION_RUN, board, "--watch", topic, str(ADDON_LISTEN_S)], capture_output=True, text=True,
+                           timeout=ADDON_LISTEN_S + 20)
+    except subprocess.TimeoutExpired:
+        return False
+    return new_values(p.stdout) > 0
+
+
+def addon_giving(board, name):
+    """The topics the add-on is giving values on."""
+    p = subprocess.run([ORION_RUN, board, "--resources", f"addon-{name}"], capture_output=True, text=True, timeout=30)
+    return [t for t in topics_of(p.stdout) if t.startswith(f"addon-{name}.") and gives_values(board, t)]
+
+
+def addon_verdict(entry, page, cameras, listed, giving, want_giving):
+    """(ok, what it does or does not) for one add-on that is on: its addon.list `entry`; `page` (None: it has none of its
+    own, else what its page answered, "200" when well); Styx's `cameras`; PhotonVision's `listed` cameras (None: not
+    PhotonVision); the topics it is `giving` values on, and those it must be."""
+    good, bad = [], []
+    (good if entry.get("state") == "running" and not entry.get("why") else bad).append(
+        entry.get("state", "no state") + (f": {entry['why']}" if entry.get("why") else ""))
+    nt4 = entry.get("nt4") or {}
+    if nt4.get("state") == "refused":
+        bad.append(f"its NetworkTables rules are refused: {nt4.get('reason')}")
+    if page is not None:
+        (good if page == "200" else bad).append("its page answers" if page == "200" else f"its page: {page}")
+    by_id = {c["id"]: c for c in cameras or []}
+    for cid in entry.get("cameras", []):
+        cam = by_id.get(cid, {})
+        held = cam.get("claimed_by") == entry["name"] and cam.get("state") == "streaming"
+        (good if held else bad).append(f"{cid} streams and is held by it" if held else
+                                       f"{cid}: state {cam.get('state', 'not listed')}, held by {cam.get('claimed_by') or 'nobody'}")
+    if listed is not None:
+        (good if listed else bad).append(f"PhotonVision lists {', '.join(listed)}" if listed else "PhotonVision lists no camera")
+    for topic in want_giving:
+        (good if topic in giving else bad).append(f"{topic} gives values" if topic in giving else f"{topic} gives no new value")
+    return not bad, "; ".join(bad or good)
+
+
+def addons_now(board, resource, host, want):
+    """{name: (ok, text)} of every add-on in `want` ({name: the topics it must be giving values on})."""
+    entries, why = orion_call_on(board, resource, "addon.list", {})
+    if entries is None:
+        return {name: (False, f"addon.list on {resource}: {why}") for name in want}
+    cameras, _why = styx_list(board)
+    out = {}
+    for name, giving in want.items():
+        entry = next((e for e in entries if e.get("name") == name), None)
+        if entry is None:
+            out[name] = (False, "not installed any more")
+            continue
+        page = listed = None
+        if entry.get("url"):
+            url = re.sub(r"//[^/:]+", f"//{host}", entry["url"], count=1)
+            try:
+                page = str(urllib.request.urlopen(url, timeout=5).status)
+            except (OSError, http.client.HTTPException) as e:
+                page = f"{url}: {e}"
+            if name == "photonvision" and page == "200":
+                ws = pv_ws()
+                port = int(re.search(r":(\d+)/?$", entry["url"])[1])
+                try:
+                    listed = list(ws.summary(ws.read(host, port, seconds=2))[1])
+                except (OSError, ValueError):
+                    listed = []
+        out[name] = addon_verdict(entry, page, cameras, listed, [t for t in giving if gives_values(board, t)], giving)
+    return out
+
+
+def addons_back(board, resource, host, want, deadline_s, t0=None):
+    """(ok, lines): waits until every add-on in `want` does its job, at most deadline_s after `t0` (now). The seconds said
+    are to the end of the read that found it so, which itself listens to its topics."""
+    t0 = time.monotonic() if t0 is None else t0
+    waiting, lines, ok = dict(want), [], True
+    while True:
+        now = addons_now(board, resource, host, waiting)
+        at = time.monotonic() - t0
+        for name, (good, text) in now.items():
+            if good:
+                lines.append(f"{name}: does its job, seen {at:.0f} s after ({text})")
+                del waiting[name]
+        if not waiting or time.monotonic() - t0 > deadline_s:
+            break
+        time.sleep(ADDON_POLL_S)
+    for name in waiting:
+        ok = False
+        lines.append(f"{name}: NOT doing its job {deadline_s:.0f} s after: {now[name][1]} (owner HeliOS)")
+    return ok, lines
+
+
+def check_addons(rep, board, family, serial, host):
+    """The addons item. Returns {name: the topics it gives values on} of the add-ons that do their job."""
+    resource = helios_resource(family, serial)
+    entries, why = orion_call_on(board, resource, "addon.list", {})
+    if entries is None:
+        rep.skip("addons", f"addon.list on {resource}: {why}")
+        return {}
+    off = {e["name"]: e["state"] for e in entries if e.get("state") in ("stopped", "needs_update")}
+    on = [e["name"] for e in entries if e["name"] not in off]
+    if not on:
+        rep.skip("addons", f"no add-on is on (installed and off: {', '.join(off) or 'none'})")
+        return {}
+    want = {name: addon_giving(board, name) for name in on}
+    now = addons_now(board, resource, host, want)
+    lines = [f"{name}: {text}" for name, (_ok, text) in now.items()] + [f"{name}: {state}, not judged" for name, state in off.items()]
+    rep.add("addons", all(ok for ok, _text in now.values()), lines)
+    return {name: want[name] for name, (ok, _text) in now.items() if ok}
+
+
+def check_addons_killed(rep, board, family, serial, host, want):
+    """kill-addons: the add-ons after the restarts, then each one's units ended by SIGKILL."""
+    if not want:
+        rep.skip("kill-addons", "no add-on did its job before the restarts")
+        return
+    resource = helios_resource(family, serial)
+    ok, lines = addons_back(board, resource, host, want, ADDON_BACK_S)
+    lines = [f"the restarts above: {line}" for line in lines]
+    for name in want:
+        _rc, out = run(board, f"systemctl list-units 'helios-addon@{name}_*' --no-legend --plain")
+        units = re.findall(r"^(helios-addon@\S+\.service)", out, re.M)
+        before, t0 = {u: unit_pid(board, u) for u in units}, time.monotonic()
+        rc, out = run(board, f"systemctl kill -s KILL {' '.join(units)}") if units else (1, "no unit of it runs")
+        if rc != 0:
+            ok = False
+            lines.append(f"{name}: could not be ended: {out.strip()[-200:]}")
+            continue
+        while any(unit_pid(board, u) in (0, before[u]) for u in units) and time.monotonic() - t0 < ADDON_BACK_S:
+            time.sleep(ADDON_POLL_S)
+        back, said = addons_back(board, resource, host, want, ADDON_BACK_S, t0)
+        ok &= back
+        lines += [f"{name} ended: {line}" for line in said]
+    rep.add("kill-addons", ok, lines)
+
+
+def check_addons_boot(rep, board, family, serial, host, want):
+    if not want:
+        rep.skip("addons-boot", "no add-on did its job before the restart")
+        return
+    rep.add("addons-boot", *addons_back(board, helios_resource(family, serial), host, want, ADDON_BOOT_S))
+
+
+def robot_verdict(results):
+    """(ok or None: not checked, what was seen) of a tag pipeline's `results`, newest last."""
+    seen = [r for r in results if r.get("detections")]
+    if not seen:
+        return None, "no tag in view"
+    ids = lambda r, of: {t.get("id") for t in r.get(of) or []}
+    for r in seen:
+        missing = ids(r, "detections") - ids(r, "poses")
+        if missing:
+            return False, f"tags {sorted(missing)} are seen and have no pose (owner Eidos)"
+    last = next((r for r in reversed(seen) if (r.get("robot_pose") or {}).get("valid")), seen[-1])
+    tags, pose = sorted(ids(last, "detections")), last.get("robot_pose")
+    if not isinstance(pose, dict):
+        return False, f"tags {tags} are seen, and the result has no robot_pose at all (owner HeliOS)"
+    if pose.get("valid"):
+        return True, f"the robot is placed from tags {pose.get('inlier_ids') or tags} ({pose.get('source') or 'vision'})"
+    if len(tags) == 1:
+        return False, f"tag {tags[0]} is seen, and the robot is not placed: {pose.get('source') or pose.get('status')} (owner Eidos)"
+    return None, (f"tags {tags} are seen, each with its pose, and no one place fits them all ({pose.get('source') or pose.get('status')}): "
+                  "they do not stand as the board's field layout has them")
+
+
+def check_robot(rep, board, resource):
+    """The robot item, on the resource whose pipeline runs (None: none does)."""
+    if resource is None:
+        rep.skip("robot", "the board runs no pipeline")
+        return
+    results = []
+    for _ in range(8):
+        got, why = orion_call_on(board, resource, "board.pipeline.detections", {})
+        if got is None:
+            rep.add("robot", False, [f"board.pipeline.detections on {resource}: {why} (owner HeliOS)"])
+            return
+        results.append(got)
+        time.sleep(0.2)
+    ok, text = robot_verdict(results)
+    if ok is None:
+        rep.skip("robot", text)
+    else:
+        rep.add("robot", ok, [text])
 
 
 def check_restart(rep, board, item, unit, how="systemctl restart", results=None):
@@ -2019,6 +2233,36 @@ def self_test():
     # A graph started again counts from 0: its sequence goes down, its timestamps go on.
     assert results_coming([(0.0, 9000, 900, "a")] + [(3 + 0.1 * n, n, 1000 * n, "a") for n in range(1, 60)], 15.0)[0] > 3.0
 
+    # Add-ons: on is not enough; each must do what it did.
+    listing = "addon-limelight kind=addon state=Ready\n  action addon-limelight.slots.get\n  topic addon-limelight.limelight\n"
+    assert topics_of(listing) == ["addon-limelight.limelight"]
+    assert new_values("t=0.000 field=1 bytes=8 <binary>\nt=0.001 field=2 bytes=8 1.0\nfield 1: 1 samples, 0.00/s\n") == 0, "kept values"
+    assert new_values("t=0.000 field=1 bytes=8 1\nt=0.508 field=1 bytes=8 2\n") == 1
+    ll = {"name": "limelight", "state": "running", "why": None, "cameras": [], "nt4": {"state": "active"}}
+    assert addon_verdict(ll, None, [], None, ["addon-limelight.limelight"], ["addon-limelight.limelight"])[0]
+    ok, text = addon_verdict(ll, None, [], None, [], ["addon-limelight.limelight"])
+    assert not ok and text == "addon-limelight.limelight gives no new value", text
+    assert not addon_verdict(ll | {"state": "crashed", "why": "it ends as soon as it starts"}, None, [], None, [], [])[0]
+    assert not addon_verdict(ll | {"nt4": {"state": "refused", "reason": "x"}}, None, [], None, [], [])[0]
+    pv = {"name": "photonvision", "state": "running", "why": None, "cameras": ["lemnos:cam0-sensor"], "nt4": None}
+    cam = {"id": "lemnos:cam0-sensor", "state": "streaming", "claimed_by": "photonvision"}
+    assert addon_verdict(pv, "200", [cam], ["cam0"], [], [])[0]
+    # dev.1299: after a restart it runs, its page answers, and it has no camera.
+    ok, text = addon_verdict(pv, "200", [cam | {"claimed_by": None}], [], [], [])
+    assert not ok and "held by nobody" in text and "PhotonVision lists no camera" in text, text
+    assert not addon_verdict(pv, "http://172.31.12.81:5801/: refused", [cam], None, [], [])[0]
+
+    # The robot from tags: placed, not placed, or nothing to judge.
+    tag = lambda *ids: [{"id": n} for n in ids]
+    assert robot_verdict([{"detections": tag(1), "poses": tag(1), "robot_pose": {"valid": True, "source": "vision"}}])[0]
+    assert robot_verdict([{"detections": [], "robot_pose": None}])[0] is None
+    placed = {"detections": tag(1), "poses": tag(1), "robot_pose": {"valid": True, "source": "vision"}}
+    assert robot_verdict([placed, placed | {"robot_pose": {"valid": False, "source": "standby"}}])[0], "one frame without it"
+    assert robot_verdict([{"detections": tag(1, 3), "poses": tag(1, 3), "robot_pose": {"valid": False, "source": "standby"}}])[0] is None
+    assert robot_verdict([{"detections": tag(1), "poses": tag(1), "robot_pose": {"valid": False, "source": "standby"}}])[0] is False
+    assert robot_verdict([{"detections": tag(1, 3), "poses": tag(1), "robot_pose": {"valid": True}}])[0] is False
+    assert robot_verdict([{"detections": tag(1), "poses": tag(1), "robot_pose": None}])[0] is False
+
     # data-clean: no recovery on /data's own partition after a planned restart.
     mount = "EXT4-fs (mmcblk0p2): mounted filesystem 5ade-01 r/w with ordered data mode. Quota mode: none."
     assert data_recovery("/dev/mmcblk0p2", mount)[0]
@@ -2046,7 +2290,7 @@ def self_test():
     trie = "  |-- 127.0.0.1\n     /32 host LOCAL\n  |-- 172.31.12.80\n     /30 link UNICAST\n  |-- 172.31.12.81\n     /32 host LOCAL\n"
     assert local_addresses(trie + trie) == ["172.31.12.81"]
 
-    print("board-check: self-test passed (5.0 V floor, AVG/P50/P90/P99/MAX stats, zero-min guard, slot-init KNOWN, plain-line table, acceleration, slot's app items, camera frames advancing, restart frames, pipeline results, /data clean, bench supply verdict)")
+    print("board-check: self-test passed (5.0 V floor, AVG/P50/P90/P99/MAX stats, zero-min guard, slot-init KNOWN, plain-line table, acceleration, slot's app items, camera frames advancing, restart frames, pipeline results, add-ons, the robot from tags, /data clean, bench supply verdict)")
     return 0
 
 
@@ -2103,6 +2347,8 @@ def checks(rep, a, host):
     check_mdns(rep, a.board, host)
     styx = check_camera(rep, a.board, a.camera)
     results = check_results(rep, a.board, a.family, a.serial)
+    check_robot(rep, a.board, results)
+    addons = check_addons(rep, a.board, a.family, a.serial, host)
     if styx:
         check_supply(rep, a.board, load=not a.no_load, styx=True, bench=bench)
     elif pv or not a.app:
@@ -2138,15 +2384,19 @@ def checks(rep, a, host):
         if not check_restart(rep, a.board, "kill-lemnosd", "lemnosd", how=kill, results=results):
             run(a.board, "systemctl restart styx-service")
         check_restart(rep, a.board, "kill-styx", "styx-service", how=kill, results=results)
+        check_addons_killed(rep, a.board, a.family, a.serial, host, addons)
     if a.persist:
         if pv and not a.app:
             rep.add("settings", False, ["a PhotonVision slot's settings item needs --app (the app's own setting)"])
             rep.skip("data-clean", "the board was not restarted")
+            rep.skip("addons-boot", "the board was not restarted")
         else:
             check_settings(rep, a.board, a.app, pv)
+            check_addons_boot(rep, a.board, a.family, a.serial, host, addons)
     else:
         rep.skip("settings", "needs --persist (it restarts the board)")
         rep.skip("data-clean", "needs --persist (it judges the boot after that restart)")
+        rep.skip("addons-boot", "needs --persist (it judges the boot after that restart)")
 
 
 if __name__ == "__main__":
