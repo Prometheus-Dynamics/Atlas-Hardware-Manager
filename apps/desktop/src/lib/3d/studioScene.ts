@@ -199,6 +199,23 @@ function markMaterialTexturesShared(mat: THREE.Material): void {
   }
 }
 
+/** Marks a template scene's geometries, materials and textures shared, so disposing a clone leaves them. */
+function markSceneShared(scene: THREE.Object3D): void {
+  scene.traverse((node) => {
+    const renderable = node as THREE.Mesh & THREE.LineSegments;
+    if (renderable.geometry) {
+      markShared(renderable.geometry);
+    }
+    if (renderable.material) {
+      const mats = Array.isArray(renderable.material) ? renderable.material : [renderable.material];
+      for (const m of mats) {
+        markShared(m);
+        markMaterialTexturesShared(m);
+      }
+    }
+  });
+}
+
 function getCachedGlbTemplate(url: string): Promise<THREE.Group> {
   const existing = glbSceneCache.get(url);
   if (existing) return existing;
@@ -206,19 +223,7 @@ function getCachedGlbTemplate(url: string): Promise<THREE.Group> {
     .setMeshoptDecoder(MeshoptDecoder)
     .loadAsync(url)
     .then((gltf) => {
-      gltf.scene.traverse((node) => {
-        const renderable = node as THREE.Mesh & THREE.LineSegments;
-        if (renderable.geometry) {
-          markShared(renderable.geometry);
-        }
-        if (renderable.material) {
-          const mats = Array.isArray(renderable.material) ? renderable.material : [renderable.material];
-          for (const m of mats) {
-            markShared(m);
-            markMaterialTexturesShared(m);
-          }
-        }
-      });
+      markSceneShared(gltf.scene);
       return gltf.scene;
     })
     .catch((err) => {
@@ -1090,6 +1095,44 @@ export function createStudioLighting(
     setGroundVisible,
     dispose,
   };
+}
+
+// ---------------------------------------------------------------------------
+// 1b. A team's own robot model (robot_model.rs), in place of the built-in chassis
+// ---------------------------------------------------------------------------
+
+let robotModelTemplate: { key: string; scene: Promise<THREE.Group> } | null = null;
+
+/**
+ * A team's robot model (a GLB in the robot's frame: +x forward, +y up, -z left, metres, the floor at y = 0), parsed
+ * once per `key` (its name and revision); each call returns a clone sharing the template's GPU buffers, ready to
+ * stand where {@link createStudioRobotMesh}'s chassis would.
+ */
+export async function createRobotModelMesh(key: string, glb: ArrayBuffer): Promise<THREE.Group> {
+  if (robotModelTemplate?.key !== key) {
+    const scene = new GLTFLoader()
+      .setMeshoptDecoder(MeshoptDecoder)
+      .parseAsync(glb.slice(0), "")
+      .then((gltf) => {
+        gltf.scene.traverse((node) => {
+          const mesh = node as THREE.Mesh;
+          if (mesh.isMesh) {
+            mesh.castShadow = true;
+            mesh.receiveShadow = true;
+          }
+        });
+        markSceneShared(gltf.scene);
+        return gltf.scene;
+      });
+    robotModelTemplate = { key, scene };
+    scene.catch(() => {
+      if (robotModelTemplate?.key === key) robotModelTemplate = null;
+    });
+  }
+  const instance = (await robotModelTemplate.scene).clone(true);
+  instance.name = "robot-model";
+  instance.userData = { ...instance.userData, robotModel: key };
+  return instance;
 }
 
 // ---------------------------------------------------------------------------

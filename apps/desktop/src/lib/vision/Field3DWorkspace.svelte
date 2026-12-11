@@ -21,7 +21,8 @@
   import Icon from "../ui/Icon.svelte";
   import Notice from "../ui/Notice.svelte";
   import PrefsControls from "../ui/PrefsControls.svelte";
-  import { inventory } from "../stores/app.svelte";
+  import { inventory, logUiError } from "../stores/app.svelte";
+  import { loadRobotModel, robotModelKey, type RobotModel } from "../stores/robotModel.svelte";
   import { nameOf } from "../devices/state";
   import { prefs, setPref, type Quality3D } from "../stores/prefs.svelte";
   import {
@@ -612,6 +613,42 @@
     return out;
   });
 
+  // The team's robot model (stores/robotModel), drawn in place of the built-in chassis, and the cameras its CAD has:
+  // drawn on it with their sight cones, apart from the rig (they are the CAD's, not a board's cameras).
+  let robotModel = $state.raw<RobotModel | null>(null);
+  let robotDrawn = $state("");
+  $effect(() => {
+    const key = robotModelKey();
+    if (!key) {
+      robotModel = null;
+      return;
+    }
+    void loadRobotModel().then((model) => {
+      if (robotModelKey() === key) robotModel = model;
+    });
+  });
+  const cadCams = $derived.by((): RigCam[] =>
+    (robotModel?.cameras ?? []).map((cam, i) => {
+      const col = CAM_COLORS[(realCameras.length + i) % CAM_COLORS.length]!;
+      const tr = mountTransform(cam.mount).rotation;
+      return {
+        id: `cad:${i}`,
+        styxId: `cad:${i}`,
+        label: cam.name,
+        colorHex: col.hex,
+        colorInt: col.int,
+        x: cam.mount.forward,
+        y: cam.mount.left,
+        z: cam.mount.up,
+        yawDeg: cam.mount.turn,
+        pitchDeg: cam.mount.tilt,
+        rollDeg: cam.mount.roll,
+        mountQuat: [tr.w, tr.x, tr.y, tr.z] as [number, number, number, number],
+      };
+    }),
+  );
+  const drawnCams = $derived([...rigCams, ...cadCams]);
+
   // Camera Rig / Fleet Extrinsics UI state
   let rigAddOpen = $state(false);
   let rigNewBoardId = $state("photonvision");
@@ -814,9 +851,9 @@
     }
   }
 
-  // Keep 3D camera meshes & frustums synced whenever cameras or saved extrinsics change.
+  // Keep 3D camera meshes & frustums synced whenever cameras, saved extrinsics or the robot's CAD cameras change.
   $effect(() => {
-    const list = rigCams;
+    const list = drawnCams;
     rebuildCamsFn?.(list);
   });
 
@@ -2005,6 +2042,32 @@
     input.value = "";
   }
 
+  /** A robot's own model (a GLB in the robot's frame), kept by the app and drawn wherever the robot is. */
+  async function handleRobotGlbUpload(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      const name = file.name.replace(/\.glb$/i, "");
+      await call("robot_model.put", { name, glb_b64: btoa(bin) });
+      showNotice("ok", `Loaded robot model: ${name}`);
+    } catch (e) {
+      showNotice("err", `Robot model not loaded: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  async function useBuiltInRobot() {
+    try {
+      await call("robot_model.clear");
+    } catch (e) {
+      showNotice("err", `Robot model not removed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
   async function handleGlbUpload(event: Event) {
     const input = event.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
@@ -2176,11 +2239,12 @@
   });
 
   $effect(() => {
-    rebuildCamsFn?.(rigCams);
+    rebuildCamsFn?.(drawnCams);
   });
 
   $effect(() => {
     // Track shared chassis geometry & bumper prefs so Calibration & Localization share one exact robot model.
+    void robotModel;
     void robotChassis.chassisL;
     void robotChassis.chassisW;
     void robotChassis.bumperH;
@@ -2316,6 +2380,7 @@
         const { GLTFLoader } = await loadGltfLoader();
         const {
           createStudioLighting,
+          createRobotModelMesh,
           createStudioRobotMesh,
           disposeStudioObject,
           loadFrc2026RebuiltFieldMesh,
@@ -3166,12 +3231,36 @@
         const robot = new THREE.Group();
         const robotChassisGroup = new THREE.Group();
         robot.add(robotChassisGroup);
+        let chassisGen = 0;
         const rebuildRobotChassis = () => {
-          while (robotChassisGroup.children.length > 0) {
-            const old = robotChassisGroup.children[0]!;
-            robotChassisGroup.remove(old);
-            disposeStudioObject(old);
+          const gen = ++chassisGen;
+          const clear = () => {
+            while (robotChassisGroup.children.length > 0) {
+              const old = robotChassisGroup.children[0]!;
+              robotChassisGroup.remove(old);
+              disposeStudioObject(old);
+            }
+          };
+          // The team's own robot stands in for the built-in one, with nothing of ours added to it.
+          const model = robotModel;
+          deckControllerGroup.visible = !model;
+          if (model) {
+            void createRobotModelMesh(model.key, model.glb)
+              .then((mesh) => {
+                if (gone || gen !== chassisGen) return disposeStudioObject(mesh);
+                clear();
+                robotChassisGroup.add(mesh);
+                robotDrawn = model.key;
+                markDirty(true);
+              })
+              .catch((error) => {
+                logUiError("robot model", error);
+                showNotice("err", `The robot model ${model.name} could not be drawn: ${error instanceof Error ? error.message : String(error)}`);
+              });
+            return;
           }
+          clear();
+          robotDrawn = "";
           robotChassisGroup.add(
             createStudioRobotMesh({
               chassisL: robotChassis.chassisL,
@@ -3187,9 +3276,6 @@
           );
           markDirty(true);
         };
-        rebuildRobotChassisFn = rebuildRobotChassis;
-        rebuildRobotChassis();
-
         // Mount the textured official WPILib SystemCore controller cleanly on the robot electronics deck.
         const deckControllerGroup = new THREE.Group();
         deckControllerGroup.position.set(-0.14, 0.146, 0);
@@ -3200,6 +3286,8 @@
           deckControllerGroup.add(scMesh);
           markDirty(true);
         });
+        rebuildRobotChassisFn = rebuildRobotChassis;
+        rebuildRobotChassis();
 
         // Camera FOV Frustums: apex at lens (0, 0, 0), widening outward along local +Z
         const frustums = new Map<string, InstanceType<typeof THREE.Group>>();
@@ -3288,7 +3376,7 @@
           })();
         };
         rebuildCamsFn = rebuildCams;
-        rebuildCams(rigCams);
+        rebuildCams(drawnCams);
         // A soft contact shadow under the robot: where its frame meets the carpet, the key light's map is too coarse to
         // darken. One small transparent quad that moves with the robot; nothing to redraw.
         const makeContactTex = () => {
@@ -4624,6 +4712,17 @@
             </div>
             <input type="file" accept=".glb,.gltf" style="display:none" onchange={handleGlbUpload} />
           </label>
+          <label class="asset-drop" data-robot-upload>
+            <Icon name="upload" />
+            <div>
+              <b>Robot Model (.glb)</b>
+              <div class="faint">{robotModel ? robotModel.name : "Your robot's CAD, drawn in place of Atlas's robot"}</div>
+            </div>
+            {#if robotModel}
+              <button type="button" class="btn sm" data-robot-builtin onclick={(e) => { e.preventDefault(); void useBuiltInRobot(); }}>Use built-in robot</button>
+            {/if}
+            <input type="file" accept=".glb" style="display:none" onchange={handleRobotGlbUpload} />
+          </label>
           <label class="asset-drop">
             <Icon name="upload" />
             <div>
@@ -4691,7 +4790,13 @@
               data-pov-overlay-bg
             />
           {/if}
-          <div class="three-host" class:measure-cursor={workspaceMode === "live" && measureMode} bind:this={hostEl}></div>
+          <div
+            class="three-host"
+            class:measure-cursor={workspaceMode === "live" && measureMode}
+            data-robot-model={robotDrawn}
+            data-cad-cameras={cadCams.length}
+            bind:this={hostEl}
+          ></div>
 
           {#if workspaceMode === "live" && projectedMeasureLabels.length > 0}
             <div class="measure-labels" aria-hidden="true">

@@ -526,6 +526,7 @@ impl Core {
         core.publish_settings();
         core.publish("app.notices", Value::from(notices));
         crate::trust::publish(&core);
+        crate::robot_model::publish(&core);
         crate::local_server::publish(&core);
         if *core.mode() == Mode::Real {
             let startup_controllers: Vec<(String, String)> = core.with_inventory(|inventory| {

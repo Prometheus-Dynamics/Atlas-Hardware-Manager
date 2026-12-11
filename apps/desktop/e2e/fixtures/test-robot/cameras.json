@@ -1,0 +1,29 @@
+{
+  "robot": "Test Robot",
+  "frame": {
+    "units": "metres",
+    "x": "forward",
+    "y": "left",
+    "z": "up"
+  },
+  "cameras": [
+    {
+      "name": "Camera Case Front",
+      "position_robot_m": [
+        0.38,
+        0.0,
+        0.3
+      ],
+      "facing_robot": "+x (forward)"
+    },
+    {
+      "name": "Camera Case Left",
+      "position_robot_m": [
+        0.1,
+        0.33,
+        0.15
+      ],
+      "facing_robot": "+y (left, outward)"
+    }
+  ]
+}

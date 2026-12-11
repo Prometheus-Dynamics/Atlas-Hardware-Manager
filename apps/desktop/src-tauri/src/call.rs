@@ -361,6 +361,9 @@ async fn route(core: &Core, name: &str, arguments: Value) -> CallResult {
         _ if name.starts_with("update.") => crate::update::call(core, name, arguments).await,
         _ if name.starts_with("support.") => crate::support::call(core, name, arguments).await,
         _ if name.starts_with("robot.") => crate::robot::call(core, name, arguments).await,
+        _ if name.starts_with("robot_model.") => {
+            crate::robot_model::call(core, name, arguments).await
+        }
         _ if name.starts_with("controller.") => {
             crate::controller::call(core, name, arguments).await
         }

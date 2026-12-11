@@ -21,6 +21,8 @@
   import HelpTip from "../ui/HelpTip.svelte";
   import { metersToUnit, prefs, unitToMeters } from "../stores/prefs.svelte";
   import { setRobotChassis, upsertRigEntry } from "../stores/rig.svelte";
+  import { loadRobotModel, robotModelKey, type RobotModel } from "../stores/robotModel.svelte";
+  import { logUiError } from "../stores/app.svelte";
   import type { BoardCamera } from "../board/types";
   import { tag36h11Matrix } from "./tag36h11";
   import { openPopoutStream, startCameraStream } from "./cameraStream";
@@ -189,6 +191,19 @@
   const lenStep = $derived(prefs.unitLength === "mm" ? 5 : prefs.unitLength === "in" ? 0.25 : 0.005);
 
   let hostEl = $state<HTMLDivElement | null>(null);
+  // The team's robot model (stores/robotModel), drawn in the mount view in place of the built-in chassis.
+  let robotModel = $state.raw<RobotModel | null>(null);
+  let robotDrawn = $state("");
+  $effect(() => {
+    const key = robotModelKey();
+    if (!key) {
+      robotModel = null;
+      return;
+    }
+    void loadRobotModel().then((model) => {
+      if (robotModelKey() === key) robotModel = model;
+    });
+  });
   let webglFailed = $state(false);
   let setGizmoModeFn: ((mode: "translate" | "rotate") => void) | null = null;
   let isGizmoDragging = false;
@@ -1736,7 +1751,10 @@
       try {
         const THREE = await loadThree();
         const { OrbitControls } = await loadOrbitControls();
-        const { createStudioLighting, createStudioRobotMesh, disposeStudioObject, loadRazeCameraMesh } = await loadStudioScene();
+        const { createRobotModelMesh, createStudioLighting, createStudioRobotMesh, disposeStudioObject, loadRazeCameraMesh } =
+          await loadStudioScene();
+        // The team's own robot, when one is kept, stands under the camera in place of the built-in one.
+        const poseRobotModel = await loadRobotModel();
         if (gone || !poseHostEl) return;
 
         const renderer = new THREE.WebGLRenderer({
@@ -1808,17 +1826,23 @@
         scene.add(camGroup);
 
         // Compact studio robot chassis beneath the camera so robot-to-calibration-board geometry is crystal clear
-        const studioRobot = createStudioRobotMesh({
-          chassisL,
-          chassisW,
-          bumperH,
-          wheelbase,
-          bumperColor,
-          teamNumber,
-          showTeamDecals: true,
-          showForwardChevron: false,
-          scale: 0.42,
-        });
+        const studioRobot = poseRobotModel
+          ? await createRobotModelMesh(poseRobotModel.key, poseRobotModel.glb).then((m) => {
+              m.scale.setScalar(0.42);
+              return m;
+            })
+          : createStudioRobotMesh({
+              chassisL,
+              chassisW,
+              bumperH,
+              wheelbase,
+              bumperColor,
+              teamNumber,
+              showTeamDecals: true,
+              showForwardChevron: false,
+              scale: 0.42,
+            });
+        if (gone) return;
         // Rotate robot +X forward to align with optical +Z axis, seated cleanly on studio floor y = -0.45
         studioRobot.rotation.y = -Math.PI / 2;
         studioRobot.position.set(0, -0.45, -0.08);
@@ -2356,7 +2380,8 @@
         const THREE = await loadThree();
         const { OrbitControls } = await loadOrbitControls();
         const { TransformControls } = await loadTransformControls();
-        const { createStudioLighting, createStudioRobotMesh, disposeStudioObject, loadRazeCameraMesh } = await loadStudioScene();
+        const { createRobotModelMesh, createStudioLighting, createStudioRobotMesh, disposeStudioObject, loadRazeCameraMesh } =
+          await loadStudioScene();
         if (gone || !hostEl) return;
 
         const renderer = new THREE.WebGLRenderer({
@@ -2423,15 +2448,36 @@
         let lastSig = "";
         let lastPoseSig = "";
 
+        let chassisGen = 0;
         const rebuildChassis = () => {
-          const sig = `${teamNumber}:${bumperColor}:${chassisL.toFixed(3)}:${chassisW.toFixed(3)}:${bumperH.toFixed(3)}:${wheelbase.toFixed(3)}`;
+          const model = robotModel;
+          const sig = `${model?.key ?? ""}:${teamNumber}:${bumperColor}:${chassisL.toFixed(3)}:${chassisW.toFixed(3)}:${bumperH.toFixed(3)}:${wheelbase.toFixed(3)}`;
           if (sig === lastSig) return;
           lastSig = sig;
-          while (robotGroup.children.length > 0) {
-            const child = robotGroup.children[0]!;
-            robotGroup.remove(child);
-            disposeStudioObject(child);
+          const gen = ++chassisGen;
+          const clear = () => {
+            while (robotGroup.children.length > 0) {
+              const child = robotGroup.children[0]!;
+              robotGroup.remove(child);
+              disposeStudioObject(child);
+            }
+          };
+          // The team's own robot, when one is kept, in place of the built-in one.
+          if (model) {
+            void createRobotModelMesh(model.key, model.glb)
+              .then((mesh) => {
+                if (gone || gen !== chassisGen) return disposeStudioObject(mesh);
+                clear();
+                robotGroup.add(mesh);
+                robotDrawn = model.key;
+                needsRender = true;
+                shadowDirty = true;
+              })
+              .catch((error) => logUiError("robot model", error));
+            return;
           }
+          clear();
+          robotDrawn = "";
 
           const mesh = createStudioRobotMesh({
             chassisL,
@@ -2707,7 +2753,7 @@
         {#if webglFailed}
           <div class="empty-box" style="margin:auto"><div>3D Preview unavailable in headless mode.</div></div>
         {:else}
-          <div class="three-host" bind:this={hostEl}></div>
+          <div class="three-host" data-robot-model={robotDrawn} bind:this={hostEl}></div>
           <div class="gizmo-bar">
             <div class="seg">
               <button type="button" class:on={gizmoMode === "translate"} onclick={() => (gizmoMode = "translate")}>

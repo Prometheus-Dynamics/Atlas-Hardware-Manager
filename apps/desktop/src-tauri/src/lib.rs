@@ -39,6 +39,7 @@ pub mod mjpeg;
 pub mod open;
 pub mod paths;
 pub mod robot;
+pub mod robot_model;
 pub mod settings;
 #[cfg(feature = "sim")]
 pub mod sim;
