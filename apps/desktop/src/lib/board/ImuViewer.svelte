@@ -23,7 +23,11 @@
     mahonyStep,
     multiply,
     normalize,
+    settle,
     slerp,
+    DRAW_DEADBAND_RAD,
+    DRAW_TAU_S,
+    angleBetween,
   } from "./attitude";
 
   let {
@@ -96,11 +100,6 @@
   /** Where the view's goal was (IMU frame) when the newest sample came, and the goal it last drew. */
   let glideFrom: Quat | null = null;
   let shownRaw: Quat | null = null;
-  /** A source slower than this (s between samples) uses a wider smoothing tail (45 ms). */
-  const GLIDE_ABOVE_S = 0.05;
-
-  /** The view's smoothing time constant, in seconds: crisp stop response without overshoot. */
-  const SMOOTH_S = 0.008;
   /** Cached glide period (s), recomputed only when new samples arrive (zero per-frame array allocations). */
   let cachedGlidePeriod = 0.033;
 
@@ -515,12 +514,10 @@
           shownRaw = predictedRaw;
           const predictedWorld = isRaze ? caseOrientation(predictedRaw) : predictedRaw;
           const goal = hasLiveSignal ? multiply(yawZero, predictedWorld) : targetQuat;
-          const tau =
-            period > GLIDE_ABOVE_S
-              ? 0.045
-              : Math.max(SMOOTH_S, 0.35 * period);
-          const alpha = 1 - Math.exp(-dt / tau);
-          displayQuat = slerp(displayQuat, goal, alpha);
+          // The drawn pose only: the readings are not smoothed. Sensor noise at rest moves the goal inside the
+          // dead-band, which the drawing holds still through.
+          const alpha = 1 - Math.exp(-dt / DRAW_TAU_S);
+          displayQuat = settle(displayQuat, goal, alpha, DRAW_DEADBAND_RAD);
 
           // Check hemisphere-invariant convergence to `goal` so rAF stops completely when idle.
           const dotGoal =
@@ -555,7 +552,8 @@
             }
           }
 
-          const needMore = dirty || !glideDone || qDist >= 1e-5 || isOrbiting || camMoved;
+          const held = angleBetween(displayQuat, goal) <= DRAW_DEADBAND_RAD;
+          const needMore = dirty || !glideDone || !held || isOrbiting || camMoved;
           if (needMore && wantRun()) {
             raf = requestAnimationFrame(stepLoop);
           }
@@ -680,7 +678,7 @@
       raf = 0;
       if (!fallbackCanvas || !active) return;
       frameAt = now;
-      displayQuat = slerp(displayQuat, targetQuat, 0.32);
+      displayQuat = settle(displayQuat, targetQuat, 0.32, DRAW_DEADBAND_RAD);
       const dot =
         displayQuat[0] * targetQuat[0] +
         displayQuat[1] * targetQuat[1] +

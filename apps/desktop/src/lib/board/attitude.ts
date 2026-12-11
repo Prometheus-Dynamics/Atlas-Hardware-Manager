@@ -57,6 +57,27 @@ export function multiply(a: Quat, b: Quat): Quat {
 }
 
 /** Smooth spherical linear interpolation between unit quaternions a and b (`t` clamped to [0, 1]). */
+/** The angle between two rotations (rad), whichever hemisphere each quaternion is written in. */
+export function angleBetween(a: Quat, b: Quat): number {
+  const d = Math.abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]);
+  return 2 * Math.acos(Math.min(1, d));
+}
+
+/** The drawn pose's smoothing time constant (s): the one the view already used for a slow source. A 90 degree
+ *  turn is then within 2 degrees after 0.25 s (about 5.5 time constants). */
+export const DRAW_TAU_S = 0.045;
+/** A dead-band on the drawn pose (rad): the sensor's noise at rest is a fraction of a degree, so the drawing
+ *  holds still inside half a degree of where the board is. Motion past it is followed at once. */
+export const DRAW_DEADBAND_RAD = (0.5 * Math.PI) / 180;
+
+/** Moves the drawn pose `shown` toward `goal` by a fraction `alpha` of the way (a time-constant factor, see
+ *  `DRAW_TAU_S`), counting only the part of the turn beyond the dead-band. Inside the dead-band it does not move. */
+export function settle(shown: Quat, goal: Quat, alpha: number, deadband: number): Quat {
+  const angle = angleBetween(shown, goal);
+  if (angle <= deadband) return shown;
+  return slerp(shown, goal, alpha * (1 - deadband / angle));
+}
+
 export function slerp(a: Quat, b: Quat, t: number): Quat {
   const u = Math.max(0, Math.min(1, t));
   let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
