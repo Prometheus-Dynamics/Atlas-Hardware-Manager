@@ -266,6 +266,65 @@ CAMERA_GAP_S = 3.0
 # Each board's cameras as the check's first styx.list named them: what every later item expects back.
 FIRST_CAMERAS = {}
 
+# A camera nobody reads closes after 5 s and opens again on its first reader; styx.list says `idle` for it (Styx
+# f5c02a74, close_unread_after_ms = 5000, HeliOS 2026-12-11). Idle is healthy, and has no frames to count: so the check
+# reads each camera while it counts, by watching its preview topic (a preview viewer is a reader, as Styx counts one).
+# A camera is given this long to stream after its reader starts.
+READ_OPEN_S = 10.0
+# A watch runs at most this long; the check ends it when it is done counting.
+READ_HOLD_S = 900
+
+
+class Readers:
+    """Watches each camera's preview topic while the check counts its frames (`with Readers(board, cameras):`). `keep()`
+    starts the watch again of a camera whose watch ended (its publisher went away, as in a restart of Styx). Only the
+    processes it started are ended."""
+
+    def __init__(self, board, cameras, popen=subprocess.Popen):
+        self.board, self.popen = board, popen
+        self.topics = {c["id"]: c.get("preview_topic") for c in cameras}
+        self.procs = {}
+
+    def keep(self):
+        for cid, topic in self.topics.items():
+            proc = self.procs.get(cid)
+            if topic and (proc is None or proc.poll() is not None):
+                self.procs[cid] = self.popen([ORION_RUN, self.board, "--watch", topic, str(READ_HOLD_S)],
+                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return self
+
+    def unread(self):
+        """The cameras it cannot read: those Styx gives no preview topic."""
+        return sorted(cid for cid, topic in self.topics.items() if not topic)
+
+    def __enter__(self):
+        return self.keep()
+
+    def __exit__(self, *_exc):
+        for proc in self.procs.values():
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+        return False
+
+
+def read_open(list_cameras, readers, bound_s=READ_OPEN_S, sleep=time.sleep, clock=time.monotonic):
+    """Waits until no camera it reads is idle, or `bound_s`: (cameras as last read, seconds it took, why if the list
+    could not be read)."""
+    t0 = clock()
+    while True:
+        cameras, why = list_cameras()
+        read = set(readers.topics) - set(readers.unread())
+        if cameras is not None and not any(c.get("state") == "idle" for c in cameras if c["id"] in read):
+            return cameras, clock() - t0, None
+        if clock() - t0 >= bound_s:
+            return cameras, clock() - t0, why
+        readers.keep()
+        sleep(0.5)
+
 
 def styx_list(board):
     """(cameras, None) as styx.list answers, or (None, why) when it did not succeed."""
@@ -287,9 +346,10 @@ def styx_list(board):
     return cameras, None
 
 
-def camera_progress(before, after, seconds):
+def camera_progress(before, after, seconds, unread=()):
     """Per camera id of `after`: (ok, text, gained). ok: streaming, with its frame id (last_id) and its delivered-frame
-    count both gone up since `seconds` earlier: frames advancing, as the consumer sees them."""
+    count both gone up since `seconds` earlier: frames advancing, as the consumer sees them. A camera in `unread` (the
+    check could not read it) that is idle is ok: nobody reads it."""
     was = {c["id"]: c for c in before}
     result = {}
     for cam in after:
@@ -299,6 +359,9 @@ def camera_progress(before, after, seconds):
         gained = frames - earlier if isinstance(frames, int) and isinstance(earlier, int) else None
         moved = last - earlier_id if isinstance(last, int) and isinstance(earlier_id, int) else None
         ok = state == "streaming" and gained is not None and gained > 0 and moved is not None and moved > 0
+        if state == "idle" and cam["id"] in unread:
+            # Nobody reads it, and the check cannot (Styx gives it no preview topic): idle is its healthy state.
+            ok = True
         if moved is not None:
             text = (f"{cam['id']}: frame id {earlier_id} → {last} over {seconds:.1f} s ({max(moved, 0) / seconds:.1f} fps)"
                     f"; state {state}")
@@ -313,6 +376,9 @@ def camera_progress(before, after, seconds):
             text += f"; Styx measures {cam['measured_milli'] / 1000:.1f} fps"
         if cam.get("last_error"):
             text += f", last error {str(cam['last_error'])[:120]!r}"
+        if state == "idle":
+            text += (", nobody reads it and the check cannot (no preview topic): idle, healthy" if ok
+                     else ", idle while the check read it")
         if not ok:
             text += " (owner Styx)"
         result[cam["id"]] = (ok, text, gained)
@@ -366,18 +432,24 @@ def check_camera(rep, board, want):
             return True
         rep.skip("camera", f"no {STYX_BRIDGE} runs on this image (styx.list: {why})")
         return False
-    t0 = time.monotonic()
-    time.sleep(CAMERA_GAP_S)
-    second, why = styx_list(board)
-    seconds = time.monotonic() - t0
+    with Readers(board, first) as readers:
+        first, opened, why = read_open(lambda: styx_list(board), readers)
+        if first is None:
+            rep.add("camera", False, [f"styx.list did not succeed while the check read the cameras: {why} (owner Styx)"])
+            return True
+        t0 = time.monotonic()
+        time.sleep(CAMERA_GAP_S)
+        second, why = styx_list(board)
+        seconds = time.monotonic() - t0
     if second is None:
         rep.add("camera", False, [f"the second styx.list did not succeed: {why} (owner Styx)"])
         return True
-    progress = camera_progress(first, second, seconds)
+    progress = camera_progress(first, second, seconds, readers.unread())
     if not progress and not want:
         rep.skip("camera", "styx.list names no camera, and no --camera asks for one")
         return True
-    lines = [text for _ok, text, _gained in progress.values()]
+    lines = [f"read by watching each camera's preview; counted {opened:.1f} s after the reads began"]
+    lines += [text for _ok, text, _gained in progress.values()]
     lines += frame_evidence_lines(evidence_before, lemnos_frame_evidence(board))
     ok = all(good for good, _text, _gained in progress.values())
     if want:
@@ -757,6 +829,13 @@ def check_restart(rep, board, item, unit, how="systemctl restart", results=None)
     if board not in FIRST_CAMERAS:
         rep.add(item, False, ["styx.list has not succeeded yet, so which cameras must come back is not known (owner Styx)"])
         return True
+    # Each camera is read from before the restart to its verdict: an unread camera is idle and gives no frames.
+    with Readers(board, FIRST_CAMERAS[board]) as readers:
+        return restart_read(rep, board, item, unit, how, results, readers)
+
+
+def restart_read(rep, board, item, unit, how, results, readers):
+    """check_restart's body, while `readers` read each camera."""
     pid = unit_pid(board, unit)
     rc, out = run(board, f"{how} {unit}")
     if rc != 0:
@@ -775,6 +854,8 @@ def check_restart(rep, board, item, unit, how="systemctl restart", results=None)
 
     def poll():
         time.sleep(RESTART_POLL_S)
+        # A watch ends when its publisher goes (Styx's bridge restarted): watch again, so the camera is read.
+        readers.keep()
         cameras, why = styx_list(board)
         if cameras is None:
             failed.append(why)
@@ -2184,6 +2265,53 @@ def self_test():
     assert not camera_progress(stuck, [dict(stuck[0], frames=43600)], 2.0)["lemnos:cam0-sensor"][0]
     ok, text, _g = camera_progress(stuck, [dict(stuck[0], frames=43826, last_id=33012)], 2.0)["lemnos:cam0-sensor"]
     assert ok and "frame id 32772 → 33012 over 2.0 s (120.0 fps); state streaming" in text, text
+    # Idle (Styx f5c02a74): a camera nobody reads. The check reads each one while it counts: idle while read is RED;
+    # idle and unreadable (no preview topic) is healthy, not counted.
+    idle = [{"id": "lemnos:cam0-sensor", "state": "idle", "frames": 900, "last_id": 900}]
+    ok, text, _g = camera_progress(idle, idle, 3.0)["lemnos:cam0-sensor"]
+    assert not ok and "idle while the check read it" in text, text
+    ok, text, _g = camera_progress(idle, idle, 3.0, ["lemnos:cam0-sensor"])["lemnos:cam0-sensor"]
+    assert ok and "idle, healthy" in text, text
+
+    class Watch:
+        def __init__(self, ended=False):
+            self.ended, self.ends = ended, []
+        def poll(self):
+            return 0 if self.ended else None
+        def terminate(self):
+            self.ends.append("term")
+            self.ended = True
+        def wait(self, timeout):
+            return 0
+        def kill(self):
+            self.ends.append("kill")
+    started = []
+    def popen(argv, **_kw):
+        started.append(argv)
+        return Watch()
+    two = [{"id": "a", "preview_topic": "styx.a.preview"}, {"id": "b"}]
+    with Readers("orion://x", two, popen=popen) as readers:
+        assert [a[2:] for a in started] == [["--watch", "styx.a.preview", str(READ_HOLD_S)]], started
+        assert readers.unread() == ["b"]
+        readers.keep()
+        assert len(started) == 1, "a watch that runs is not started again"
+        readers.procs["a"].ended = True
+        readers.keep()
+        assert len(started) == 2, "a watch that ended is started again"
+        held = readers.procs["a"]
+    assert held.ends == ["term"], "the check ends its own watch"
+    # The reads wait for the camera to leave idle once it is read, and say how long that took.
+    states = iter(["idle", "idle", "streaming"])
+    clock = iter([0.0, 0.0, 0.5, 1.0, 1.5, 2.0, 2.5])
+    cams, took, why = read_open(lambda: ([{"id": "a", "state": next(states)}, {"id": "b", "state": "idle"}], None),
+                                Readers("x", two, popen=popen), sleep=lambda _s: None, clock=lambda: next(clock))
+    assert cams[0]["state"] == "streaming" and why is None and took > 0, (cams, took)
+    # A camera that stays idle while read: the reads end at the bound, idle, for the item to call RED.
+    clock = iter(0.5 * n for n in range(100))
+    cams, took, _why = read_open(lambda: ([{"id": "a", "state": "idle"}], None), Readers("x", two, popen=popen),
+                                 sleep=lambda _s: None, clock=lambda: next(clock))
+    assert cams[0]["state"] == "idle" and took >= READ_OPEN_S, took
+
     # A restart item: the time to each camera's frames that last; past the bound RED, naming the camera and its state.
     def cams(cam0, usb, states=("streaming", "streaming")):
         return [{"id": "lemnos:cam0-sensor", "state": states[0], "last_id": cam0},
@@ -2290,7 +2418,7 @@ def self_test():
     trie = "  |-- 127.0.0.1\n     /32 host LOCAL\n  |-- 172.31.12.80\n     /30 link UNICAST\n  |-- 172.31.12.81\n     /32 host LOCAL\n"
     assert local_addresses(trie + trie) == ["172.31.12.81"]
 
-    print("board-check: self-test passed (5.0 V floor, AVG/P50/P90/P99/MAX stats, zero-min guard, slot-init KNOWN, plain-line table, acceleration, slot's app items, camera frames advancing, restart frames, pipeline results, add-ons, the robot from tags, /data clean, bench supply verdict)")
+    print("board-check: self-test passed (5.0 V floor, AVG/P50/P90/P99/MAX stats, zero-min guard, slot-init KNOWN, plain-line table, acceleration, slot's app items, camera frames advancing (each camera read while counted), restart frames, pipeline results, add-ons, the robot from tags, /data clean, bench supply verdict)")
     return 0
 
 
