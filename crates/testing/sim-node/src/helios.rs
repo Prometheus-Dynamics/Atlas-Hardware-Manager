@@ -451,9 +451,9 @@ fn normalize_family(raw: &str) -> String {
     named.to_owned()
 }
 
-/// Refuses a setting in `args` out of its range or of the wrong kind, in helios-api's words (HeliOS dev 2026-12-11,
-/// after d55819d5: `activate`, `patch` and `deploy` refuse before anything runs): "`<key>` is <range>, not <value>".
-/// An empty text or null names nothing.
+/// Refuses a setting in `args` out of its range or of the wrong kind, in helios-api's words (HeliOS 2eeca442,
+/// `Settings::check` in pipeline_store.rs: `activate`, `patch` and `deploy` refuse before anything runs):
+/// "`<key>` is <range>, not <value>". An empty text or null names nothing.
 fn check_settings(args: &Value) -> Result<(), String> {
     let refuse =
         |key: &str, range: &str, value: &Value| Err(format!("`{key}` is {range}, not {value}"));

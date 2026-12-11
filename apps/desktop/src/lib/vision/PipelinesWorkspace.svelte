@@ -49,6 +49,7 @@
     type PaletteCategory,
     type SocketType,
   } from "./eidosCatalog";
+  import { PATCH_APPLIES, paramsFromConfig, patchArg, runGraph, runSettings } from "./boardPipeline";
 
   let {
     boardId,
@@ -102,6 +103,8 @@
     cameraIds: string[];
     nodes: GraphNode[];
     edges: GraphEdge[];
+    /** Set when its nodes are the board's report of its run (`runGraph`): which plan they were drawn from. */
+    runKey?: string;
   };
 
   type NodeTiming = {
@@ -398,23 +401,8 @@
   async function applyModelPathChange(node: GraphNode, param: CatalogParam, nextVal: string) {
     param.text = nextVal;
     dirtyTextParams.add(`${activePipe.id}|${node.uid}|${param.key}`);
+    // The patch restarts the run on the new file (helios-api applies model_path and labels_path to an ML preset).
     schedulePipelinePatch(node, param, nextVal, true);
-    if (isActiveRunning && isSelectedMlPipe && online && daedalusRpcMissingFor !== boardId) {
-      const mp = activePipe.nodes.flatMap((n) => n.params).find((p) => p.key === "model_path")?.text;
-      const lp = activePipe.nodes.flatMap((n) => n.params).find((p) => p.key === "labels_path")?.text;
-      try {
-        await call("board.pipeline.activate", {
-          id: boardId,
-          name: activePipe.id,
-          ...(mp ? { model_path: mp } : {}),
-          ...(lp ? { labels_path: lp } : {}),
-          additive: true,
-        });
-        notice = { tone: "ok", text: `Updated ${param.label} to ${pathBasename(nextVal) || nextVal}.` };
-      } catch {
-        // Best-effort hot reload on board
-      }
-    }
   }
 
   function applyModelToNode(entry: BoardModelEntry) {
@@ -646,6 +634,7 @@
       step: p.step,
       ...(p.options ? { options: [...p.options], choice: p.choice ?? p.options[0] } : {}),
       ...(p.text !== undefined ? { text: p.text, placeholder: p.placeholder } : {}),
+      ...(p.readonly ? { readonly: true } : {}),
     };
   }
 
@@ -879,6 +868,8 @@
   let simpleDetHeight = $state(136);
   const PRIMARY_PARAM_KEYS = new Set([
     "family",
+    "pyramid_level",
+    "tracked",
     "tag_size_m",
     "decimate",
     "model_path",
@@ -1073,6 +1064,45 @@
   let loadedPipesFor = "";
   let catalogLoadedFor = "";
   let remoteCatalogNodes = $state<CatalogNode[]>([]);
+  /** Each listed pipeline's preset (`pipeline.preset`), null for a graph of the user's own. */
+  let presetOf = $state<Record<string, string | null>>({});
+  /** Each running pipeline's settings as the board last reported them (`runSettings`). */
+  const runSettingsOf: Record<string, Record<string, unknown>> = {};
+
+  /** Draws a pipeline the board lists by name only from its run's plan (`board.pipeline.heatmap`'s `run`), once per
+   *  plan and catalog: its node kinds' settings, the run's values, and only the run settings its preset's patch
+   *  applies offered (`PATCH_APPLIES`); the rest is shown. A pipeline with a graph of its own is left as it is. */
+  function adoptRunGraph(pipeId: string, run: unknown) {
+    const pipe = pipelines.find((p) => p.id === pipeId);
+    if (!pipe || (pipe.nodes.length > 0 && pipe.runKey === undefined)) return;
+    if (!run || typeof run !== "object" || (run as { graph?: unknown }).graph !== pipeId) return;
+    const catalog = new Map(remoteCatalogNodes.map((n) => [n.id, n]));
+    const built = runGraph(run, catalog, parseSocketType);
+    if (!built) return;
+    const key = `${catalog.size}|${built.nodes.map((n) => n.catalogId).join(",")}|${built.edges.map((e) => e.id).join(",")}`;
+    if (pipe.runKey === key) return;
+    const preset = presetOf[pipeId] ?? null;
+    const applies = preset ? (PATCH_APPLIES[preset] ?? []) : [];
+    pipe.nodes = built.nodes.map((n) => ({
+      uid: n.uid,
+      catalogId: n.catalogId,
+      name: n.name,
+      source: n.kind?.source ?? "Daedalus",
+      category: n.kind?.category ?? "Math & Logic",
+      x: n.x,
+      y: n.y,
+      inputs: n.inputs,
+      outputs: n.outputs,
+      params: (n.kind?.params ?? []).map((p) => ({ ...cloneParam(p), ...(applies.includes(p.key) ? {} : { readonly: true }) })),
+    }));
+    pipe.edges = built.edges;
+    pipe.runKey = key;
+    applyParamMapToNodes(pipe.nodes, runSettingsOf[pipeId] ?? {});
+    if (activePipeId === pipeId && !pipe.nodes.some((n) => n.uid === selectedNodeUid)) {
+      selectedNodeUid = pipe.nodes[1]?.uid ?? pipe.nodes[0]?.uid ?? "";
+    }
+    pipelines = [...pipelines];
+  }
   let daedalusRpcMissingFor = $state("");
   let liveHeatmapByKey = $state<Record<string, NodeTiming> | null>(null);
   let liveHeatmapTotalUs = $state<number | null>(null);
@@ -1370,27 +1400,23 @@
     };
   }
 
-  function extractPipelineRuntimeConfig(pipe: PipelineDef): {
-    family: string;
-    tracked: boolean;
-    pyramid_level: number;
-    tag_size_m: number;
-  } {
-    let family = "tag36h11";
-    let tracked = pipe.nodes.some((n) => n.catalogId === "detectors.apriltag_tracked");
-    let pyramid_level = 1;
-    let tag_size_m = 0.165;
+  /** The run settings the page holds for `pipe` (each from the board's report or the user's change), in the
+   *  board's range; a setting the page does not hold is not sent, so the board uses its own. */
+  function extractPipelineRuntimeConfig(pipe: PipelineDef): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    const put = (arg: [string, unknown] | null) => {
+      if (arg) out[arg[0]] = arg[1];
+    };
     for (const n of pipe.nodes) {
       for (const p of n.params) {
-        if (p.key === "family" && p.choice) family = p.choice;
-        else if (p.key === "decimate" && Number.isFinite(p.value)) {
-          pyramid_level = Math.max(0, Math.round(p.value) - 1);
-        } else if (p.key === "tag_size_m" && Number.isFinite(p.value)) {
-          tag_size_m = Number(p.value);
-        }
+        if (p.key === "family" || p.key === "tracked") put(p.choice ? patchArg(p.key, p.choice) : null);
+        else if (p.key === "decimate" && Number.isFinite(p.value)) put(patchArg("pyramid_level", p.value - 1));
+        else if ((p.key === "pyramid_level" || p.key === "tag_size_m") && Number.isFinite(p.value)) put(patchArg(p.key, p.value));
       }
     }
-    return { family, tracked, pyramid_level, tag_size_m };
+    // A graph of the user's own drawn with the tracked detector, and no setting saying otherwise.
+    if (out.tracked === undefined && pipe.nodes.some((n) => n.catalogId === "detectors.apriltag_tracked")) out.tracked = true;
+    return out;
   }
 
   /** Sync a single or concurrent run descriptor (`active_runs` / `runs` / `active`) into `pipelines` and `runningPipeIds`. */
@@ -1422,6 +1448,10 @@
         paramPatch[k] = activeDesc[k];
       }
     }
+    // The run's settings by the names its node kinds' settings use (a real board's catalog: pyramid_level, tracked).
+    const reported = runSettings(activeDesc);
+    Object.assign(paramPatch, reported);
+    runSettingsOf[graphName] = reported;
     const camStr = typeof activeDesc.camera === "string" && activeDesc.camera.trim() ? activeDesc.camera.trim() : null;
 
     let match = pipelines.find(
@@ -1510,7 +1540,10 @@
             : { name: String(p?.name ?? p?.id ?? `p${i}`), type: parseSocketType(p?.type ?? p?.kind ?? p?.socket ?? p?.name) },
         );
       };
-      const params: CatalogParam[] = Array.isArray(item.params)
+      // A real board gives a node kind's settings as `config[].fields` (helios-api catalog, Raze #2 2026-12-11).
+      const params: CatalogParam[] = !Array.isArray(item.params) && Array.isArray(item.config)
+        ? paramsFromConfig(item.config)
+        : Array.isArray(item.params)
         ? item.params
             .map((p: any): CatalogParam | null => {
               if (!p || typeof p !== "object") return null;
@@ -1595,6 +1628,14 @@
       const graphs: unknown[] = Array.isArray(parsed?.graphs) ? parsed.graphs : [];
       // A board that has stored no graph yet still says which pipelines it can run (`pipelines`, by name).
       const named: unknown[] = Array.isArray(parsed?.pipelines) ? parsed.pipelines.map((p: any) => String(p?.name ?? "")) : [];
+      // What each is built from (`pipeline.preset`; null: a graph of the user's own): which run settings a patch applies.
+      if (Array.isArray(parsed?.pipelines)) {
+        presetOf = Object.fromEntries(
+          parsed.pipelines
+            .filter((p: any) => typeof p?.name === "string")
+            .map((p: any) => [p.name, typeof p.preset === "string" ? p.preset : null]),
+        );
+      }
       const list = graphs.length > 0 ? graphs : named;
       const mapped = list
         .map((item, idx) => mapRemotePipeline(item, idx))
@@ -1612,7 +1653,14 @@
         hasLiveDaedalus = true;
         daedalusRpcMissingFor = "";
         const prevSelected = activePipeId;
-        pipelines = mapped.map((m) => m.def);
+        // A pipeline listed by name only keeps the graph its run's plan drew (`adoptRunGraph`) between list reads.
+        const drawn = new Map(pipelines.filter((p) => p.runKey !== undefined).map((p) => [p.id, p]));
+        pipelines = mapped.map((m) => {
+          const prev = drawn.get(m.def.id);
+          return prev && m.def.nodes.length === 0
+            ? { ...m.def, nodes: prev.nodes, edges: prev.edges, runKey: prev.runKey }
+            : m.def;
+        });
         runningPipeIds = [];
         runningCameraByPipe = {};
         for (const r of rawRuns) {
@@ -1758,6 +1806,7 @@
         const hmRaw = await call<unknown>("board.pipeline.heatmap", { id: bid, name: selectedId });
         if (!alive) return;
         const parsedHm = parseHeatmapResponse(hmRaw);
+        adoptRunGraph(selectedId, tryParseJson(hmRaw)?.run);
         if (parsedHm) {
           hasLiveDaedalus = true;
           liveHeatmapByKey = parsedHm.map;
@@ -1993,16 +2042,20 @@
       patchTimers.delete(timerKey);
       // board.pipeline.patch takes the active pipeline's settings by name (helios/api/board.toml); a node
       // parameter that is none of them is not the board's to change, so nothing is sent for it.
-      const payload: Record<string, unknown> = { id: bid, name: pipeId };
-      if (param.key === "family") payload.family = String(nextVal);
-      else if (param.key === "decimate") payload.pyramid_level = Math.max(0, Math.round(Number(nextVal)) - 1);
-      else if (param.key === "tag_size_m") payload.tag_size_m = Number(nextVal);
-      else if (param.key === "tracked") payload.tracked = Boolean(nextVal);
-      else return;
+      if (param.readonly) return;
+      const arg =
+        param.key === "decimate" ? patchArg("pyramid_level", Number(nextVal) - 1) : patchArg(param.key, nextVal);
+      if (!arg) return;
+      const payload: Record<string, unknown> = { id: bid, name: pipeId, [arg[0]]: arg[1] };
 
       try {
-        await call("board.pipeline.patch", payload);
+        // The board answers with the run's settings as it now holds them: those are what is shown.
+        const answer = tryParseJson(await call<unknown>("board.pipeline.patch", payload));
         hasLiveDaedalus = true;
+        const held = runSettings(answer);
+        runSettingsOf[pipeId] = { ...(runSettingsOf[pipeId] ?? {}), ...held };
+        const pipe = pipelines.find((p) => p.id === pipeId);
+        if (pipe && applyParamMapToNodes(pipe.nodes, held)) pipelines = [...pipelines];
       } catch (err) {
         if (isRpcMissingError(err)) {
           daedalusRpcMissingFor = bid;
@@ -2011,6 +2064,9 @@
             tone: "err",
             text: `Failed to patch ${param.label}: ${err instanceof Error ? err.message : String(err)}`,
           };
+          // What the board still holds is shown again.
+          const pipe = pipelines.find((p) => p.id === pipeId);
+          if (pipe && applyParamMapToNodes(pipe.nodes, runSettingsOf[pipeId] ?? {})) pipelines = [...pipelines];
         }
       }
     };
@@ -3516,10 +3572,7 @@
             await call("board.pipeline.activate", {
               id: boardId,
               name: pipe.id,
-              family: cfg.family,
-              tracked: cfg.tracked,
-              pyramid_level: cfg.pyramid_level,
-              tag_size_m: cfg.tag_size_m,
+              ...cfg,
               ...(mp ? { model_path: mp } : {}),
               ...(lp ? { labels_path: lp } : {}),
               ...(runningPipeIds.length > 0 ? { additive: true } : {}),
@@ -4007,8 +4060,13 @@
 {/snippet}
 
 {#snippet paramEditor(node: GraphNode, param: CatalogParam)}
-  {#if param.options && param.options.length > 0}
-    <label class="param-sel-row">
+  {#if param.readonly}
+    <div class="param-sel-row" data-param={param.key} data-param-readonly>
+      <span class="param-sel-lbl">{param.label}</span>
+      <span class="param-ro mono">{param.choice ?? (param.text === undefined ? undefined : param.text || "—") ?? (param.step < 1 ? param.value.toFixed(4).replace(/0+$/, "").replace(/\.$/, "") : String(param.value))}</span>
+    </div>
+  {:else if param.options && param.options.length > 0}
+    <label class="param-sel-row" data-param={param.key}>
       <span class="param-sel-lbl">{param.label}</span>
       <select
         class="sel param-sel"
@@ -4103,15 +4161,17 @@
       />
     </label>
   {:else}
-    <StudioControl
-      label={param.label}
-      bind:value={param.value}
-      min={param.min}
-      max={param.max}
-      step={param.step}
-      decimals={param.step < 1 ? 2 : 0}
-      onchange={(v) => schedulePipelinePatch(node, param, v, false)}
-    />
+    <div data-param={param.key}>
+      <StudioControl
+        label={param.label}
+        bind:value={param.value}
+        min={param.min}
+        max={param.max}
+        step={param.step}
+        decimals={param.step < 0.01 ? 4 : param.step < 1 ? 2 : 0}
+        onchange={(v) => schedulePipelinePatch(node, param, v, false)}
+      />
+    </div>
   {/if}
 {/snippet}
 
@@ -5314,6 +5374,7 @@
                     {@const col = SOCKET_META[ed.type].color}
                     {@const dPath = edgePath(p1.x, p1.y, p2.x, p2.y)}
                     <g
+                      data-edge="{fn.name} → {tn.name}"
                       class="wire-g"
                       role="button"
                       tabindex="0"
@@ -7230,6 +7291,14 @@
   .param-sel {
     width: 100%;
     min-width: 0;
+  }
+  .param-ro {
+    font-size: 12px;
+    color: var(--fg);
+    padding: 3px 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .custom-path-row {
     display: flex;

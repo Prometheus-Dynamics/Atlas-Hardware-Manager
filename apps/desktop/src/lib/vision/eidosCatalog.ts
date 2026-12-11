@@ -134,6 +134,9 @@ export type CatalogParam = {
   /** Optional free-text string value (e.g. MJPEG URL, NT4 table, Orion peer ID). */
   text?: string;
   placeholder?: string;
+  /** Shown, not offered: the board keeps it but would not apply a change (a preset's run setting it does not use,
+   *  a node setting no call changes). */
+  readonly?: boolean;
 };
 
 export type CatalogNode = {

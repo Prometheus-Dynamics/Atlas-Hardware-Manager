@@ -1,0 +1,80 @@
+// The pipeline page shows a running pipeline as the board reports it: a board lists pipelines by name only, so the
+// Simple view's settings are the run's own (patched through board.pipeline.patch and read back) and the Graph view is
+// the run's plan (board.pipeline.heatmap's `run`), nothing drawn the board did not report.
+import { DEMO, SETTLE, demoSettled, expect, test } from "./bridge";
+
+type Active = { graph: string; pyramid_level: number; tracked: boolean; tag_size_m: number; family: string };
+
+async function runApriltag(app: import("@playwright/test").Page, bridge: { call: (m: string, a: object) => Promise<unknown> }) {
+  await demoSettled(app);
+  const id = DEMO.running.id;
+  await bridge.call("sim.node", { helios_catalog: 3, styx: true });
+  await expect
+    .poll(async () => ((await bridge.call("board.helios.offers", { id })) as { calls: string[] }).calls, SETTLE)
+    .toContain("board.pipeline.patch");
+  await app.locator("aside.side").getByText(DEMO.running.name, { exact: true }).click();
+  await app.locator('[data-ws="pipelines"]').click();
+  const ws = app.locator('[data-workspace="pipelines"]');
+  const row = ws.locator(".pipe-list .pipe-wrap", { hasText: "apriltag-live" });
+  await expect(row).toBeVisible(SETTLE);
+  await row.locator(".pipe-item").click();
+  await row.getByRole("button", { name: "Activate" }).click();
+  await expect(row.locator(".state-pill.running")).toBeVisible(SETTLE);
+  const active = async () =>
+    ((await bridge.call("board.pipeline.list", { id })) as { active: Active | null }).active;
+  return { ws, active };
+}
+
+test("a running preset's settings are the board's, and a change is patched and read back", async ({ app, bridge }) => {
+  const { ws, active } = await runApriltag(app, bridge);
+  const view = ws.locator("[data-pipeline-simple-view]");
+  // The run's own settings, by the names the board's catalog gives them.
+  const pyramid = view.locator('[data-param="pyramid_level"]');
+  await expect(pyramid).toBeVisible(SETTLE);
+  await expect(view.locator('[data-param="family"] select')).toHaveValue("apriltag_36h11");
+  await expect(view.locator('[data-param="tracked"] select')).toHaveValue("true");
+  await expect(pyramid.locator(".sc-val")).toHaveText("1");
+
+  // Typed by pointer and keyboard: the board holds it, and the page shows what the board answered.
+  await pyramid.locator(".sc-val").click();
+  await pyramid.locator("input.sc-edit").fill("2");
+  await pyramid.locator("input.sc-edit").press("Enter");
+  await expect.poll(async () => (await active())?.pyramid_level, SETTLE).toBe(2);
+  await expect(pyramid.locator(".sc-val")).toHaveText("2");
+
+  // Past the board's range it is held to the range (0 to 3), never sent as a value the board refuses.
+  await pyramid.locator(".sc-val").click();
+  await pyramid.locator("input.sc-edit").fill("7");
+  await pyramid.locator("input.sc-edit").press("Enter");
+  await expect.poll(async () => (await active())?.pyramid_level, SETTLE).toBe(3);
+
+  await view.locator('[data-param="tracked"] select').selectOption("false");
+  await expect.poll(async () => (await active())?.tracked, SETTLE).toBe(false);
+  await view.locator('[data-param="family"] select').selectOption("apriltag_16h5");
+  await expect.poll(async () => (await active())?.family, SETTLE).toBe("apriltag_16h5");
+
+  // A node setting no call changes is shown, not offered.
+  await view.locator(".adv-summary", { hasText: /params/ }).click();
+  const threads = view.locator('[data-param="threads"]');
+  await expect(threads).toHaveAttribute("data-param-readonly", "");
+  await expect(threads.locator("input, select")).toHaveCount(0);
+  await expect(ws.locator(".notice, [data-notice]").filter({ hasText: "Failed" })).toHaveCount(0);
+});
+
+test("the Graph view of a running preset is the run's plan as the board reports it", async ({ app, bridge }) => {
+  const { ws } = await runApriltag(app, bridge);
+  await ws.locator('[data-pipe-mode="graph"]').click();
+  const nodes = ws.locator("[data-graph-node]");
+  await expect(nodes).toHaveCount(4, SETTLE);
+  for (const name of ["Camera Input", "AprilTag Pose", "Multi-Tag Localization", "AprilTag JSON"]) {
+    await expect(nodes.filter({ hasText: name })).toHaveCount(1);
+  }
+  // The plan's wires between the pipeline's own nodes; the one to the host is the board's, not the pipeline's.
+  const edges = ws.locator("[data-edge]");
+  await expect(edges).toHaveCount(6);
+  await expect(ws.locator('[data-edge="Camera Input → AprilTag Pose"]')).toHaveCount(1);
+  await expect(ws.locator('[data-edge="AprilTag Pose → Multi-Tag Localization"]')).toHaveCount(2);
+  await expect(ws.locator('[data-edge="AprilTag Pose → AprilTag JSON"]')).toHaveCount(2);
+  await expect(ws.locator('[data-edge="Multi-Tag Localization → AprilTag JSON"]')).toHaveCount(1);
+  await expect(ws.locator(".graph-canvas")).not.toContainText("host");
+});
