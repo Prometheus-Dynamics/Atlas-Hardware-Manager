@@ -55,6 +55,7 @@ pub mod helios;
 pub mod image;
 pub mod imu_cal;
 mod lease;
+mod led;
 pub mod mcu;
 pub mod model;
 pub mod names;

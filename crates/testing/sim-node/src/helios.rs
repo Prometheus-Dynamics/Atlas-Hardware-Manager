@@ -54,7 +54,7 @@ use serde_json::{Value, json};
 /// The program name it connects as (a board's is `helios-api`).
 pub const PROGRAM: &str = "helios-api";
 /// The calls it offers.
-pub const CALLS: [&str; 52] = [
+pub const CALLS: [&str; 59] = [
     "board.journal",
     "board.journal.units",
     "board.software.restart",
@@ -87,6 +87,14 @@ pub const CALLS: [&str; 52] = [
     "imu.calibration.get",
     "imu.calibration.set",
     "imu.calibration.clear",
+    // The LED manager (crate::led).
+    "led.states",
+    "led.state.set",
+    "led.state.restore",
+    "led.request",
+    "led.release",
+    "led.status",
+    "board.ring.set",
     // The add-on manager (crate::addons, HeliOS's own store).
     "addon.list",
     "addon.keys",
@@ -288,6 +296,7 @@ struct Journal {
     tags: Tags,
     /// The first tag's id and how far ahead of the camera it is, in metres.
     tag_at: (u64, f64),
+    leds: crate::led::Leds,
 }
 
 /// A running pipeline: what `board.pipeline.activate` started (helios-api `pipeline_bridge.rs` `Active`).
@@ -508,6 +517,7 @@ impl Journal {
             active_runs: Vec::new(),
             tags: Tags::Fixed(1),
             tag_at: TAG_AT,
+            leds: crate::led::Leds::default(),
             runs: 0,
             calibration: crate::calibration::Calibration::default(),
             imu: Arc::default(),
@@ -992,6 +1002,10 @@ impl Journal {
         };
         self.tick();
         match name {
+            "board.ring.set" => self.leds.call(name, &args, false),
+            _ if name.starts_with("led.") => {
+                self.leds.call(name, &args, !self.active_runs.is_empty())
+            }
             "board.journal" => self.read(&args),
             "board.journal.units" => Ok(self.units()),
             "board.software.restart" => {
@@ -1727,6 +1741,21 @@ mod tests {
                 .filter_map(|state| state.answer(name, b"").ok())
                 .collect();
             for answer in answers {
+                if let Some(shape) = ok.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                    // A list: each of it has the shape's fields, and no other.
+                    let fields = shapes[shape]["fields"].as_array().unwrap();
+                    for item in answer.as_array().unwrap() {
+                        let keys: Vec<_> = item.as_object().unwrap().keys().collect();
+                        assert_eq!(keys.len(), fields.len(), "{name}: {item}");
+                        for field in fields {
+                            assert!(
+                                !item[field["name"].as_str().unwrap()].is_null(),
+                                "{name}: {item}"
+                            );
+                        }
+                    }
+                    continue;
+                }
                 let Some(shape) = shapes.get(ok.trim_start_matches('?')) else {
                     assert!(
                         ok == "null" && answer.is_null(),

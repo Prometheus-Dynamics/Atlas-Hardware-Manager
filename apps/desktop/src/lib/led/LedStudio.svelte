@@ -10,6 +10,7 @@
   //   scrubbable playhead, mini pixel-bar thumbnails, Bake Steps 4..24) + JSON I/O + PDLib Code Export.
   import { onDestroy, untrack } from "svelte";
   import { call } from "../api/client";
+  import { keepBoardOpen } from "../api/live";
   import { inventory, topic } from "../stores/app.svelte";
   import { nameOf } from "../devices/state";
   import type { BoardView } from "../board/types";
@@ -37,6 +38,9 @@
     type SavedAnim,
   } from "./ledEngine";
 
+  import LedStates from "./LedStates.svelte";
+  import { drawLook, onScreen, type Look } from "./ledLook";
+
   let { boardId = "" }: { boardId?: string } = $props();
 
   const LIB_KEY = "atlas.led.studio.library.v1";
@@ -56,6 +60,11 @@
   });
   const activeBoard = $derived(onlineBoards.find((d) => d.id === selectedBoardId) ?? null);
   const activeBoardView = $derived(selectedBoardId ? topic<BoardView>(`board:${selectedBoardId}`) : undefined);
+
+  // The chosen board is kept open: its ring's readings come while the studio is up.
+  $effect(() => {
+    if (selectedBoardId) return keepBoardOpen(selectedBoardId);
+  });
 
   // Auto-sync `ledCount` when the selected board reports `ring.pixel_count`; the count the board reports is shown
   // as it is, or "—" when it reports none.
@@ -89,6 +98,9 @@
   let matrixCols = $state(8);
   let matrixRows = $state(4);
   let studioMode = $state<"effect" | "timeline">("effect");
+  /** The board's own LED states, in place of the effects and the timeline. */
+  let statesMode = $state(false);
+  let stateLook = $state.raw<Look | null>(null);
   let masterBrightness = $state(85);
   let useGamma = $state(true);
   let playing = $state(true);
@@ -303,6 +315,8 @@
     try {
       await call("board.ring.set", {
         id: activeBoard.id,
+        // What a person applies stays until something else is asked for; a stream ends itself when it stops.
+        hold_s: quiet ? 60 : 0,
         pixels: applyMasterAndGamma(px, masterBrightness, useGamma),
       });
       if (quiet) {
@@ -339,16 +353,19 @@
   $effect(() => {
     const running = playing;
     const mode = studioMode;
+    const states = statesMode;
     cancelAnimationFrame(rafId);
     startedAt = performance.now() - playheadMs;
-    if (!running && mode === "timeline") {
+    if (!running && mode === "timeline" && !states) {
       previewPixels = untrack(() => activeKf.pixels);
       return;
     }
     const tick = (now: number) => {
       const elapsedMs = now - startedAt;
       let frame: RgbaPixel[];
-      if (mode === "effect") {
+      if (states) {
+        frame = stateLook ? onScreen(drawLook(stateLook, ledCount, running ? elapsedMs : 0)) : blankFrame(ledCount);
+      } else if (mode === "effect") {
         frame = evalZonesFrame(zones, running ? elapsedMs / 1000 : 0, ledCount);
       } else {
         const ev = evalTimelineFrame(keyframes, elapsedMs, playbackMode);
@@ -362,11 +379,11 @@
       }
       previewPixels = frame;
       const minGapMs = Math.max(33, Math.round(1000 / Math.max(5, Math.min(30, streamHz))));
-      if (liveStream && activeBoard && now - lastStreamPushAt >= minGapMs) {
+      if (liveStream && !states && activeBoard && now - lastStreamPushAt >= minGapMs) {
         lastStreamPushAt = now;
         void pushToBoard(frame, true);
       }
-      if (running || mode === "effect") {
+      if (running || mode === "effect" || states) {
         rafId = requestAnimationFrame(tick);
       }
     };
@@ -409,7 +426,7 @@
   }
 
   function applyPaintAt(idx: number, recordUndo = false) {
-    if (idx < 0 || idx >= ledCount) return;
+    if (statesMode || idx < 0 || idx >= ledCount) return;
     if (paintTool === "eyedropper") {
       const picked = previewPixels[idx] ?? [0, 0, 0, 0];
       updateActiveZone({ primary: [...picked] });
@@ -648,7 +665,7 @@
     }
   }
 
-  const shownPixels = $derived(applyMasterAndGamma(previewPixels, masterBrightness, useGamma));
+  const shownPixels = $derived(statesMode ? previewPixels : applyMasterAndGamma(previewPixels, masterBrightness, useGamma));
   const ringCoords = $derived(
     Array.from({ length: ledCount }, (_, i) => {
       const a = (i / ledCount) * Math.PI * 2 - Math.PI / 2;
@@ -676,8 +693,9 @@
     </div>
 
     <div class="seg" role="tablist" aria-label="LED Studio mode">
-      <button type="button" class:on={studioMode === "effect"} onclick={() => (studioMode = "effect")}>Effects</button>
-      <button type="button" class:on={studioMode === "timeline"} onclick={() => (studioMode = "timeline")}>Timeline ({keyframes.length})</button>
+      <button type="button" class:on={!statesMode && studioMode === "effect"} onclick={() => { statesMode = false; studioMode = "effect"; }}>Effects</button>
+      <button type="button" class:on={!statesMode && studioMode === "timeline"} onclick={() => { statesMode = false; studioMode = "timeline"; }}>Timeline ({keyframes.length})</button>
+      <button type="button" class:on={statesMode} data-led-states-tab onclick={() => { statesMode = true; liveStream = false; playing = true; }}>States</button>
     </div>
 
     <div class="seg" role="tablist" aria-label="LED layout preview" data-led-layouts>
@@ -699,6 +717,7 @@
 
     <span class="grow"></span>
 
+    {#if !statesMode}
     <label class="stream-chk" title="Continuously stream rendered LED frames to the board over Orion">
       <input type="checkbox" bind:checked={liveStream} disabled={!activeBoard} />
       <span>Stream</span>
@@ -717,19 +736,25 @@
     <button type="button" class="btn sm quiet" data-led-code-btn onclick={() => (showCodeModal = true)}>
       <Icon name="copy" />Copy Code
     </button>
+    {/if}
     <button type="button" class="btn sm {playing ? 'quiet' : 'pri'}" onclick={() => (playing = !playing)}>
       <Icon name={playing ? "pause" : "play"} />{playing ? "Pause" : "Play"}
     </button>
-    <button type="button" class="btn sm pri" disabled={!activeBoard || sending} onclick={() => void pushToBoard(previewPixels)}>
-      <Icon name="bolt" />{sending ? "Sending…" : "Apply"}
-    </button>
+    {#if !statesMode}
+      <button type="button" class="btn sm pri" disabled={!activeBoard || sending} onclick={() => void pushToBoard(previewPixels)}>
+        <Icon name="bolt" />{sending ? "Sending…" : "Apply"}
+      </button>
+    {/if}
   </div>
 
   {#if notice}
     <div style="padding:0 12px"><Notice tone={notice.tone} text={notice.text} ondismiss={() => (notice = null)} /></div>
   {/if}
 
-  <div class="led-grid">
+  <div class="led-grid" class:states={statesMode}>
+    {#if statesMode}
+      <LedStates boardId={selectedBoardId} online={activeBoard !== null} onlook={(look) => (stateLook = look)} />
+    {:else}
     <!-- Left Column: Multi-Zone Segments, 15 Effects, RGBW Colors & Hardware Options -->
     <aside class="panel led-side">
       <div class="ph">
@@ -879,6 +904,7 @@
         </div>
       </div>
     </aside>
+    {/if}
 
     <!-- Center Column: Interactive Stage (4 Layouts + Painter Toolbar) & Upgraded Timeline -->
     <section class="led-center">
@@ -892,6 +918,7 @@
           {/if}
           <span class="sp"></span>
 
+          {#if !statesMode}
           <!-- Paint Tools Bar -->
           <div class="seg" role="radiogroup" aria-label="Pixel paint tool" data-paint-tools>
             <button type="button" class:on={paintTool === "brush"} onclick={() => (paintTool = "brush")} title="Brush">Brush</button>
@@ -904,6 +931,7 @@
           <button type="button" class="btn sm {mirrorPaint ? 'pri' : 'quiet'}" onclick={() => (mirrorPaint = !mirrorPaint)} title="Mirror symmetry painting">
             Mirror
           </button>
+          {/if}
 
           {#if layout === "strip"}
             <div class="seg" role="radiogroup" aria-label="Strip zoom">
@@ -914,6 +942,7 @@
           {/if}
         </div>
 
+        {#if !statesMode}
         <!-- Frame Transform Strip -->
         <div class="paint-strip">
           <button type="button" class="btn sm quiet" onclick={() => transformActiveFrame("shift-l")} title="Shift pixels left">← Shift</button>
@@ -926,6 +955,7 @@
           <button type="button" class="btn sm quiet" disabled={undoStack.length === 0} onclick={undo} title="Undo (Ctrl+Z)">↶</button>
           <button type="button" class="btn sm quiet" disabled={redoStack.length === 0} onclick={redo} title="Redo (Ctrl+Y)">↷</button>
         </div>
+        {/if}
 
         <div class="led-canvas">
           {#if layout === "ring"}
@@ -943,7 +973,7 @@
               <circle cx="140" cy="140" r="70" fill="none" stroke="rgba(148,163,184,0.2)" stroke-width="1.2" />
               <text x="140" y="135" text-anchor="middle" fill="var(--fg-muted)" font-size="11" font-family="monospace">{ledCount} RGBW</text>
               <text x="140" y="151" text-anchor="middle" fill="var(--fg-faint)" font-size="9.5" font-family="monospace">
-                {studioMode === "effect" ? (zones.length > 1 ? `${zones.length} ZONES` : activeZone.effect.toUpperCase()) : `KF ${activeKfIdx + 1}/${keyframes.length}`}
+                {statesMode ? (stateLook?.shape.toUpperCase() ?? "") : studioMode === "effect" ? (zones.length > 1 ? `${zones.length} ZONES` : activeZone.effect.toUpperCase()) : `KF ${activeKfIdx + 1}/${keyframes.length}`}
               </text>
               {#each ringCoords as pt (pt.i)}
                 {@const px = shownPixels[pt.i] ?? [0, 0, 0, 0]}
@@ -1049,6 +1079,7 @@
         </div>
       </div>
 
+      {#if !statesMode}
       <!-- Upgraded Keyframe Timeline & Interactive Scrubbable Playhead -->
       <div class="panel led-timeline">
         <div class="ph">
@@ -1156,8 +1187,10 @@
           {/each}
         </div>
       </div>
+      {/if}
     </section>
 
+    {#if !statesMode}
     <!-- Right Column: Saved Library & JSON Import/Export -->
     <aside class="panel led-lib">
       <div class="ph">
@@ -1195,6 +1228,7 @@
         </div>
       </div>
     </aside>
+    {/if}
   </div>
 
   <!-- Copy PDLib Code Modal (Java / C++20 / Python / Rust) -->
@@ -1236,6 +1270,7 @@
   .stream-chk { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--fg-muted); }
   .hz-sel { height: 22px; font-size: 10.5px; padding: 0 4px; }
   .led-grid { display: grid; grid-template-columns: 286px minmax(0, 1fr) 232px; gap: 8px; flex: 1; min-height: 0; overflow: hidden; }
+  .led-grid.states { grid-template-columns: 286px minmax(0, 1fr); }
   @media (max-width: 1120px) { .led-grid { grid-template-columns: 256px minmax(0, 1fr); } .led-lib { display: none; } }
   @media (max-width: 780px) { .led-grid { grid-template-columns: minmax(0, 1fr); overflow-y: auto; } }
   .led-side, .led-lib { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }

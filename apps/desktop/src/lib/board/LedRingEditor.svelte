@@ -382,6 +382,7 @@
       await call("board.ring.set", {
         id: boardId,
         resource: resource || undefined,
+        hold_s: quiet ? 60 : 0,
         pixels: scaled,
       });
       syncedBadge = "synced";

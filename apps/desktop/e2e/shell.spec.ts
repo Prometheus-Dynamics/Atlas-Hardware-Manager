@@ -129,7 +129,18 @@ for (const kind of ["js", "css"]) {
     await page.route(new RegExp(`/assets/Board-.*\\.${kind}$`), (route) => (lost++ < 2 ? route.abort() : route.continue()));
     await page.goto(`${bridge.url}/#/board/${encodeURIComponent(DEMO.running.id)}`);
     await expect(page.locator(".main [data-board-heading]")).toBeVisible(SETTLE);
-    await expect.poll(() => page.evaluate(() => [...document.styleSheets].some((s) => /Board-/.test(s.href ?? "") && s.cssRules.length > 0)), SETTLE).toBe(true);
+    // A sheet that did not arrive stays in the page for a moment and refuses to say its rules.
+    const styled = () =>
+      page.evaluate(() =>
+        [...document.styleSheets].some((s) => {
+          try {
+            return /Board-/.test(s.href ?? "") && s.cssRules.length > 0;
+          } catch {
+            return false;
+          }
+        }),
+      );
+    await expect.poll(styled, SETTLE).toBe(true);
     expect(lost).toBeGreaterThan(2);
   });
 }

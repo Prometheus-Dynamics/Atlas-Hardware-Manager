@@ -3168,11 +3168,15 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 pixels: Vec<[u8; 4]>,
                 #[serde(default)]
                 resource: Option<String>,
+                /// How long the frame shows where the board has an LED manager (seconds; 0: until it is released).
+                #[serde(default)]
+                hold_s: Option<u32>,
             }
             let RingSetArgs {
                 id,
                 pixels,
                 resource,
+                hold_s,
             } = args(name, arguments)?;
             if pixels.is_empty() || pixels.len() > 256 {
                 return Err(CallError(
@@ -3180,6 +3184,20 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 ));
             }
             let target = target(core, &id)?;
+            // On a board with an LED manager (HeliOS docs/led-states.md) the manager holds the ring and refuses
+            // any other writer: the frame is asked of it.
+            if let Some(handle) = by_helios(core, &target, &id, name).await {
+                let answer = crate::helios::call(
+                    &handle,
+                    &id,
+                    name,
+                    &json!({ "pixels": pixels, "hold_s": hold_s.unwrap_or(60) }),
+                )
+                .await
+                .map_err(CallError)?;
+                lock(&core.boards().ring_pixels).insert(id.clone(), pixels.clone());
+                return Ok(json!({ "ok": true, "resource": answer["resource"], "count": pixels.len(), "pixels": pixels }));
+            }
             let handle = connected(core, &target)?;
             let res = match resource {
                 Some(r) if !r.trim().is_empty() => r,
@@ -3526,13 +3544,20 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         | "board.imu.stream.stop"
         | "board.imu.calibration.get"
         | "board.imu.calibration.set"
-        | "board.imu.calibration.clear" => {
+        | "board.imu.calibration.clear"
+        // The board's LED states (HeliOS docs/led-states.md section 6): the LED Studio's States.
+        | "board.led.states"
+        | "board.led.state.set"
+        | "board.led.state.restore"
+        | "board.led.request"
+        | "board.led.release"
+        | "board.led.status" => {
             let OnBoard { id } = args(name, arguments.clone())?;
             let target = target(core, &id)?;
             let handle = connected(core, &target)?;
             let call = &name["board.".len()..];
             // The calls a page repeats (a frame's views, a stream lease's renewal) leave no breadcrumb each time.
-            if call != "calibration.frames" && call != "imu.stream.start" {
+            if !matches!(call, "calibration.frames" | "imu.stream.start" | "led.status") {
                 core.log().breadcrumb(&format!("{call} on {id}"));
             }
             crate::helios::call(&handle, &id, call, &arguments)
