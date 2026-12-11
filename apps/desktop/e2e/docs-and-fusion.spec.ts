@@ -482,7 +482,7 @@ test("Pipelines node palette exposes external MJPEG, stereo SBS, Limelight, Phot
   await expect(modal).toBeHidden();
 });
 
-test("3D Field & 3D Depth workspaces provide an interactive 3D Measure tool with point placement and clear", async ({ app }) => {
+test("the 3D Field has an interactive 3D Measure tool with point placement and clear", async ({ app }) => {
   await demoSettled(app);
   await app.locator("aside.side").getByText(DEMO.running.name).click();
   await app.locator('[data-ws="results"]').click();
@@ -581,9 +581,12 @@ test("3D Field & 3D Depth workspaces provide an interactive 3D Measure tool with
   await envSel.selectOption("open-grid");
   await expect(app.locator('[data-workspace="field"]')).toHaveAttribute("data-env-kind", "open-grid");
   await expect(app.locator('[data-workspace="field"]')).toHaveAttribute("data-field-visible", "0");
-  await envSel.selectOption("frc2026");
+});
 
-  // Depth 3D workspace also exposes its Measure, Snap, Surface Mesh, Grow Map & .OBJ export controls
+test("3D Depth has its Measure, Snap, Surface Mesh, Grow Map and .OBJ export controls", async ({ app }) => {
+  await demoSettled(app);
+  await app.locator("aside.side").getByText(DEMO.running.name).click();
+  await app.locator('[data-ws="results"]').click();
   await app.locator('[data-results-mode="depth"]').click();
   await expect(app.locator('[data-workspace="depth3d"]')).toBeVisible();
   const depthMeasure = app.locator('[data-workspace="depth3d"] [data-depth-measure-toggle]');

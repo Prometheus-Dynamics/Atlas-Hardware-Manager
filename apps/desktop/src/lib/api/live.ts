@@ -5,8 +5,19 @@ import { untrack } from "svelte";
 import { subscribeLive } from "../stores/app.svelte";
 import { call } from "./client";
 
-/** How often a page that follows a topic says it still does (the core stops a stream nobody asked for in 12 s). */
+/** How often a page says it still reads a board or follows a topic (the core stops what nobody asked for in 12 s). */
 const ASK_EVERY_MS = 4000;
+
+/** Keeps board `id` open, its readings coming, until the returned function is called. */
+export function keepBoardOpen(id: string): () => void {
+  const ask = () => void call("board.open", { id }).catch(() => {});
+  ask();
+  const timer = window.setInterval(ask, ASK_EVERY_MS);
+  return () => {
+    window.clearInterval(timer);
+    void call("board.close", { id }).catch(() => {});
+  };
+}
 
 /** Each sample of board `boardId`'s live topic `name` as it comes, until the returned function is called. */
 export function followBoardTopic<T>(

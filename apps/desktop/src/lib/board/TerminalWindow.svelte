@@ -4,6 +4,7 @@
   // offline while connecting to the core IPC channel.
   import TerminalPane from "./TerminalPane.svelte";
   import { call } from "../api/client";
+  import { keepBoardOpen } from "../api/live";
   import { app, inventory } from "../stores/app.svelte";
   import { nameOf } from "../devices/state";
 
@@ -17,13 +18,7 @@
   $effect(() => {
     const open = id;
     if (!app.ready || !device) return;
-    const ask = () => void call("board.open", { id: open }).catch(() => {});
-    ask();
-    const timer = setInterval(ask, 4000);
-    return () => {
-      clearInterval(timer);
-      void call("board.close", { id: open }).catch(() => {});
-    };
+    return keepBoardOpen(open);
   });
 </script>
 

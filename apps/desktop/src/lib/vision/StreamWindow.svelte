@@ -5,6 +5,7 @@
   import Icon from "../ui/Icon.svelte";
   import MlOverlay from "./MlOverlay.svelte";
   import { call } from "../api/client";
+  import { keepBoardOpen } from "../api/live";
   import { IS_WEB_MODE } from "../api/mode";
   import { inventory, topic } from "../stores/app.svelte";
   import type { BoardCamera, BoardView } from "../board/types";
@@ -159,10 +160,7 @@
   $effect(() => {
     const id = parsed.boardId;
     if (!id) return;
-    void call("board.open", { id }).catch(() => {});
-    return () => {
-      void call("board.close", { id }).catch(() => {});
-    };
+    return keepBoardOpen(id);
   });
 
   // Poll `styx.list` every 1000 ms (1 s) for Styx streams so FPS & MB/s stay live on direct MJPEG.

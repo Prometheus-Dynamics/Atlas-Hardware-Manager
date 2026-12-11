@@ -67,6 +67,10 @@ test("a widget shows its reading when it arrives, and keeps up with it", async (
   const spark = grid.locator(".w-spark-hdr b").first();
   const first = await spark.innerText();
   await expect(spark).not.toHaveText(first, SETTLE);
+  // It keeps coming: past the 12 s the app holds a board open for one ask, the grid has asked again.
+  await app.waitForTimeout(16_000);
+  const later = await spark.innerText();
+  await expect(spark).not.toHaveText(later, SETTLE);
 });
 
 test("the orientation view on a second page is live as well", async ({ app }) => {

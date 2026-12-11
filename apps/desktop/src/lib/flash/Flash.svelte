@@ -8,6 +8,7 @@
   import Skel from "../ui/Skel.svelte";
   import Notice from "../ui/Notice.svelte";
   import { call } from "../api/client";
+  import { keepBoardOpen } from "../api/live";
   import { app, breadcrumb, inventory, settings, topic } from "../stores/app.svelte";
   import { go } from "../stores/route.svelte";
   import { clock, dayTime, size } from "../ui/format";
@@ -81,13 +82,7 @@
   $effect(() => {
     if (!isOta || !targetDevice) return;
     const openId = targetDevice.id;
-    const ask = () => void call("board.open", { id: openId }).catch(() => {});
-    ask();
-    const timer = setInterval(ask, 3000);
-    return () => {
-      clearInterval(timer);
-      void call("board.close", { id: openId }).catch(() => {});
-    };
+    return keepBoardOpen(openId);
   });
 
   // Source mode: GitHub Releases vs Local File

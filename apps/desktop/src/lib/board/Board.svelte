@@ -27,6 +27,7 @@
   import type { IconRef } from "./AddonIcon.svelte";
   import Lazy from "../ui/Lazy.svelte";
   import { call } from "../api/client";
+  import { keepBoardOpen } from "../api/live";
   import { IS_WEB_MODE } from "../api/mode";
   import { app, breadcrumb, inventory, logUiError, scan, topic } from "../stores/app.svelte";
   import { go, route } from "../stores/route.svelte";
@@ -47,13 +48,7 @@
   $effect(() => {
     const open = id;
     if (!known) return;
-    const ask = () => void call("board.open", { id: open }).catch(() => {});
-    ask();
-    const timer = setInterval(ask, 4000);
-    return () => {
-      clearInterval(timer);
-      void call("board.close", { id: open }).catch(() => {});
-    };
+    return keepBoardOpen(open);
   });
 
   // ----- top bar & animated Reboot / Locate states -----------------------------------------

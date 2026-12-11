@@ -16,6 +16,7 @@
   import UnifiedChart, { type ChartSeries } from "../board/UnifiedChart.svelte";
   import ImuViewer from "../board/ImuViewer.svelte";
   import { call } from "../api/client";
+  import { keepBoardOpen } from "../api/live";
   import { IS_WEB_MODE } from "../api/mode";
   import { inventory, subscribeFast, topic } from "../stores/app.svelte";
   import type { BoardCamera, BoardDevice, BoardReading, BoardView } from "../board/types";
@@ -987,7 +988,7 @@
     const ids = openBoardKey ? openBoardKey.split(",") : [];
     const unsubs: (() => void)[] = [];
     for (const bid of ids) {
-      void call("board.open", { id: bid }).catch(() => {});
+      unsubs.push(keepBoardOpen(bid));
       unsubs.push(
         subscribeFast(bid, (fast) => {
           if (!fast.live) return;
@@ -1019,7 +1020,6 @@
     }
     return () => {
       for (const u of unsubs) u();
-      for (const bid of ids) void call("board.close", { id: bid }).catch(() => {});
     };
   });
 
