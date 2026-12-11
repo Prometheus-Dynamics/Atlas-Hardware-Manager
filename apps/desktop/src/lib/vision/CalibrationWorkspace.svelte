@@ -40,6 +40,9 @@
     type Transform,
   } from "./calibrationMath";
   import { transformFromThreeMountQuat } from "./localizationMath";
+  import { NEUTRAL_RING, cadPose, drawnMountText, hideCadParts, placeMount, ringColourOf, sameMount } from "./cadStandIns";
+  import { cadParts } from "../stores/cadParts.svelte";
+  import { fleetRig } from "../stores/rig.svelte";
 
   let {
     boardId = "",
@@ -207,6 +210,66 @@
       if (robotModelKey() === key) robotModel = model;
     });
   });
+  // Our board in each camera part of the robot's CAD, as in the field's robot space (`cadStandIns.ts`): the part
+  // hidden, our board at its mount and true size, its ring in its board's state colour (neutral when no board's
+  // camera has that mount). The camera this page calibrates stands where its mount is, drawn as the view marks it
+  // (the gizmo's camera); the one "CAD cameras" switch shows the CAD's parts instead.
+  const SELECTED_RING = "#e5484d";
+  const calStandIns = $derived.by(() => {
+    const mount = knownMount();
+    const selected = mount
+      ? { x: mount.mountX, y: mount.mountY, z: mount.mountZ, yawDeg: mount.yawDeg, pitchDeg: -mount.pitchDeg, rollDeg: mount.rollDeg }
+      : null;
+    return (robotModel?.cameras ?? []).map((cam) => {
+      const pose = cadPose(cam);
+      if (selected && boardId && styxId && sameMount(selected, pose)) {
+        return { cam, board: boardId, camera: styxId, selected: true };
+      }
+      const rig = fleetRig.entries.find((e) =>
+        sameMount({ x: e.forward, y: e.left, z: e.up, yawDeg: e.turn, pitchDeg: e.tilt, rollDeg: e.roll }, pose),
+      );
+      return { cam, board: rig?.boardId ?? null, camera: rig?.cameraId ?? null, selected: false };
+    });
+  });
+  let calRings = $state<Record<string, string | null>>({});
+  const calRingBoards = $derived(
+    [...new Set(calStandIns.filter((s) => !s.selected && s.board).map((s) => s.board!))].join("\n"),
+  );
+  $effect(() => {
+    const list = calRingBoards ? calRingBoards.split("\n") : [];
+    if (list.length === 0) return;
+    let alive = true;
+    const read = async () => {
+      for (const id of list) {
+        const colour = await ringColourOf(id).catch(() => null);
+        if (alive && calRings[id] !== colour) calRings = { ...calRings, [id]: colour };
+      }
+    };
+    void read();
+    const timer = window.setInterval(() => void read(), 3000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  });
+  /** Each stand-in as drawn, as text: what the 3D loop rebuilds on. */
+  const calStandInKey = $derived(
+    JSON.stringify({
+      shown: cadParts.shown,
+      model: robotDrawn,
+      at: calStandIns.map((s) => ({
+        name: s.cam.name,
+        mount: s.cam.mount,
+        selected: s.selected,
+        camera: s.camera,
+        ring: s.selected ? SELECTED_RING : ((s.board ? calRings[s.board] : null) ?? NEUTRAL_RING),
+      })),
+    }),
+  );
+  // For the page's tests: the CAD parts hidden ("shown" with the switch on), and each stand-in's mount as drawn.
+  let cadPartsDrawn = $state("");
+  let cadBoardsDrawn = $state("");
+
   let webglFailed = $state(false);
   let setGizmoModeFn: ((mode: "translate" | "rotate") => void) | null = null;
   let isGizmoDragging = false;
@@ -2569,6 +2632,61 @@
         camMount.add(camVisual);
         scene.add(camMount);
 
+        // Our boards in the CAD's camera parts (`calStandIns`), rebuilt when what is drawn there changes.
+        const standInGroup = new THREE.Group();
+        scene.add(standInGroup);
+        let lastStandIns = "";
+        let standInGen = 0;
+        const rebuildStandIns = (key: string) => {
+          const gen = ++standInGen;
+          const want = JSON.parse(key) as {
+            shown: boolean;
+            model: string;
+            at: { name: string; mount: { forward: number; left: number; up: number; turn: number; tilt: number; roll: number }; selected: boolean; camera: string | null; ring: string }[];
+          };
+          cadPartsDrawn = hideCadParts(robotGroup.children[0], untrack(() => robotModel?.cameras ?? []), want.shown);
+          void (async () => {
+            const drawn: InstanceType<typeof THREE.Group>[] = [];
+            const text: string[] = [];
+            if (!want.shown && want.model) {
+              for (const s of want.at) {
+                const at = new THREE.Group();
+                placeMount(at, { x: s.mount.forward, y: s.mount.left, z: s.mount.up, yawDeg: s.mount.turn, pitchDeg: s.mount.tilt, rollDeg: s.mount.roll });
+                at.updateMatrixWorld();
+                if (s.selected) {
+                  // The camera this page calibrates stands here: the gizmo's camera, already drawn at its mount.
+                  camMount.updateMatrixWorld();
+                  const look = new THREE.Vector3(0, 0, 1).applyQuaternion(camMount.quaternion);
+                  const top = new THREE.Vector3(0, 1, 0).applyQuaternion(camMount.quaternion);
+                  text.push(drawnMountText(s.name, camMount.position, look, top, s.ring, s.camera ?? ""));
+                  continue;
+                }
+                const board = await loadRazeCameraMesh({
+                  includeLensAssembly: false,
+                  scale: 1,
+                  diffuserColor: Number.parseInt(s.ring.slice(1), 16),
+                  diffuserIntensity: 1.15,
+                });
+                if (gone || gen !== standInGen) return disposeStudioObject(board);
+                at.add(board);
+                drawn.push(at);
+                const look = new THREE.Vector3(0, 0, 1).applyQuaternion(at.quaternion);
+                const top = new THREE.Vector3(0, 1, 0).applyQuaternion(at.quaternion);
+                text.push(drawnMountText(s.name, at.position, look, top, s.ring, s.camera ?? ""));
+              }
+            }
+            if (gone || gen !== standInGen) return;
+            for (const old of [...standInGroup.children]) {
+              standInGroup.remove(old);
+              disposeStudioObject(old);
+            }
+            for (const g of drawn) standInGroup.add(g);
+            cadBoardsDrawn = text.join(";");
+            needsRender = true;
+            shadowDirty = true;
+          })();
+        };
+
         // Interactive 3D TransformControls Gizmo
         const tCtrl = new TransformControls(camera, renderer.domElement);
         tCtrl.setMode(gizmoMode);
@@ -2652,6 +2770,12 @@
               needsRender = true;
               shadowDirty = true;
             }
+          }
+          // After the gizmo's camera is placed: a stand-in where it stands reads it back as drawn.
+          const standInKey = calStandInKey;
+          if (standInKey !== lastStandIns) {
+            lastStandIns = standInKey;
+            rebuildStandIns(standInKey);
           }
           if (needsRender || isGizmoDragging || isOrbiting || dampingActive) {
             needsRender = false;
@@ -2785,7 +2909,14 @@
         {#if webglFailed}
           <div class="empty-box" style="margin:auto"><div>3D Preview unavailable in headless mode.</div></div>
         {:else}
-          <div class="three-host" data-robot-model={robotDrawn} data-forward-arrow={forwardArrow} bind:this={hostEl}></div>
+          <div
+            class="three-host"
+            data-robot-model={robotDrawn}
+            data-forward-arrow={forwardArrow}
+            data-cad-parts={cadPartsDrawn}
+            data-cad-boards={cadBoardsDrawn}
+            bind:this={hostEl}
+          ></div>
           <div class="gizmo-bar">
             <div class="seg">
               <button type="button" class:on={gizmoMode === "translate"} onclick={() => (gizmoMode = "translate")}>
@@ -2796,6 +2927,17 @@
               </button>
             </div>
             <span class="faint mono" style="font-size:10px">Drag 3D gizmo arrows or edit exact coordinates</span>
+            {#if (robotModel?.cameras.length ?? 0) > 0}
+              <button
+                type="button"
+                class="btn sm {cadParts.shown ? 'pri' : 'quiet'}"
+                data-layer="cad-parts"
+                aria-pressed={cadParts.shown}
+                onclick={() => (cadParts.shown = !cadParts.shown)}
+              >
+                CAD cameras
+              </button>
+            {/if}
           </div>
           <div class="mount-hud mono">
             <b>{boardName}</b>{#if teamNumber} · Team {teamNumber}{/if} · Pose ({mountText(mountX)}, {mountText(mountY)}, {mountText(mountZ)}) {prefs.unitLength}

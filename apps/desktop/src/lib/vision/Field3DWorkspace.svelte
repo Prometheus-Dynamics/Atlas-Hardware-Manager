@@ -18,7 +18,8 @@
   import { call } from "../api/client";
   import { followBoardTopic } from "../api/live";
   import type { BoardCamera } from "../board/types";
-  import { parseLook } from "../led/ledLook";
+  import { NEUTRAL_RING, drawnMountText, hideCadParts, ringColourOf, sameMount } from "./cadStandIns";
+  import { cadParts } from "../stores/cadParts.svelte";
   import { cameraTitle, isReplay } from "../board/types";
   import Icon from "../ui/Icon.svelte";
   import RobotImport from "./RobotImport.svelte";
@@ -665,14 +666,7 @@
   // its mount (within 1 mm and 1°: a mount set from the CAD): that camera stands there, its ring lit in the board's
   // state colour (the look of the LED state the board shows, `board.led.status` and `.states`). One with no board has
   // its ring in a neutral light.
-  let showCadParts = $state(false);
-  const NEUTRAL_RING = "#dfe4ea";
-  function sameMount(a: RigCam, b: RigCam): boolean {
-    if (a.x === null || a.y === null || a.z === null || b.x === null || b.y === null || b.z === null) return false;
-    if (Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) > 0.001) return false;
-    const near = (p: number | null, q: number | null) => p !== null && q !== null && Math.abs(((p - q + 540) % 360) - 180) <= 1;
-    return near(a.yawDeg, b.yawDeg) && near(a.pitchDeg, b.pitchDeg) && near(a.rollDeg, b.rollDeg);
-  }
+  const showCadParts = $derived(cadParts.shown);
   function boardOfCam(id: string): string | null {
     if (id.startsWith("rig:")) return fleetRig.entries.find((e) => `rig:${e.key}` === id)?.boardId ?? null;
     return boardId || null;
@@ -696,12 +690,7 @@
     const read = async () => {
       for (const id of list) {
         try {
-          const [status, states] = await Promise.all([
-            call<{ state?: string }>("board.led.status", { id }),
-            call<{ name: string; look: string }[]>("board.led.states", { id }),
-          ]);
-          const look = states.find((s) => s.name === status.state)?.look;
-          const colour = look ? (parseLook(look)?.colour ?? null) : null;
+          const colour = await ringColourOf(id);
           if (alive && ringColours[id] !== colour) ringColours = { ...ringColours, [id]: colour };
         } catch {
           if (alive && ringColours[id] !== null && ringColours[id] !== undefined) ringColours = { ...ringColours, [id]: null };
@@ -3376,26 +3365,8 @@
         // Each CAD camera's part (its node, or the one part of its name when the CAD's conversion named it only) is
         // hidden while our board stands in it.
         const applyCadParts = () => {
-          const model = robotChassisGroup.children[0];
-          const cams = robotModel?.cameras ?? [];
-          if (!model || model.name !== "robot-model" || cams.length === 0) {
-            cadPartsDrawn = "";
-            return;
-          }
-          const all: InstanceType<typeof THREE.Object3D>[] = [];
-          model.traverse((o) => all.push(o));
-          const clean = (s: string) => s.replace(/\s/g, "_").replace(/[[\].:/]/g, "");
-          const hidden: string[] = [];
-          for (const cam of cams) {
-            const byNode = cam.node === undefined ? undefined : all.find((o) => o.userData.gltfNode === cam.node);
-            const named = all.filter((o) => o.name === cam.name || o.name === clean(cam.name));
-            const part = byNode ?? (named.length === 1 ? named[0] : undefined);
-            if (!part) continue;
-            part.visible = showCadParts;
-            if (!showCadParts) hidden.push(cam.name);
-          }
-          cadPartsDrawn = showCadParts ? "shown" : hidden.join(",");
-          markDirty(true);
+          cadPartsDrawn = hideCadParts(robotChassisGroup.children[0], robotModel?.cameras ?? [], showCadParts);
+          if (cadPartsDrawn) markDirty(true);
         };
         applyCadPartsFn = applyCadParts;
         rebuildRobotChassisFn = rebuildRobotChassis;
@@ -3493,24 +3464,10 @@
                 mount.add(camModel);
               }
               if (standIn && !partsShown) {
-                // The mount as drawn, read back from the drawn transform (robot frame: x forward, y left, z up).
+                // The mount as drawn, read back from the drawn transform.
                 const look = new THREE.Vector3(0, 0, 1).applyQuaternion(mount.quaternion);
                 const top = new THREE.Vector3(0, 1, 0).applyQuaternion(mount.quaternion);
-                const d = [look.x, -look.z, look.y];
-                const u = [top.x, -top.z, top.y];
-                const flat = Math.hypot(d[0]!, d[1]!);
-                // The up a camera with no roll has: the robot's up, square to where it looks.
-                const level = [-d[0]! * d[2]!, -d[1]! * d[2]!, 1 - d[2]! * d[2]!];
-                const ln = Math.hypot(...level) || 1;
-                const l0 = level.map((v) => v / ln);
-                const cross = [l0[1]! * u[2]! - l0[2]! * u[1]!, l0[2]! * u[0]! - l0[0]! * u[2]!, l0[0]! * u[1]! - l0[1]! * u[0]!];
-                const rollRad = Math.atan2(cross[0]! * d[0]! + cross[1]! * d[1]! + cross[2]! * d[2]!, l0[0]! * u[0]! + l0[1]! * u[1]! + l0[2]! * u[2]!);
-                const r2d = (r: number) => ((r * 180) / Math.PI).toFixed(2);
-                const m = (v: number) => v.toFixed(4);
-                boards.push(
-                  `${standIn.name}=${m(mount.position.x)},${m(-mount.position.z)},${m(mount.position.y)},` +
-                    `${r2d(Math.atan2(d[1]!, d[0]!))},${r2d(Math.atan2(d[2]!, flat))},${r2d(rollRad)}@${standIn.ring}:${c.id}`,
-                );
+                boards.push(drawnMountText(standIn.name, mount.position, look, top, standIn.ring, c.id));
               }
 
               const outline = new THREE.LineSegments(
@@ -5326,7 +5283,7 @@
                 class="dock-pill"
                 class:on={showCadParts}
                 data-layer="cad-parts"
-                onclick={() => { showCadParts = !showCadParts; markDirtyFn?.(false); }}
+                onclick={() => { cadParts.shown = !cadParts.shown; markDirtyFn?.(false); }}
               >CAD cameras</button>
             {/if}
           </div>
