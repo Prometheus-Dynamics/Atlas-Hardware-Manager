@@ -56,6 +56,7 @@ pub mod image;
 pub mod imu_cal;
 mod lease;
 mod led;
+pub mod map;
 pub mod mcu;
 pub mod model;
 pub mod names;

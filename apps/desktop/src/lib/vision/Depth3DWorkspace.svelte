@@ -13,6 +13,7 @@
   import { onMount } from "svelte";
   import { loadThree, loadOrbitControls, loadStudioScene } from "../3d/load";
   import { call } from "../api/client";
+  import { BoardMesh, meshSummaryOf, type MeshSummary } from "./boardMesh";
   import { followBoardTopic } from "../api/live";
   import type { BoardCamera } from "../board/types";
   import { prefs } from "../stores/prefs.svelte";
@@ -537,6 +538,49 @@
   let meshMode = $state<MeshRenderMode>("solid");
   let voxelGrowMode = $state(false);
   let meshTriCount = $state(0);
+  /** The board's own mesh (a mapping run's), kept in pieces as it sends them. */
+  const boardMesh = new BoardMesh();
+  let boardMeshPieces = $state(0);
+  let meshPulling = false;
+  let meshRetryAtMs = 0;
+
+  /** Asks the board for the mesh pieces newer than those held, a page at a time, and draws them. */
+  async function pullBoardMesh(summary: MeshSummary, frameKind: DepthCoordFrame) {
+    const bid = boardId;
+    if (meshPulling || !bid || performance.now() < meshRetryAtMs) return;
+    let since = boardMesh.wants(summary);
+    if (since === null) return;
+    meshPulling = true;
+    try {
+      for (let page = 0; page < 64; page++) {
+        const answer = await call<unknown>("board.pipeline.mesh", { id: bid, since, max_bytes: 1 << 20 });
+        if (bid !== boardId) return;
+        const got = boardMesh.take(answer, since);
+        if (got === "done") break;
+        since = got === "again" ? 0 : boardMesh.held;
+      }
+      drawBoardMesh(frameKind);
+    } catch {
+      // Asked again with the next result after a short wait (the failed call is in the app's log).
+      meshRetryAtMs = performance.now() + 2000;
+    } finally {
+      meshPulling = false;
+    }
+  }
+
+  function drawBoardMesh(frameKind: DepthCoordFrame) {
+    boardMeshPieces = boardMesh.pieces.size;
+    if (meshMode === "off") return;
+    const { vertices, indices } = boardMesh.merged();
+    if (indices.length < 3) {
+      meshAcc.clear();
+      meshTriCount = 0;
+    } else {
+      meshTriCount = meshAcc.ingestBoardMesh(vertices, indices, frameKind, overlayColormap, nearClipM, farClipM);
+    }
+    uploadMeshFn?.(meshTriCount);
+    markDirtyFn?.();
+  }
   const voxelAcc = new VoxelMapAccumulator(MAX_CLOUD_PTS, 0.04);
   const meshAcc = new ProgressiveMeshAccumulator(96_000);
   const MAX_FEATURE_RAYS = 120;
@@ -922,7 +966,8 @@
         scratchFrameCol,
         scratchFrameDist,
       );
-      if (meshMode !== "off") {
+      // Where the board sends its own mesh, that is the one shown.
+      if (meshMode !== "off" && boardMesh.pieces.size === 0) {
         const tris = meshAcc.ingestDepthGrid(
           {
             gridBytes: scratchGridBytes,
@@ -1007,21 +1052,6 @@
       }
     }
 
-    // Optional board-published triangle mesh (`depth.mesh`: { vertices: number[], indices: number[] })
-    const dMesh = d.mesh as Record<string, unknown> | undefined;
-    if (dMesh && Array.isArray(dMesh.vertices) && Array.isArray(dMesh.indices) && dMesh.indices.length >= 3) {
-      const tris = meshAcc.ingestBoardMesh(
-        dMesh.vertices as number[],
-        dMesh.indices as number[],
-        frameKind,
-        overlayColormap,
-        nearClipM,
-        farClipM,
-      );
-      meshTriCount = tris;
-      uploadMeshFn?.(tris);
-    }
-
     lastFramePoints = count;
     if (count > 0) {
       // A heatmap from points needs the range it is coded in and the intrinsics that place them.
@@ -1083,20 +1113,9 @@
     keyframeCount = kfOut;
     uploadTrajFn?.(kfOut);
 
-    // Optional board-published reconstructed mesh (`map.mesh`: { vertices: number[], indices: number[] })
-    const mMesh = m.mesh as Record<string, unknown> | undefined;
-    if (mMesh && Array.isArray(mMesh.vertices) && Array.isArray(mMesh.indices) && mMesh.indices.length >= 3) {
-      const tris = meshAcc.ingestBoardMesh(
-        mMesh.vertices as number[],
-        mMesh.indices as number[],
-        frameKind,
-        overlayColormap,
-        nearClipM,
-        farClipM,
-      );
-      meshTriCount = tris;
-      uploadMeshFn?.(tris);
-    }
+    // The board's own mesh: the result says how far it has got, and what is newer is asked for (boardMesh.ts).
+    const meshSummary = meshSummaryOf(m.mesh);
+    if (meshSummary) void pullBoardMesh(meshSummary, frameKind);
 
     const mp = m.pose as Record<string, unknown> | undefined;
     if (mp && typeof mp === "object" && mp.valid !== false) {
@@ -1141,6 +1160,8 @@
     voxelAcc.clear();
     meshAcc.clear();
     meshTriCount = 0;
+    boardMesh.clear();
+    boardMeshPieces = 0;
     rawMapCount = 0;
     latestGrid = null;
     hasGridStream = false;
@@ -1189,6 +1210,13 @@
   // The map topic went quiet: drop its landmarks, keyframes, SLAM state and pose.
   function clearMapStream() {
     mapRxAtMs = 0;
+    if (boardMesh.pieces.size > 0) {
+      meshAcc.clear();
+      meshTriCount = 0;
+      uploadMeshFn?.(0);
+    }
+    boardMesh.clear();
+    boardMeshPieces = 0;
     hasMapStream = false;
     slamState = null;
     rawMapCount = 0;
@@ -2069,7 +2097,7 @@
   });
 </script>
 
-<section class="panel fill depth-ws" class:embedded style="min-height:0;overflow:hidden" data-workspace="depth3d" data-depth-view-active={viewMode} data-mesh-tris={meshTriCount}>
+<section class="panel fill depth-ws" class:embedded style="min-height:0;overflow:hidden" data-workspace="depth3d" data-depth-view-active={viewMode} data-mesh-tris={meshTriCount} data-board-mesh-pieces={boardMeshPieces}>
   <div class="ph depth-ph">
     {#if depthPointCount > 0 || mapLandmarkCount > 0 || hasGridStream}
       <span class="chip ok mono" data-depth-status="live">

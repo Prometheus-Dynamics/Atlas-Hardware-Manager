@@ -343,6 +343,8 @@ struct Active {
     tag_size_m: f64,
     /// The stream of the camera it runs on.
     camera: String,
+    /// The capture time of the newest frame when it started: a mapping run's map grows from it.
+    started_ns: u64,
 }
 
 /// A tag a run found in a frame: its middle and side in pixels, and where it is from the camera.
@@ -606,6 +608,7 @@ impl Journal {
                 .and_then(Value::as_f64)
                 .unwrap_or(0.1651),
             camera: stream_of(&text("socket", CALIBRATION_STREAM)),
+            started_ns: crate::calibration::newest_frame_ns(),
         };
         let additive = args
             .get("additive")
@@ -682,6 +685,14 @@ impl Journal {
             "run": Value::Null,
             "telemetry": Value::Null,
         })
+    }
+
+    /// The mapping run, if one runs: its id and how long it has run at `timestamp_ns`.
+    fn mapping_run(&self, timestamp_ns: u64) -> Option<(u64, u64)> {
+        self.active_runs
+            .iter()
+            .find(|run| run.graph.to_ascii_lowercase().contains("mapping"))
+            .map(|run| (run.run_id, timestamp_ns.saturating_sub(run.started_ns)))
     }
 
     /// `pipeline_detections`: the active pipeline's result for the newest camera frame (what the detections topic
@@ -889,35 +900,9 @@ impl Journal {
                 "points": [[0.0, 0.0, 1.4], [-0.3, 0.1, 1.8], [0.35, -0.1, 2.2]],
             });
         }
-        let has_map = self
-            .active_runs
-            .iter()
-            .any(|run| run.graph.to_ascii_lowercase().contains("mapping"));
-        if has_map {
-            // A mapping run's map, as `eidos:export.map_json` gives it: landmarks on three walls of a 3 x 2 m room
-            // ahead of the camera (optical: x right, y down, z forward) and the keyframes of a path that grows
-            // with time, so a view of it keeps changing.
-            let mut points = Vec::with_capacity(96);
-            for i in 0..32u32 {
-                let u = f64::from(i) / 31.0;
-                let y = 0.6 * (f64::from(i % 4) / 3.0) - 0.3;
-                points.push(json!([r(-1.5 + 3.0 * u), r(y), 3.0]));
-                points.push(json!([-1.5, r(y), r(1.0 + 2.0 * u)]));
-                points.push(json!([1.5, r(y), r(1.0 + 2.0 * u)]));
-            }
-            let steps = 2 + (timestamp_ns / 1_000_000_000) % 30;
-            let keyframes: Vec<Value> = (0..steps)
-                .map(|k| {
-                    let a = k as f64 * 0.2;
-                    json!({ "translation": [r(4.0 + 1.5 * a.cos()), r(4.0 + 1.5 * a.sin()), 0.0] })
-                })
-                .collect();
-            out["map"] = json!({
-                "camera": CALIBRATION_STREAM,
-                "state": "tracking",
-                "points": points,
-                "keyframes": keyframes,
-            });
+        if let Some((run_id, elapsed_ns)) = self.mapping_run(timestamp_ns) {
+            out["map"] =
+                crate::map::map_json(CALIBRATION_STREAM, elapsed_ns, width, height, run_id);
         }
         out
     }
@@ -1147,6 +1132,11 @@ impl Journal {
             "board.pipeline.activate" => self.activate(&args),
             "board.pipeline.heatmap" => Ok(self.heatmap(&args)),
             "board.pipeline.detections" => Ok(self.detections()),
+            // Not offered until the pinned API has it (HeliOS, landing): what the app is tested against is that.
+            "board.pipeline.mesh" => Ok(crate::map::mesh_page(
+                self.mapping_run(crate::calibration::newest_frame_ns()),
+                &args,
+            )),
             "board.pipeline.stop" => {
                 let target_name = args
                     .get("name")

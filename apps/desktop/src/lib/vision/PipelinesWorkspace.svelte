@@ -14,6 +14,8 @@
   import HelpTip from "../ui/HelpTip.svelte";
   import type { ResultTab } from "./ActivePipelinesBar.svelte";
   import MlOverlay, { hasLiveMlContent, type MlPayload } from "./MlOverlay.svelte";
+  import FeatureOverlay from "./FeatureOverlay.svelte";
+  import { FeatureTracks, featuresOf, type FeatureTrack } from "./featureTracks";
   import { call } from "../api/client";
   import { IS_WEB_MODE } from "../api/mode";
   import { inventory, topic } from "../stores/app.svelte";
@@ -1094,6 +1096,10 @@
   let liveDetectionsOf = $state("");
   /** The frame size the board reported with its last detections; null until it does. */
   let liveFrameSize = $state<{ w: number; h: number } | null>(null);
+  /** A mapping run's followed points on its camera's picture (`map.features`), with their trails. */
+  const featureTracks = new FeatureTracks();
+  let liveFeatures = $state<FeatureTrack[] | null>(null);
+  let featureFrame = $state<{ w: number; h: number } | null>(null);
   const patchTimers = new Map<string, number>();
   const dirtyTextParams = new Set<string>();
 
@@ -1975,6 +1981,8 @@
     liveMlPayload = null;
     lastResultAtMs = 0;
     depthSourceCamera = null;
+    featureTracks.clear();
+    liveFeatures = null;
   }
 
   /** Tags and the rate go once the topic has been silent for a while. */
@@ -1983,6 +1991,8 @@
     liveBoardDetections = null;
     resultRate = null;
     resultTimes = [];
+    featureTracks.clear();
+    liveFeatures = null;
   }
 
   function showResult(r: Result, shot: Shot | null) {
@@ -2040,6 +2050,17 @@
     }
     if (sample.depth && typeof sample.depth === "object" && typeof sample.depth.camera === "string" && sample.depth.camera.trim()) {
       depthSourceCamera = sample.depth.camera.trim();
+    }
+    const followed =
+      isSelectedDepthPipe && sample.active === true && sample.map && typeof sample.map === "object"
+        ? featuresOf((sample.map as Record<string, unknown>).features)
+        : null;
+    const fw = Number(sample.frame_width);
+    const fh = Number(sample.frame_height);
+    if (followed !== null && fw > 0 && fh > 0) {
+      liveFeatures = featureTracks.take(followed);
+      featureFrame = { w: fw, h: fh };
+      lastResultAtMs = performance.now();
     }
     const rawMl = sample.ml && typeof sample.ml === "object" ? (sample.ml as MlPayload) : null;
     liveMlPayload = sample.active !== false && hasLiveMlContent(rawMl) ? rawMl : null;
@@ -5059,6 +5080,9 @@
             {#if showOverlay && mlMatchesActivePreview}
               <MlOverlay ml={liveMlPayload} camera={activeCamera} />
             {/if}
+            {#if showOverlay && isSelectedDepthPipe && liveFeatures && featureFrame}
+              <FeatureOverlay tracks={liveFeatures} frame={featureFrame} />
+            {/if}
             {#if showOverlay && depthStreamLive}
               <div class="depth-tint-ov" aria-hidden="true"></div>
             {/if}
@@ -5971,6 +5995,9 @@
                     {/if}
                     {#if showOverlay && mlMatchesActivePreview}
                       <MlOverlay ml={liveMlPayload} camera={activeCamera} compact={!previewExpanded && floatW < 460} />
+                    {/if}
+                    {#if showOverlay && isSelectedDepthPipe && liveFeatures && featureFrame}
+                      <FeatureOverlay tracks={liveFeatures} frame={featureFrame} compact={!previewExpanded && floatW < 460} />
                     {/if}
                   </div>
 
