@@ -16,7 +16,7 @@ test("the page's own SHA-256 is SHA-256", () => {
 async function openBoardPage(page: Page, bridge: Bridge) {
   await page.goto(bridge.url);
   await demoSettled(page);
-  await bridge.call("sim.node", { helios: true });
+  await bridge.call("sim.node", { helios: true, styx: true });
   await page.addInitScript((id) => {
     (window as any).__ATLAS_WEB__ = true;
     (window as any).asked = [];
@@ -71,6 +71,14 @@ test("a board's own page has its add-ons, and works them", async ({ page, bridge
   await expect(state("every-part")).toHaveAttribute("data-addon-state", "stopped", SETTLE);
   await page.locator("[data-addon-enable]").click();
   await expect(state("every-part")).toHaveAttribute("data-addon-state", "running", SETTLE);
+
+  // A camera given to it and taken back.
+  const camera = page.locator('[data-addon-camera="lemnos:cam0"]');
+  const holder = camera.locator("[data-addon-camera-holder]");
+  await camera.getByRole("button", { name: "Give to Every part" }).click(SETTLE);
+  await expect(holder).toHaveText("Every part", SETTLE);
+  await camera.getByRole("button", { name: "Take back" }).click();
+  await expect(holder).toHaveText("No one", SETTLE);
 
   // A change nobody here asked for.
   await bridge.call("board.addon.disable", { id: DEMO.running.id, name: "keys-only" });

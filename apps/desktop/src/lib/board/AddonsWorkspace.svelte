@@ -14,6 +14,8 @@
   import StudioControl from "../ui/StudioControl.svelte";
   import AddonIcon, { type IconRef } from "./AddonIcon.svelte";
   import AddonPage from "./AddonPage.svelte";
+  import type { BoardCamera } from "./types";
+  import { styxCameraId, styxListEntries } from "../vision/cameraStream";
 
   type Interface = { name: string; range: string; offered?: string | null; met: boolean };
   type Claim = { name: string; kind: string; value?: unknown; met: boolean; holder?: string | null };
@@ -33,6 +35,10 @@
     warnings?: string[];
     icon?: IconRef;
     icon_dark?: IconRef;
+    /** The account its program runs as; none: it runs no program. */
+    account?: string | null;
+    /** The cameras it was given, by Styx's id; absent on a board that gives none. */
+    cameras?: string[];
   };
   type Decl = { name: string; args: { name: string; type: string; default?: unknown }[]; ok: string; policy: string };
   type Described = { name: string; page_kind: string; page?: Record<string, unknown> | null; page_sha256?: string | null; calls?: Decl[]; url?: string | null };
@@ -51,7 +57,7 @@
   type Setting = { declared: Declared; value?: unknown };
   type Progress = { file: string; phase: string; sent: number; total: number };
 
-  let { boardId, online }: { boardId: string; online: boolean } = $props();
+  let { boardId, online, cameras = [] }: { boardId: string; online: boolean; cameras?: BoardCamera[] } = $props();
 
   const STATE_WORDS: Record<string, string> = {
     running: "Running",
@@ -161,6 +167,7 @@
     said = null;
     settingError = {};
     claimError = {};
+    cameraError = {};
   }
 
   async function act(what: string, run: () => Promise<unknown>, done: string) {
@@ -230,6 +237,79 @@
       logUiError("board.addon.claims.set", e);
     } finally {
       await loadList();
+    }
+  }
+
+  // ── Cameras: which add-on was given each (`addon.list`), and who Styx says holds it now (`styx.list` `claimed_by`) ──
+  /** Who holds each camera, by Styx's id: null where nobody does, undefined where Styx does not say. */
+  let holders = $state<Record<string, string | null | undefined> | null>(null);
+  let camerasError = $state("");
+  let cameraBusy = $state("");
+  let cameraError = $state<Record<string, string>>({});
+  const takesCameras = $derived(Array.isArray(item?.cameras) && !!item?.account);
+  /** The board's cameras, and any the add-on was given that is not there now. */
+  const cameraIds = $derived([
+    ...new Set([...Object.keys(holders ?? {}), ...(holders === null ? [] : (item?.cameras ?? []))]),
+  ]);
+  const cameraName = (id: string) => cameras.find((c) => styxCameraId(c) === id)?.name ?? id;
+  const titleOf = (name: string) => list?.find((i) => i.name === name)?.title || name;
+  function heldBy(id: string): string {
+    const by = holders?.[id];
+    if (by) return titleOf(by);
+    const given = list?.find((i) => i.cameras?.includes(id));
+    if (given) return `Given to ${given.title || given.name}, not held`;
+    return by === null ? "No one" : "—";
+  }
+
+  async function readCameras() {
+    const bid = boardId;
+    try {
+      const said = JSON.parse(await call<string>("board.action", { id: bid, action: "styx.list" }));
+      if (bid !== boardId) return;
+      holders = Object.fromEntries(
+        styxListEntries(said).map((c) => [String(c.id), c.claimed_by as string | null | undefined]),
+      );
+      camerasError = "";
+    } catch (e) {
+      if (bid !== boardId) return;
+      holders = null;
+      camerasError = e instanceof Error ? e.message : String(e);
+      logUiError("styx.list", e);
+    }
+  }
+
+  $effect(() => {
+    if (!online || !takesCameras) return;
+    void boardId;
+    let timer = 0;
+    let shown = true;
+    const read = async () => {
+      await readCameras();
+      if (shown) timer = window.setTimeout(read, 1000);
+    };
+    untrack(() => void read());
+    return () => {
+      shown = false;
+      clearTimeout(timer);
+      holders = null;
+      camerasError = "";
+    };
+  });
+
+  async function setCamera(addon: Item, id: string, give: boolean) {
+    const { [id]: _gone, ...rest } = cameraError;
+    cameraError = rest;
+    cameraBusy = id;
+    const others = (addon.cameras ?? []).filter((c) => c !== id);
+    breadcrumb(`add-on ${addon.name}: ${give ? "give" : "take back"} ${id}`);
+    try {
+      await call("board.addon.cameras.set", { id: boardId, name: addon.name, cameras: give ? [...others, id] : others });
+    } catch (e) {
+      cameraError = { ...cameraError, [id]: e instanceof Error ? e.message : String(e) };
+      logUiError("board.addon.cameras.set", e);
+    } finally {
+      await loadList();
+      cameraBusy = "";
     }
   }
 
@@ -448,6 +528,38 @@
               {/each}
             </div>
           {/if}
+          {#if takesCameras}
+            <div class="tbl aw-claims" data-addon-cameras>
+              <div class="tr h aw-camera"><span>Camera</span><span>Held by</span><span></span></div>
+              {#if camerasError}
+                <Notice tone="err" text={camerasError} dismissible={false} />
+              {:else if holders && cameraIds.length === 0}
+                <div class="aw-empty">No cameras on this board.</div>
+              {/if}
+              {#each cameraIds as id (id)}
+                {@const given = (item.cameras ?? []).includes(id)}
+                <div class="tr aw-camera" data-addon-camera={id}>
+                  <span>{cameraName(id)}</span>
+                  <span data-addon-camera-holder>{online ? heldBy(id) : "—"}</span>
+                  <span class="aw-claim-change">
+                    <button
+                      type="button"
+                      class="btn sm"
+                      data-addon-camera-set={given ? "take" : "give"}
+                      disabled={!online || cameraBusy !== ""}
+                      onclick={() => setCamera(item, id, !given)}>{given ? "Take back" : `Give to ${item.title || item.name}`}</button
+                    >
+                  </span>
+                </div>
+                {#if cameraError[id]}
+                  <span data-addon-camera-error><Notice tone="err" text={cameraError[id]!} dismissible={false} /></span>
+                {/if}
+              {/each}
+              {#if cameraIds.length > 0}
+                <div class="aw-empty">While an add-on holds a camera, only it can change the camera's settings.</div>
+              {/if}
+            </div>
+          {/if}
           {#if (settings[item.name] ?? []).length > 0}
             <div class="aw-settings" data-addon-settings>
               {#each settings[item.name] ?? [] as s (s.declared.key)}
@@ -655,6 +767,10 @@
   }
   .aw-claim {
     grid-template-columns: minmax(0, 1fr) 64px minmax(0, 1.2fr) minmax(0, 1.2fr);
+    padding: 0 6px;
+  }
+  .aw-camera {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.2fr);
     padding: 0 6px;
   }
   .aw-claim-change {

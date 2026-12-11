@@ -273,6 +273,8 @@ pub struct SimNode {
     proxy: Option<JoinHandle<()>>,
     /// The simulated Styx, while one runs (see [`SimNode::start_styx`]).
     styx: Mutex<Option<crate::styx::SimStyx>>,
+    /// The cameras the simulated add-ons hold, which Styx gives to nobody else.
+    claims: crate::styx::Claims,
     /// The simulated helios-api, while one runs (see [`SimNode::start_helios`]).
     helios: Mutex<Option<crate::helios::SimHelios>>,
     /// The directory given by [`SimNode::start_owned`], removed after the node stops (declared last).
@@ -474,6 +476,7 @@ impl SimNode {
             node: Some(node),
             proxy: Some(proxy),
             styx: Mutex::new(None),
+            claims: crate::styx::Claims::default(),
             helios: Mutex::new(None),
             owned: None,
         })
@@ -584,7 +587,10 @@ impl SimNode {
     pub fn start_styx(&self) -> Result<(), String> {
         let mut styx = lock(&self.styx);
         if styx.is_none() {
-            *styx = Some(crate::styx::SimStyx::start(self.board.socket())?);
+            *styx = Some(crate::styx::SimStyx::start(
+                self.board.socket(),
+                Arc::clone(&self.claims),
+            )?);
         }
         Ok(())
     }
@@ -643,6 +649,7 @@ impl SimNode {
                 self.board.socket(),
                 &board_id,
                 nodes,
+                Arc::clone(&self.claims),
             )?);
         }
         Ok(())

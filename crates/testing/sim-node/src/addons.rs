@@ -45,9 +45,11 @@ pub const CAMERAS: [&str; 2] = ["cam0", "cam1"];
 /// The board's family, as its add-on facts give it.
 const FAMILY: &str = "sim";
 const ARCH: &str = "aarch64";
+/// The uid and gid every add-on account has here.
+const ACCOUNT: (u32, u32) = (60_001, 60_001);
 
 /// The calls of the add-on manager that change something: after one, the providers follow the list.
-const CHANGES: [&str; 7] = [
+const CHANGES: [&str; 8] = [
     "addon.install",
     "addon.enable",
     "addon.disable",
@@ -55,6 +57,7 @@ const CHANGES: [&str; 7] = [
     "addon.rollback",
     "addon.claims.set",
     "addon.settings.set",
+    "addon.cameras.set",
 ];
 
 /// The board API's version, as HeliOS's `api/board.toml` at the pin says it (`interface`): the board offers that.
@@ -86,14 +89,6 @@ impl System for SimSystem {
     fn remove_units(&self, units: &[String]) -> Result<(), String> {
         self.stop(units)
     }
-    fn start(&self, units: &[String]) -> Result<(), String> {
-        let mut failed = self.failed.borrow_mut();
-        for unit in units {
-            failed.remove(unit);
-        }
-        self.active.borrow_mut().extend(units.iter().cloned());
-        Ok(())
-    }
     fn stop(&self, units: &[String]) -> Result<(), String> {
         let mut active = self.active.borrow_mut();
         for unit in units {
@@ -101,8 +96,13 @@ impl System for SimSystem {
         }
         Ok(())
     }
-    fn restart(&self, units: &[String]) -> Result<(), String> {
-        self.start(units)
+    fn restart(&self, units: &[String], _: bool) -> Result<(), String> {
+        let mut failed = self.failed.borrow_mut();
+        for unit in units {
+            failed.remove(unit);
+        }
+        self.active.borrow_mut().extend(units.iter().cloned());
+        Ok(())
     }
     fn signal_hup(&self, _: &[String]) -> Result<(), String> {
         Ok(())
@@ -144,7 +144,7 @@ impl System for SimSystem {
         CAMERAS.iter().map(|c| (*c).to_owned()).collect()
     }
     fn account_ids(&self, _: &str, _: &str) -> Option<(u32, u32)> {
-        None
+        Some(ACCOUNT)
     }
     fn chown(&self, _: &Path, _: u32, _: u32) -> Result<(), String> {
         Ok(())
@@ -529,6 +529,16 @@ impl SimAddons {
             self.follow();
         }
         answer
+    }
+
+    /// The cameras the enabled add-ons hold, by Styx's id, and the add-on each is held for: what helios-addond claims
+    /// of Styx.
+    #[must_use]
+    pub fn held_cameras(&self) -> BTreeMap<String, String> {
+        let held = self.store.held_cameras();
+        held.into_iter()
+            .map(|(camera, holder)| (camera, holder.name))
+            .collect()
     }
 
     /// Makes add-on `name`'s running units fail, as a program that keeps crashing does: nobody asked, so only the

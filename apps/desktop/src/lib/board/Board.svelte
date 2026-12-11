@@ -2252,7 +2252,7 @@
         onNavigate={(ws: LegacyWorkspace) => selectWorkspace(ws)}
       />
     {:else if workspace === "addons"}
-      <AddonsWorkspace boardId={id} {online} />
+      <AddonsWorkspace boardId={id} {online} {cameras} />
     {:else if workspace === "cameras"}
       <Lazy load={loadCameras} boardId={id} {online} {cameras} actions={board?.actions ?? []} appUrl={webUiUrl} onNavigate={(ws: LegacyWorkspace) => selectWorkspace(ws)} />
     {:else if workspace === "hardware"}

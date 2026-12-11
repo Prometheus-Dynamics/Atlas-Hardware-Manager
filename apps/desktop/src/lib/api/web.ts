@@ -25,7 +25,7 @@ export async function askBoard(ask: Ask, say: (update: Update) => void, name: st
     case "board.addon.install":
       return install(ask, say, args.id);
   }
-  return ask(name.startsWith("board.addon.") ? name.slice("board.".length) : name, args);
+  return ask(name.replace(/^board\.(?=addon\.|calibration\.|camera\.mount\.)/, ""), args);
 }
 
 async function install(ask: Ask, say: (update: Update) => void, id: string) {

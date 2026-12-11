@@ -299,3 +299,23 @@ test("Tag Space ground reference Y stays strictly invariant at 0 across vertical
     expect(tagSpaceGroundY(robotThreeY)).toBe(0);
   }
 });
+
+// The names a real board gives them (2026-12-10): a result names its camera by the frame socket, Styx lists it by id.
+test("a board's result is matched to the camera Styx lists, whichever of its names it uses", () => {
+  const camera = (id: string): SolverRigCam => ({ ...RAZE_CAM, id, styxId: id });
+  const from = (name: string, cams: SolverRigCam[]) =>
+    solveDetectionSample(
+      { camera: name, family: "apriltag_36h11", detections: [{ id: 1 }], poses: [{ id: 1, translation: [0, 0, 1.5], quat: [1, 0, 0, 0] }] },
+      cams,
+      [TAG_1],
+      { x: 0, y: 0 },
+    );
+  const cams = [camera("usb:xhci-hcd.1-1"), camera("lemnos:cam0-sensor")];
+  const csi = from("lemnos_cam0-sensor-b46698758b984a67.isp1", cams);
+  expect(csi.hasPose).toBe(true);
+  expect(csi.detections[0]!.camId).toBe("lemnos:cam0-sensor");
+  expect(from("usb_xhci-hcd_1-1-a8ed50fef68b1d78", cams).detections[0]!.camId).toBe("usb:xhci-hcd.1-1");
+  // A camera nobody listed places nothing, and neither does one linked from another board.
+  expect(from("lemnos_cam1-sensor-0011223344556677.isp1", cams).hasPose).toBe(false);
+  expect(from("lemnos_cam0-sensor-b46698758b984a67.isp1", [{ ...RAZE_CAM, id: "rig:b:cam0", styxId: "lemnos:cam0-sensor" }]).hasPose).toBe(false);
+});

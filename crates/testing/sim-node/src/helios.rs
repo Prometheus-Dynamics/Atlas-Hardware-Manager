@@ -54,7 +54,7 @@ use serde_json::{Value, json};
 /// The program name it connects as (a board's is `helios-api`).
 pub const PROGRAM: &str = "helios-api";
 /// The calls it offers.
-pub const CALLS: [&str; 51] = [
+pub const CALLS: [&str; 52] = [
     "board.journal",
     "board.journal.units",
     "board.software.restart",
@@ -104,6 +104,7 @@ pub const CALLS: [&str; 51] = [
     "addon.settings.set",
     "addon.claims.get",
     "addon.claims.set",
+    "addon.cameras.set",
     "addon.nt4.set",
     "board.diagnostics.capture",
     "board.diagnostics.fetch",
@@ -1018,9 +1019,18 @@ impl Journal {
             }
             // A board with a catalog runs daedalusd: its stored pipelines and the running one.
             "board.pipeline.list" if self.daedalus() => {
+                let pipelines: Vec<Value> = GRAPHS
+                    .iter()
+                    .enumerate()
+                    .map(|(at, graph)| {
+                        let running = self.active_runs.iter().any(|run| run.graph == *graph);
+                        json!({ "id": at + 1, "name": graph, "preset": Value::Null, "running": running })
+                    })
+                    .collect();
                 let mut out = json!({
                     "available": true,
                     "graphs": GRAPHS,
+                    "pipelines": pipelines,
                     "runs": self.active_runs.iter().map(Active::json).collect::<Vec<_>>(),
                     "active": self.active_runs.last().map(Active::json),
                 });
@@ -1032,6 +1042,7 @@ impl Journal {
             "board.pipeline.list" => Ok(json!({
                 "available": false,
                 "reason": NO_PIPELINES,
+                "pipelines": [],
                 "active": Value::Null,
             })),
             "board.pipeline.catalog" => Ok(self.catalog_page(&args)),
@@ -1124,11 +1135,11 @@ impl SimHelios {
     ///
     /// If it cannot connect, register its actions or write its record.
     pub fn start(socket: &std::path::Path, board_id: &str) -> Result<Self, String> {
-        Self::start_with_catalog(socket, board_id, 0)
+        Self::start_with_catalog(socket, board_id, 0, crate::styx::Claims::default())
     }
 
     /// As [`SimHelios::start`], with a pipeline catalog of `nodes` nodes (`sim.op_01`, ...), paged
-    /// [`CATALOG_PER_PAGE`] at a time.
+    /// [`CATALOG_PER_PAGE`] at a time. The cameras its add-ons hold are claimed in `claims`.
     ///
     /// # Errors
     ///
@@ -1137,6 +1148,7 @@ impl SimHelios {
         socket: &std::path::Path,
         board_id: &str,
         nodes: usize,
+        claims: crate::styx::Claims,
     ) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
@@ -1170,6 +1182,7 @@ impl SimHelios {
                     nodes,
                     served_imu,
                     served_diagnostics,
+                    claims,
                 ) {
                     Ok(mut served) => {
                         let _ = ready_tx.send(Ok(()));
@@ -1308,6 +1321,8 @@ struct Served {
     /// The add-on list last published on `addons`, and when the list was last read.
     addons_said: Value,
     addons_looked: Instant,
+    /// The cameras the add-ons hold, as the simulated Styx gives them.
+    claims: crate::styx::Claims,
     /// The diagnostics capture, HeliOS's own code on the simulated board's folders.
     diagnostics: crate::diagnostics::SimDiagnostics,
 }
@@ -1320,6 +1335,7 @@ impl Served {
         nodes: usize,
         imu: Arc<Mutex<crate::imu_cal::ImuCal>>,
         diagnostics: Arc<crate::diagnostics::Faults>,
+        claims: crate::styx::Claims,
     ) -> Result<Self, String> {
         let orion = Orion::connect(&Address::Local(socket.to_path_buf()), PROGRAM)
             .map_err(|e| e.to_string())?;
@@ -1380,6 +1396,7 @@ impl Served {
             addons,
             addons_said: Value::Null,
             addons_looked: Instant::now(),
+            claims,
             requests: requests.expect("CALLS is not empty"),
             journal: Journal {
                 catalog: catalog_nodes(nodes),
@@ -1531,6 +1548,10 @@ impl Served {
     /// Publishes the add-on list on `addons` when it differs from the last one published, as helios-api's watcher.
     fn say_addons(&mut self) {
         self.addons_looked = Instant::now();
+        *self
+            .claims
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = self.addons.held_cameras();
         let Ok(list) = self.addons.call("addon.list", &json!({})) else {
             return;
         };

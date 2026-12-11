@@ -469,3 +469,78 @@ test("an add-on the board starts late says so and why, and can be started now", 
   await expect.poll(() => asked).toBe("keys-only");
   await app.unrouteAll({ behavior: "ignoreErrors" });
 });
+
+// ── Cameras: what an add-on is given, and who holds each. The simulated Styx claims a camera for the add-on that was
+// given it, as a board's does.
+const camera = (app: Page, id: string) => entry(app).locator(`[data-addon-camera="${id}"]`);
+const holder = (app: Page, id: string) => camera(app, id).locator("[data-addon-camera-holder]");
+
+test("a camera is given to an add-on, taken by another and taken back, as the board says", async ({ app, bridge }) => {
+  await bridge.call("sim.node", { styx: true });
+  await openAddons(app, bridge);
+  await choose(app, "keys-only");
+  await expect(entry(app).locator("[data-addon-camera]")).toHaveCount(2, SETTLE);
+  await expect(holder(app, "lemnos:cam0")).toHaveText("No one");
+  await camera(app, "lemnos:cam0").getByRole("button", { name: "Give to Keys only" }).click();
+  await expect(holder(app, "lemnos:cam0")).toHaveText("Keys only", SETTLE);
+  await expect(holder(app, "lemnos:cam1")).toHaveText("No one");
+  // It is the add-on's now: nobody else changes it.
+  const set = { id: BOARD.id, action: "styx.set_control", args: '{"camera":"lemnos:cam0","name":"exposure","value":6000}' };
+  await expect(bridge.call("board.action", set)).rejects.toThrow(/claimed by keys-only/);
+
+  // A second camera as well, then the first moves to another add-on: the first add-on keeps the second.
+  await camera(app, "lemnos:cam1").locator("button").click();
+  await expect(holder(app, "lemnos:cam1")).toHaveText("Keys only", SETTLE);
+  await choose(app, "every-part");
+  await expect(holder(app, "lemnos:cam0")).toHaveText("Keys only");
+  await camera(app, "lemnos:cam0").getByRole("button", { name: "Give to Every part" }).click();
+  await expect(holder(app, "lemnos:cam0")).toHaveText("Every part", SETTLE);
+  await expect(holder(app, "lemnos:cam1")).toHaveText("Keys only");
+
+  // Stopped, an add-on holds nothing; what it was given stays its own.
+  await app.locator("[data-addon-disable]").click();
+  await expect(holder(app, "lemnos:cam0")).toHaveText("Given to Every part, not held", SETTLE);
+  await camera(app, "lemnos:cam0").getByRole("button", { name: "Take back" }).click();
+  await expect(holder(app, "lemnos:cam0")).toHaveText("No one", SETTLE);
+  await bridge.call("board.action", set);
+  await expectNoOverflow(app);
+});
+
+test("a camera the board does not give, or does not answer about, says so and changes nothing", async ({ app, bridge }) => {
+  await bridge.call("sim.node", { styx: true });
+  await openAddons(app, bridge);
+  await choose(app, "keys-only");
+  await expect(holder(app, "lemnos:cam0")).toHaveText("No one", SETTLE);
+  let answer = () => {};
+  let error = "";
+  await app.route("**/call", async (route) => {
+    const { name } = route.request().postDataJSON();
+    if (name !== "board.addon.cameras.set") return route.continue();
+    if (error === "") await new Promise<void>((done) => (answer = done));
+    await route.fulfill({ json: { error: error || "the board did not answer" } });
+  });
+  const give = camera(app, "lemnos:cam0").getByRole("button", { name: "Give to Keys only" });
+  const fault = entry(app).locator("[data-addon-camera-error]");
+
+  // Asked and not answered yet: it waits, and shows nothing as given.
+  await give.click();
+  await expect(give).toBeDisabled();
+  await expect(holder(app, "lemnos:cam0")).toHaveText("No one");
+  answer();
+  await expect(fault).toContainText("the board did not answer", SETTLE);
+  await expect(give).toBeEnabled();
+
+  error = "keys-only runs no program to hold a camera";
+  await give.click();
+  await expect(fault).toContainText(error, SETTLE);
+  await expect(holder(app, "lemnos:cam0")).toHaveText("No one");
+  await app.unrouteAll({ behavior: "ignoreErrors" });
+  await give.click();
+  await expect(holder(app, "lemnos:cam0")).toHaveText("Keys only", SETTLE);
+  await expect(fault).toHaveCount(0);
+
+  // Styx gone: who holds what is not said.
+  await bridge.call("sim.node", { styx: false });
+  await expect(entry(app).locator("[data-addon-cameras] .notice-body")).toBeVisible(SETTLE);
+  await expect(entry(app).locator("[data-addon-camera]")).toHaveCount(0);
+});

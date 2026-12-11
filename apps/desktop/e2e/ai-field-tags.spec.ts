@@ -1,3 +1,4 @@
+import { mountTransform } from "../src/lib/vision/calibrationMath";
 import { DEMO, SETTLE, demoSettled, expect, test } from "./bridge";
 
 // Reported: "with an AI pipeline enabled, the tags on the 3D field disappear". The field's host carries how many
@@ -27,4 +28,20 @@ test("the 3D field keeps drawing every field tag while an AI pipeline runs", asy
   await app.locator('[data-results-mode="field"]').click();
   await expect(app.getByText(/^AI \d+ cls$/).first()).toBeVisible(SETTLE);
   await expect(host).toHaveAttribute("data-tags-shown", before!);
+});
+
+test("the 3D field places the robot from the board's own tags, through the camera's mount", async ({ app, bridge }) => {
+  await demoSettled(app);
+  const id = DEMO.running.id;
+  // Tag 1 of the field, 2 m ahead of the camera.
+  await bridge.call("sim.node", { helios_catalog: 3, styx: true, tag_at: [1, 2] });
+  await expect
+    .poll(async () => ((await bridge.call("board.helios.offers", { id })) as { calls: string[] }).calls, SETTLE)
+    .toContain("board.pipeline.activate");
+  const transform = mountTransform({ forward: 0.3, left: 0, up: 0.5, turn: 0, tilt: 0, roll: 0 });
+  await bridge.call("board.camera.mount.set", { id, camera: "lemnos:cam0", transform });
+  await bridge.call("board.pipeline.activate", { id, name: "sim-apriltag" });
+  await app.locator("aside.side").getByText(DEMO.running.name, { exact: true }).click();
+  await app.locator('[data-ws="results"]').click();
+  await expect(app.locator('[data-workspace="field"] [data-loc-status="live"]')).toContainText(/X \d+\.\d+m · Y \d+\.\d+m/, SETTLE);
 });

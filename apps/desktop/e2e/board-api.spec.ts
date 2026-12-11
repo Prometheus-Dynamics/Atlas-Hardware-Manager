@@ -150,7 +150,23 @@ test("Pipelines lists the board's stored pipelines, and an activated one shows i
   const overlay = workspace.locator("[data-pipeline-preview-pane] .annot-svg");
   await expect(overlay).toHaveAttribute("viewBox", "0 0 160 120", SETTLE);
   await expect(overlay.locator("polygon")).toHaveCount(1);
+  // The board lists its pipelines by name only: that the result is a tag is the result's own word (its family).
+  await expect(overlay.locator("[data-detection]")).toHaveAttribute("data-detection", "tag");
+  await expect(overlay.locator("polygon")).toHaveAttribute("stroke", "#10b981");
   await expectNoOverflow(app);
+
+  // Results of another kind, with no family, are not drawn as tags.
+  await app.route("**/updates?*", async (route) => {
+    const reply = await (await route.fetch()).json();
+    for (const { data } of reply.updates ?? []) {
+      if (!data?.detections?.length) continue;
+      data.family = null;
+      for (const d of data.detections) delete d.family;
+    }
+    await route.fulfill({ json: reply });
+  });
+  await expect(overlay.locator('[data-detection="other"] polygon')).toHaveAttribute("stroke", "#f59e0b", SETTLE);
+  await app.unrouteAll({ behavior: "ignoreErrors" });
 });
 
 // While results go from none to many and back (the simulated pipeline's tags cycle 0..4, one step a second), nothing

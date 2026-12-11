@@ -24,6 +24,7 @@
 //! It is a test aid for the app's camera pages; nothing here stands for a board's behaviour
 //! beyond these shapes.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -34,6 +35,10 @@ use orion::fields;
 use orion::topics::{FieldId, OnSubscribe, Publisher, SampleTime, TopicDecl};
 use orion::{Address, Orion};
 use serde_json::{Value, json};
+
+/// The cameras claimed for an add-on, by id, and the add-on's name: only it may change that camera (Styx
+/// `crates/out/service/src/claims.rs`), and the camera's `claimed_by` names it.
+pub type Claims = Arc<Mutex<BTreeMap<String, String>>>;
 
 /// The program name the simulated Styx connects as (a board's is `styx-orion-bridge`).
 pub const PROGRAM: &str = "styx-orion-bridge";
@@ -520,11 +525,13 @@ fn invalid(why: impl std::fmt::Display) -> Refusal {
 #[derive(Debug)]
 struct Styx {
     cameras: Vec<Camera>,
+    claims: Claims,
 }
 
 impl Styx {
-    fn new() -> Self {
+    fn new(claims: Claims) -> Self {
         Self {
+            claims,
             // Preview topics named as Styx names them by default, `styx.<camera id>.preview` (Styx
             // crates/out/service/src/config.rs:581), as a real board publishes them (Raze #2 on
             // helios-raze dev.1129: `styx.lemnos:cam0-sensor.preview`).
@@ -549,8 +556,20 @@ impl Styx {
             })
     }
 
+    fn claimed_by(&self, camera: &str) -> Option<String> {
+        self.claims
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(camera)
+            .cloned()
+    }
+
     fn listing(&self) -> Value {
-        Value::Array(self.cameras.iter().map(Camera::summary).collect())
+        let mut listing: Vec<Value> = self.cameras.iter().map(Camera::summary).collect();
+        for camera in &mut listing {
+            camera["claimed_by"] = json!(self.claimed_by(camera["id"].as_str().unwrap_or("")));
+        }
+        Value::Array(listing)
     }
 
     /// Answers one run: its output, or how it was refused.
@@ -571,6 +590,13 @@ impl Styx {
             }
             "styx.controls" => Ok(self.camera(&args)?.controls()),
             "styx.set_control" => {
+                if let Some(by) = self.claimed_by(args["camera"].as_str().unwrap_or("")) {
+                    return Err(service(
+                        Outcome::Rejected,
+                        code::SERVICE,
+                        format!("claimed by {by}"),
+                    ));
+                }
                 let camera = self.camera(&args)?;
                 set_control(camera, &args)?;
                 camera.controls_seq += 1;
@@ -921,7 +947,7 @@ impl SimStyx {
     /// # Errors
     ///
     /// If it cannot connect, or the comm core refuses an action or topic.
-    pub fn start(socket: &std::path::Path) -> Result<Self, String> {
+    pub fn start(socket: &std::path::Path, claims: Claims) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let socket = socket.to_path_buf();
@@ -932,15 +958,17 @@ impl SimStyx {
         let faults = Arc::clone(&fault);
         let thread = std::thread::Builder::new()
             .name("sim-styx".into())
-            .spawn(move || match Served::open(&socket, counts, faults) {
-                Ok(mut served) => {
-                    let _ = ready_tx.send(Ok(()));
-                    served.run(&flag);
-                }
-                Err(error) => {
-                    let _ = ready_tx.send(Err(error));
-                }
-            })
+            .spawn(
+                move || match Served::open(&socket, counts, faults, claims) {
+                    Ok(mut served) => {
+                        let _ = ready_tx.send(Ok(()));
+                        served.run(&flag);
+                    }
+                    Err(error) => {
+                        let _ = ready_tx.send(Err(error));
+                    }
+                },
+            )
             .map_err(|error| error.to_string())?;
         ready_rx
             .recv_timeout(crate::DEADLINE)
@@ -1001,6 +1029,7 @@ impl Served {
         socket: &std::path::Path,
         subscribers: Arc<Mutex<Vec<u32>>>,
         fault: Arc<Mutex<Fault>>,
+        claims: Claims,
     ) -> Result<Self, String> {
         let orion = Orion::connect(&Address::Local(socket.to_path_buf()), PROGRAM)
             .map_err(|e| e.to_string())?;
@@ -1029,7 +1058,7 @@ impl Served {
                 on_subscribe: OnSubscribe::Latest,
             })
             .map_err(|e| e.to_string())?;
-        let styx = Styx::new();
+        let styx = Styx::new(claims);
         let mut previews = Vec::new();
         for camera in &styx.cameras {
             previews.push(
@@ -1176,7 +1205,7 @@ mod tests {
     /// bare value too, and `styx.controls` reads the change back.
     #[test]
     fn a_control_set_by_name_or_id_reads_back() {
-        let mut styx = Styx::new();
+        let mut styx = Styx::new(Claims::default());
         run(
             &mut styx,
             "styx.set_control",
@@ -1225,7 +1254,7 @@ mod tests {
     /// text and reads back as text.
     #[test]
     fn a_temperature_turns_awb_off_and_auto_gives_it_back() {
-        let mut styx = Styx::new();
+        let mut styx = Styx::new(Claims::default());
         let set = |styx: &mut Styx, name: &str, value: &str| {
             run(
                 styx,
@@ -1334,7 +1363,7 @@ mod tests {
     /// not list them.
     #[test]
     fn a_camera_without_a_processed_stream_refuses_rotation_and_colour() {
-        let mut styx = Styx::new();
+        let mut styx = Styx::new(Claims::default());
         for control in [
             r#""rotation","value":{"kind":"int","value":90}"#,
             r#""colour","value":{"kind":"text","value":"mono"}"#,
@@ -1379,7 +1408,7 @@ mod tests {
     /// wall-clock capture time at 56..64, the JPEG after.
     #[test]
     fn a_preview_is_an_spv1_version_2_sample() {
-        let styx = Styx::new();
+        let styx = Styx::new(Claims::default());
         let sample = preview_sample(&styx.cameras[0], 5, 1_764_000_000_000_000_000);
         assert_eq!(&sample[0..4], b"SPV1");
         assert_eq!(u16::from_le_bytes([sample[4], sample[5]]), 2);
@@ -1397,7 +1426,7 @@ mod tests {
     /// the reason, never left unanswered (Raze #2, 2026-12-09: 157709 us at 120 fps hung cam0).
     #[test]
     fn an_exposure_over_the_modes_span_is_refused_with_the_reason() {
-        let mut styx = Styx::new();
+        let mut styx = Styx::new(Claims::default());
         let controls = run(&mut styx, "styx.controls", r#"{"camera":"lemnos:cam0"}"#).unwrap();
         let exposure = controls["standard"]
             .as_array()
@@ -1428,7 +1457,7 @@ mod tests {
     /// "false" on 2026-12-09).
     #[test]
     fn flicker_takes_its_four_words_and_refuses_others() {
-        let mut styx = Styx::new();
+        let mut styx = Styx::new(Claims::default());
         for word in ["50", "60", "auto", "off"] {
             run(
                 &mut styx,

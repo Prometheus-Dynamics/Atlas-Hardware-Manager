@@ -36,7 +36,7 @@ use crate::core::Core;
 const CHUNK: usize = 40_000;
 
 /// The calls of the board's add-on manager Atlas passes on as they are: `board.<call>` is the board's `<call>`.
-const MANAGER: [&str; 14] = [
+const MANAGER: [&str; 15] = [
     "addon.list",
     "addon.keys",
     "addon.enable",
@@ -50,6 +50,7 @@ const MANAGER: [&str; 14] = [
     "addon.settings.set",
     "addon.claims.get",
     "addon.claims.set",
+    "addon.cameras.set",
     "addon.nt4.set",
 ];
 

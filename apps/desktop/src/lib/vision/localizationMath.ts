@@ -5,6 +5,8 @@
 // - Eidos AprilTag local frame (`quat` = q_cam_opt_from_eidos_tag): +X right, +Y down, +Z into tag.
 // - WPILib AprilTag local frame (FRC tag map & 3D mesh): +X front normal out of tag, +Y left, +Z up.
 
+import { camerasMatch } from "./cameraMatch";
+
 export type TagFamily = "36h11" | "16h5" | "25h9" | "36h10" | "aruco_4x4" | "aruco_5x5" | "aruco_6x6";
 export type TagKey = string; // `${TagFamily}:${number}`
 export type Quat = [number, number, number, number]; // [W, X, Y, Z]
@@ -275,7 +277,11 @@ export function matchRigCamera(camName: string, rigCams: SolverRigCam[]): Solver
         c.styxId === base ||
         camName.startsWith(`${c.styxId}.`) ||
         c.styxId.startsWith(`${base}.`),
-    ) ?? null
+    ) ??
+    // A board names a result's camera by its frame socket (`lemnos_cam0-sensor-<hash>.isp1`), not by the id Styx lists
+    // it under (`lemnos:cam0-sensor`). Another board's camera, linked to the same robot (`rig:`), is not it.
+    rigCams.find((c) => !c.id.startsWith("rig:") && camerasMatch(camName, c.styxId || c.id)) ??
+    null
   );
 }
 

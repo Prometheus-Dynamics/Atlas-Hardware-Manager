@@ -1780,7 +1780,9 @@
     const items: LiveDetection[] = arr.map((d, idx) => {
       const idNum = Number(d.id ?? d.tag_id ?? d.fiducial_id ?? idx);
       const id = Number.isFinite(idNum) ? idNum : idx;
-      const family = String(d.family ?? d.tag_family ?? defaultFamily ?? "") || null;
+      // The sample's family is its tags'; a result with a class of its own is no tag.
+      const classed = d.label != null || d.class_id != null || d.class_name != null;
+      const family = String(d.family ?? d.tag_family ?? (classed ? null : defaultFamily) ?? "") || null;
 
       // A pose is matched by tag id only; a list position is another tag's pose.
       const matchedPoseItem = poseById.get(id) ?? null;
@@ -3568,11 +3570,6 @@
     return "3D Axes + IDs";
   });
 
-  const pipelineKind = $derived.by((): "fiducial" | "color" => {
-    const hasTag = activePipe.nodes.some((n) => n.category === "AprilTag & Fiducials");
-    return hasTag ? "fiducial" : "color";
-  });
-
   const isDetectionsLive = $derived(isActiveRunning && liveBoardDetections !== null);
 
   const liveDetections = $derived.by((): LiveDetection[] => {
@@ -4136,18 +4133,18 @@
       {#each liveDetections as det (det.id)}
         {#if det.box}
           {@const box = det.box}
-          {@const col = pipelineKind === "fiducial" ? "#10b981" : "#f59e0b"}
+          {@const col = det.family ? "#10b981" : "#f59e0b"}
           {@const tagText = det.distM !== null && det.distM > 0 ? `${det.label} · ${det.distM.toFixed(2)}m` : det.label}
           {@const pillW = Math.max(66, tagText.length * 9.2 + 16) * k}
           {@const pillH = 22 * k}
           {@const pillY = Math.max(4 * k, box.y - 26 * k)}
           {@const pillX = Math.max(4 * k, Math.min(vw - pillW - 4 * k, box.x))}
           {@const line = (compact ? 3.2 : 2.4) * k}
-          <g>
+          <g data-detection={det.family ? "tag" : "other"}>
             {#if det.corners && det.corners.length >= 4}
               <polygon
                 points={det.corners.map((pt) => `${pt[0].toFixed(1)},${pt[1].toFixed(1)}`).join(" ")}
-                fill={pipelineKind === "fiducial" ? "rgba(16, 185, 129, 0.10)" : "rgba(245, 158, 11, 0.12)"}
+                fill={det.family ? "rgba(16, 185, 129, 0.10)" : "rgba(245, 158, 11, 0.12)"}
                 stroke={col}
                 stroke-width={line}
               />
@@ -4160,8 +4157,8 @@
                 y={box.y}
                 width={box.w}
                 height={box.h}
-                rx={(pipelineKind === "color" ? 20 : 4) * k}
-                fill={pipelineKind === "fiducial" ? "rgba(16, 185, 129, 0.10)" : "rgba(245, 158, 11, 0.12)"}
+                rx={(det.family ? 4 : 20) * k}
+                fill={det.family ? "rgba(16, 185, 129, 0.10)" : "rgba(245, 158, 11, 0.12)"}
                 stroke={col}
                 stroke-width={line}
               />
