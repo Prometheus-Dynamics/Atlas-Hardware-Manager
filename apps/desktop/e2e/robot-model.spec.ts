@@ -62,6 +62,8 @@ test("a robot model stands in for Atlas's robot on the 3D Field and in Calibrati
   const calib = app.locator('[data-workspace="calibration"]');
   await calib.locator("[data-calib-flow]").getByRole("tab", { name: /Mount/ }).click();
   await expect(calib.locator(".three-host")).toHaveAttribute("data-robot-model", "test-robot#1", SETTLE);
+  // Nothing the built-in robot had there is lost: the forward arrow is drawn on the model too.
+  await expect(calib.locator(".three-host")).toHaveAttribute("data-forward-arrow", "1");
 
   // A model chosen in the Assets panel replaces it (a new revision); "Use built-in robot" brings Atlas's own back.
   await app.locator('[data-ws="results"]').click();

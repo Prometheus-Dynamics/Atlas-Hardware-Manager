@@ -194,6 +194,8 @@
   // The team's robot model (stores/robotModel), drawn in the mount view in place of the built-in chassis.
   let robotModel = $state.raw<RobotModel | null>(null);
   let robotDrawn = $state("");
+  // 1 once the mount view's forward heading arrow is on the robot drawn there (built-in or model).
+  let forwardArrow = $state(0);
   $effect(() => {
     const key = robotModelKey();
     if (!key) {
@@ -2469,6 +2471,19 @@
                 if (gone || gen !== chassisGen) return disposeStudioObject(mesh);
                 clear();
                 robotGroup.add(mesh);
+                // The same forward heading arrow as on the built-in robot, just above the model's top.
+                const box = new THREE.Box3().setFromObject(mesh);
+                robotGroup.add(
+                  new THREE.ArrowHelper(
+                    new THREE.Vector3(1, 0, 0),
+                    new THREE.Vector3(0, box.max.y + 0.02, 0),
+                    Math.max(box.max.x, 0.2) * 0.96,
+                    0x10b981,
+                    0.08,
+                    0.05,
+                  ),
+                );
+                forwardArrow = 1;
                 robotDrawn = model.key;
                 needsRender = true;
                 shadowDirty = true;
@@ -2478,6 +2493,7 @@
           }
           clear();
           robotDrawn = "";
+          forwardArrow = 0;
 
           const mesh = createStudioRobotMesh({
             chassisL,
@@ -2503,6 +2519,7 @@
               0.05,
             ),
           );
+          forwardArrow = 1;
           needsRender = true;
           shadowDirty = true;
         };
@@ -2753,7 +2770,7 @@
         {#if webglFailed}
           <div class="empty-box" style="margin:auto"><div>3D Preview unavailable in headless mode.</div></div>
         {:else}
-          <div class="three-host" data-robot-model={robotDrawn} bind:this={hostEl}></div>
+          <div class="three-host" data-robot-model={robotDrawn} data-forward-arrow={forwardArrow} bind:this={hostEl}></div>
           <div class="gizmo-bar">
             <div class="seg">
               <button type="button" class:on={gizmoMode === "translate"} onclick={() => (gizmoMode = "translate")}>
