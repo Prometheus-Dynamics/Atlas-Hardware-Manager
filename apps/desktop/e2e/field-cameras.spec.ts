@@ -209,6 +209,14 @@ test("each camera's view cone is its lens's: the nominal 150° fisheye, said to 
   expect(nominal).toBe(":nominal");
   angles!.split("x").map(Number).forEach((drawn, i) => expect(Math.abs(drawn - want[i]!)).toBeLessThan(0.1));
 
+  // What it sees of the carpet is drawn on the carpet: from where its lowest ray (the middle of the picture's bottom
+  // row, OpenCV's) meets the floor from 0.5 m up, out to where the board's default tag (0.1651 m) is 16 px across.
+  const bottom = rays[2 * q + q / 2]!;
+  const fx = lenses["fisheye-nominal"].calibration.fx as number;
+  const [, near, far] = /^[^=]+=([\d.]+):([\d.]+)$/.exec((await host.getAttribute("data-cone-floors"))!)!;
+  expect(Math.abs(Number(near) - (0.5 * bottom[2]!) / bottom[1]!)).toBeLessThan(0.001);
+  expect(Math.abs(Number(far) - (fx * 0.1651) / 16)).toBeLessThan(0.001);
+
   // Seen from the front camera, the POV takes its lens's angle and says the lens is nominal.
   await field.locator('[data-space="pov"]').click();
   const source = field.locator("[data-pov-panel] [data-pov-cam]");

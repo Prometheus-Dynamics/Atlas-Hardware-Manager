@@ -168,13 +168,61 @@ export function lensWords(lens: Lens): string {
  *  OpenCV ray (x right, y down) turned a half turn about z. */
 export const toMountFrame = (r: Ray): Ray => [-r[0] + 0, -r[1] + 0, r[2]];
 
-/** The view cone drawn for a lens, `reach` metres along each ray, in the mount frame (`toMountFrame`), as flat xyz
- *  lists: `lines` (the apex to each corner, then the outline round the far edge) and `fan` (triangles from the apex to
+/** The tag the range of a drawn view is reckoned for: the board's default tag size (the catalog's `tag_size_m`
+ *  default for `eidos:detectors.apriltag_pose`, 0.1651 m, Raze #2 2026-12-11). */
+export const DRAWN_TAG_M = 0.1651;
+/** How many pixels across that tag still is at the drawn range: 2 pixels for each of the 8 cells across a 36h11 tag's
+ *  black square, the fewest its cells can be told apart in. */
+export const DRAWN_TAG_PX = 16;
+
+/** How far out a view is drawn, in metres: where the board's default tag is `DRAWN_TAG_PX` across in the middle of
+ *  the picture (focal length × size / pixels): 0.1651 m at 576.6 px is 5.95 m. A drawing range, not a measured one. */
+export function drawnRange(lens: Lens): number {
+  const f = Math.max(lens.calibration.fx, lens.calibration.fy);
+  return (f * DRAWN_TAG_M) / DRAWN_TAG_PX;
+}
+
+/** How far along `dir` (a unit ray from `eye`, in a frame with +y up and the floor at y = 0) a view is drawn: to the
+ *  floor where the ray meets it first, else out to `range` measured along the floor. */
+export function reachToFloor(eye: Ray, dir: Ray, range: number): number {
+  const across = Math.hypot(dir[0], dir[2]);
+  const toRange = across > 1e-6 ? range / across : range;
+  return dir[1] < -1e-6 ? Math.min(eye[1] / -dir[1], toRange) : toRange;
+}
+
+/** What a camera at `eye` sees of the floor out to `range` (along the floor): the border rays `dirs` (unit, in a
+ *  frame with +y up and the floor at y = 0) each carried to the floor, or to the circle of `range` round the
+ *  camera's foot where the ray meets the floor past it or never: a closed outline on the floor, in order. */
+export function floorFootprint(eye: Ray, dirs: Ray[], range: number): Ray[] {
+  return dirs.map((d) => {
+    const across = Math.hypot(d[0], d[2]);
+    if (d[1] < -1e-6) {
+      const t = eye[1] / -d[1];
+      if (t * across <= range) return [eye[0] + t * d[0], 0, eye[2] + t * d[2]] as Ray;
+    }
+    if (across < 1e-6) return [eye[0], 0, eye[2]] as Ray;
+    return [eye[0] + (range * d[0]) / across, 0, eye[2] + (range * d[2]) / across] as Ray;
+  });
+}
+
+/** The view cone drawn for a lens, `reach` metres along each ray (or `reachOf` the unit ray), in the mount frame
+ *  (`toMountFrame`), as flat xyz lists: `lines` (the apex to each corner, then the outline round the far edge) and `fan` (triangles from the apex to
  *  each step of the outline). The far edge is the picture's border carried out along its own rays, so a fisheye's is
  *  curved and wider than its corners; for a pinhole with no distortion it is the pyramid through the four corners.
  *  `top` is the middle of the outline's top edge, where a word about the lens is placed. */
-export function viewCone(lens: Lens, reach: number, perSide = 12): { lines: number[]; fan: number[]; top: Ray } {
-  const outline = viewOutline(lens, perSide).map((r) => toMountFrame(r).map((v) => v * reach) as Ray);
+export function viewCone(
+  lens: Lens,
+  reach: number,
+  perSide = 12,
+  reachOf?: (ray: Ray) => number,
+): { lines: number[]; fan: number[]; top: Ray } {
+  const outline = viewOutline(lens, perSide).map((r) => {
+    const m = toMountFrame(r);
+    const len = Math.hypot(...m) || 1;
+    const unit = m.map((v) => v / len) as Ray;
+    const far = reachOf ? reachOf(unit) : reach;
+    return unit.map((v) => v * far) as Ray;
+  });
   const lines: number[] = [];
   for (let side = 0; side < 4; side++) lines.push(0, 0, 0, ...outline[side * perSide]!);
   const fan: number[] = [];

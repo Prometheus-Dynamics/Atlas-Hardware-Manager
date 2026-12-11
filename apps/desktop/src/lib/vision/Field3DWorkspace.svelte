@@ -90,7 +90,7 @@
     type TagKey,
   } from "./localizationMath";
   import { CameraResults } from "./cameraResults";
-  import { fieldOfView, lensFromAnswer, viewCone, type Lens } from "./lensModel";
+  import { drawnRange, fieldOfView, floorFootprint, lensFromAnswer, reachToFloor, viewCone, viewOutline, toMountFrame, type Lens, type Ray } from "./lensModel";
 
   let {
     boardId = "",
@@ -183,6 +183,9 @@
   );
   // The view cones as drawn, for the page's tests: `id=H×V×D` (degrees, measured on the drawn outline) and `:nominal`.
   let drawnCones = $state("");
+  // What each cone's footprint on the carpet reaches, for the page's tests: `id=near:far` (metres along the floor from
+  // the camera's foot).
+  let drawnFloors = $state("");
   let isolatedCamId = $state<string | null>(null);
   // Nothing is selected until the user picks a tag; a click on anything else, or Escape, clears it. The Tag viewpoint
   // frames `focusedTagKey`, which is not a selection.
@@ -3298,8 +3301,6 @@
         const camPickables: InstanceType<typeof THREE.Object3D>[] = [];
         const camMountsGroup = new THREE.Group();
         robot.add(camMountsGroup);
-        // How far a view cone reaches along its rays: far enough to read across the field, short of crossing it.
-        const CONE_REACH_M = 3;
         const coneGeos: { dispose(): void }[] = [];
         const nominalMats: { dispose(): void }[] = [];
         // The words beside a cone whose lens is nominal: a sprite, so it faces the viewer.
@@ -3343,6 +3344,7 @@
             for (const g of coneGeos.splice(0)) g.dispose();
             for (const m of nominalMats.splice(0)) m.dispose();
             const cones: string[] = [];
+            const floors: string[] = [];
             camAnchors.clear();
             camOutlines.clear();
             camPickables.length = 0;
@@ -3385,7 +3387,37 @@
               // fisheye). A camera with no lens known has none: no angle is guessed.
               const lens = untrack(() => camLenses[c.id] ?? camLenses[c.styxId]);
               if (lens) {
-                const cone = viewCone(lens, CONE_REACH_M, CONE_PER_SIDE);
+                // Drawn out to `drawnRange` (where the board's default tag is 16 px across) and stopped at the carpet,
+                // with what it sees of the carpet filled: the part that reads from above. Worked in the robot's frame,
+                // whose floor is y = 0 (the robot stands on it).
+                mount.updateMatrix();
+                const range = drawnRange(lens);
+                const eye: Ray = [mount.position.x, mount.position.y, mount.position.z];
+                const toRobot = (r: Ray): Ray => {
+                  const v = new THREE.Vector3(r[0], r[1], r[2]).applyQuaternion(mount.quaternion);
+                  return [v.x, v.y, v.z];
+                };
+                const cone = viewCone(lens, range, CONE_PER_SIDE, (r) => reachToFloor(eye, toRobot(r), range));
+                const borderDirs = viewOutline(lens, CONE_PER_SIDE * 4).map((r) => {
+                  const m = toMountFrame(r);
+                  const len = Math.hypot(...m) || 1;
+                  return toRobot([m[0] / len, m[1] / len, m[2] / len]);
+                });
+                const foot = floorFootprint(eye, borderDirs, range);
+                const along = foot.map((p) => Math.hypot(p[0] - eye[0], p[2] - eye[2]));
+                floors.push(`${c.id}=${Math.min(...along).toFixed(4)}:${Math.max(...along).toFixed(4)}`);
+                const footFlat = foot.map((p) => new THREE.Vector2(p[0], p[2]));
+                const toMount = mount.matrix.clone().invert();
+                const lifted = foot.map((p) => new THREE.Vector3(p[0], 0.006, p[2]).applyMatrix4(toMount));
+                const footTris = THREE.ShapeUtils.triangulateShape(footFlat, []).flat();
+                const footGeo = new THREE.BufferGeometry();
+                footGeo.setAttribute(
+                  "position",
+                  new THREE.BufferAttribute(new Float32Array(lifted.flatMap((v) => [v.x, v.y, v.z])), 3),
+                );
+                footGeo.setIndex(footTris);
+                const footLineGeo = new THREE.BufferGeometry().setFromPoints(lifted);
+                coneGeos.push(footGeo, footLineGeo);
                 const fanGeo = new THREE.BufferGeometry();
                 fanGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(cone.fan), 3));
                 const lineGeo = new THREE.BufferGeometry();
@@ -3397,16 +3429,34 @@
                   new THREE.MeshBasicMaterial({
                     color: c.colorInt,
                     transparent: true,
-                    opacity: 0.048,
+                    opacity: 0.1,
                     side: THREE.DoubleSide,
                     depthWrite: false,
                   }),
                 );
+                // As strong as the sight lines to the tags (0.92).
                 const frustumLines = new THREE.LineSegments(
                   lineGeo,
-                  new THREE.LineBasicMaterial({ color: c.colorInt, transparent: true, opacity: 0.32 }),
+                  new THREE.LineBasicMaterial({ color: c.colorInt, transparent: true, opacity: 0.9 }),
                 );
-                frustumGrp.add(frustumMesh, frustumLines);
+                const footFill = new THREE.Mesh(
+                  footGeo,
+                  new THREE.MeshBasicMaterial({
+                    color: c.colorInt,
+                    transparent: true,
+                    opacity: 0.15,
+                    side: THREE.DoubleSide,
+                    depthWrite: false,
+                    polygonOffset: true,
+                    polygonOffsetFactor: -2,
+                    polygonOffsetUnits: -2,
+                  }),
+                );
+                const footLine = new THREE.LineLoop(
+                  footLineGeo,
+                  new THREE.LineBasicMaterial({ color: c.colorInt, transparent: true, opacity: 0.9 }),
+                );
+                frustumGrp.add(frustumMesh, frustumLines, footFill, footLine);
                 if (lens.nominal) {
                   const words = nominalSprite("nominal lens, not calibrated");
                   words.position.set(cone.top[0], cone.top[1] + 0.12, cone.top[2]);
@@ -3427,6 +3477,7 @@
               camMountsGroup.add(mount);
             }
             drawnCones = cones.join(";");
+            drawnFloors = floors.join(";");
             markDirty(true);
           })();
         };
@@ -4855,6 +4906,7 @@
             data-robot-model={robotDrawn}
             data-cad-cameras={cadCams.length}
             data-cones={drawnCones}
+            data-cone-floors={drawnFloors}
             bind:this={hostEl}
           ></div>
 
