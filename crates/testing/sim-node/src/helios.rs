@@ -907,7 +907,8 @@ impl Journal {
             });
         }
         if let Some((run_id, elapsed_ns)) = self.mapping_run(timestamp_ns) {
-            out["map"] = crate::map::map_json(CALIBRATION_STREAM, elapsed_ns, width, height);
+            out["map"] =
+                crate::map::map_json(CALIBRATION_STREAM, elapsed_ns, period, width, height);
             if let Some(mesh) = crate::map::mesh_json(elapsed_ns, run_id) {
                 out["mesh"] = mesh;
             }

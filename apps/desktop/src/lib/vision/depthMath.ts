@@ -618,3 +618,13 @@ export function computeStereoEyeCrop(
   }
   return { isSbs, eye: "full", sx: 0, sy: 0, sw: w, sh: h };
 }
+
+/**
+ * Whether a board's map sample (`eidos:export.map_json` on `.detections`) adds to the map already drawn rather than
+ * replacing it. A board sends its map whole about twice a second (a snapshot: its keyframes or tags are not empty)
+ * and between them only each tick's new points (a delta: keyframes and tags both empty): a delta's points are added
+ * and the drawn keyframes and tags stay. A sample with neither list is a whole map, as before deltas.
+ */
+export function isMapDelta(m: Record<string, unknown>): boolean {
+  return Array.isArray(m.keyframes) && Array.isArray(m.tags) && m.keyframes.length === 0 && m.tags.length === 0;
+}

@@ -72,6 +72,7 @@
     type DepthColormap,
     type DepthCoordFrame,
     type StereoEyeMode,
+    isMapDelta,
   } from "./depthMath";
 
   let {
@@ -1087,10 +1088,11 @@
 
     const frameKind = frameForPayload(m, "optical");
 
+    // A delta's points are added to the map drawn; a snapshot replaces it (isMapDelta).
+    const delta = isMapDelta(m);
     const pts = Array.isArray(m.points) ? (m.points as unknown[]) : [];
-    const take = Math.min(pts.length, MAX_MAP_PTS);
-    let count = 0;
-    for (let i = 0; i < pts.length && count < take; i++) {
+    let count = delta ? rawMapCount : 0;
+    for (let i = 0; i < pts.length && count < MAX_MAP_PTS; i++) {
       const p = pts[i];
       if (!Array.isArray(p) || p.length < 3) continue;
       const x = Number(p[0]);
@@ -1106,7 +1108,7 @@
     rawMapCount = count;
     rebuildMapColors();
 
-    const kfs = Array.isArray(m.keyframes) ? (m.keyframes as Record<string, unknown>[]) : [];
+    const kfs = delta ? [] : Array.isArray(m.keyframes) ? (m.keyframes as Record<string, unknown>[]) : [];
     let kfOut = 0;
     const kfStart = Math.max(0, kfs.length - MAX_KF_PTS);
     for (let i = kfStart; i < kfs.length; i++) {
@@ -1120,8 +1122,10 @@
       stageKfPos[b + 2] = tz;
       kfOut++;
     }
-    keyframeCount = kfOut;
-    uploadTrajFn?.(kfOut);
+    if (!delta) {
+      keyframeCount = kfOut;
+      uploadTrajFn?.(kfOut);
+    }
 
     const mp = m.pose as Record<string, unknown> | undefined;
     if (mp && typeof mp === "object" && mp.valid !== false) {

@@ -519,3 +519,46 @@ test("3D Depth's clip opens on the board's own depths and reaches as far as a de
   expect(await reading("far")()).toBeGreaterThan(65);
   expect(errors).toEqual([]);
 });
+
+// A board sends its map whole about twice a second and, between, only each tick's new points (Raze #2's
+// mapping-3d-live: 1,881 points in a snapshot, 0-385 in a delta). The views keep the whole map: a delta adds its points
+// to the map drawn and keeps the path, a snapshot replaces both. Before, the Field's count read the last sample alone
+// (single digits on Raze #2) and its trail swapped between the keyframes and the poses.
+test("a mapping run's deltas add to the map drawn: the whole map and its path stay between snapshots", async ({ app, bridge }) => {
+  await demoSettled(app);
+  const id = DEMO.running.id;
+  await bridge.call("sim.node", { helios_catalog: 3, styx: true });
+  await expect
+    .poll(async () => ((await bridge.call("board.helios.offers", { id })) as { calls: string[] }).calls, SETTLE)
+    .toContain("board.pipeline.activate");
+  await app.locator("aside.side").getByText(DEMO.running.name, { exact: true }).click();
+  await app.locator('[data-ws="results"]').click();
+  await app.locator('[data-results-mode="depth"]').click();
+  const depth = app.locator('[data-workspace="depth3d"]');
+  await expect(depth).toBeVisible(SETTLE);
+  await depth.locator('[data-depth-preset="mapping-3d-live"]').click();
+  await depth.locator('[data-depth-view="cloud"]').click();
+  // The 3D Depth view keeps its path between snapshots: its keyframe count never falls back to none.
+  const hud = depth.locator("[data-depth-hud]");
+  const kfs = async () => Number(/KFs: (\d+)/.exec((await hud.textContent()) ?? "")?.[1] ?? 0);
+  await expect.poll(kfs, SETTLE).toBeGreaterThan(0);
+  for (let i = 0; i < 12; i++) {
+    expect(await kfs(), "keyframes between snapshots").toBeGreaterThan(0);
+    await app.waitForTimeout(90);
+  }
+
+  await app.locator('[data-results-mode="field"]').click();
+  const field = app.locator('[data-workspace="field"]');
+  const panel = field.locator("[data-mapping-panel]");
+  // The simulated map: 96 landmarks, one first seen each frame (15 fps), so the whole map once 96 frames have run.
+  await expect(panel.locator("[data-map-pts]")).toHaveText("96", SETTLE);
+  let trail = 0;
+  for (let i = 0; i < 16; i++) {
+    expect(await panel.locator("[data-map-pts]").textContent(), "the whole map between snapshots").toBe("96");
+    const now = Number((await panel.locator("[data-traj-pts]").textContent()) ?? 0);
+    expect(now, "the path never shrinks between snapshots").toBeGreaterThanOrEqual(trail);
+    trail = now;
+    await app.waitForTimeout(90);
+  }
+  await expect(panel).not.toContainText("No live 3D map");
+});

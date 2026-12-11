@@ -18,6 +18,10 @@ const SUBMAPS: u64 = 6;
 const REVISIONS: u64 = 3;
 /// Keyframes: one a second, at most as many as Eidos keeps.
 const KEYFRAMES_MAX: u64 = 200;
+/// The map comes whole every this many frames (a snapshot: its points, keyframes and tags, about 2 Hz at the
+/// preview's 15 fps); the frames between carry only the points first seen in that frame (a delta: keyframes and tags
+/// empty), as Raze #2's mapping-3d-live sends it (HeliOS, 2026-12-11: 1,881 points in a snapshot, 0-385 in a delta).
+pub const SNAPSHOT_EVERY: u64 = 8;
 
 fn r(v: f64) -> f64 {
     (v * 1000.0).round() / 1000.0
@@ -49,10 +53,13 @@ fn quat_y(angle: f64) -> [f64; 4] {
     [(angle / 2.0).cos(), 0.0, (angle / 2.0).sin(), 0.0]
 }
 
-/// The result's `map` at `elapsed_ns` into the run, for a frame of `width` x `height`.
+/// The result's `map` at `elapsed_ns` into the run, for a frame of `width` x `height` every `frame_ns`. Landmark `i`
+/// is first seen in the run's frame `i`.
 #[must_use]
-pub fn map_json(camera: &str, elapsed_ns: u64, width: u32, height: u32) -> Value {
+pub fn map_json(camera: &str, elapsed_ns: u64, frame_ns: u64, width: u32, height: u32) -> Value {
     let t = elapsed_ns as f64 / 1e9;
+    let frame = elapsed_ns / frame_ns.max(1);
+    let snapshot = frame.is_multiple_of(SNAPSHOT_EVERY);
     let ([cx, cy, cz], yaw) = camera_at(t);
     let (w, h) = (f64::from(width), f64::from(height));
     let focal = w * 0.9;
@@ -71,12 +78,27 @@ pub fn map_json(camera: &str, elapsed_ns: u64, width: u32, height: u32) -> Value
             (u >= 0.0 && u < w && v >= 0.0 && v < h).then(|| json!([id, r(u), r(v)]))
         })
         .collect();
-    let keyframes: Vec<Value> = (0..=(t as u64).min(KEYFRAMES_MAX - 1))
-        .map(|k| {
-            let (at, turn) = camera_at(k as f64);
-            json!({ "frame": k * 30, "translation": at.map(r), "quat": quat_y(turn).map(r) })
-        })
-        .collect();
+    let keyframes: Vec<Value> = if snapshot {
+        (0..=(t as u64).min(KEYFRAMES_MAX - 1))
+            .map(|k| {
+                let (at, turn) = camera_at(k as f64);
+                json!({ "frame": k * 30, "translation": at.map(r), "quat": quat_y(turn).map(r) })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let known = usize::try_from(frame + 1)
+        .unwrap_or(usize::MAX)
+        .min(points.len());
+    let sent: &[[f64; 3]] = if snapshot {
+        &points[..known]
+    } else {
+        usize::try_from(frame)
+            .ok()
+            .and_then(|f| points.get(f..=f))
+            .unwrap_or(&[])
+    };
     json!({
         "camera": camera,
         "state": "tracking",
@@ -88,7 +110,7 @@ pub fn map_json(camera: &str, elapsed_ns: u64, width: u32, height: u32) -> Value
             "rms_px": 0.6,
             "points": features.len(),
         },
-        "points": points.iter().map(|p| json!(p.map(r))).collect::<Vec<_>>(),
+        "points": sent.iter().map(|p| json!(p.map(r))).collect::<Vec<_>>(),
         "keyframes": keyframes,
         "features": features,
         "tags": [],
@@ -266,10 +288,40 @@ pub fn mesh_page(run: Option<(u64, u64)>, args: &Value) -> Value {
 mod tests {
     use super::*;
 
+    const FRAME: u64 = 1_000_000_000 / 15;
+
+    #[test]
+    fn a_snapshot_comes_every_eighth_frame_and_the_deltas_between_add_up_to_the_next() {
+        let count = |f: u64| {
+            map_json("cam", f * FRAME, FRAME, 1280, 800)["points"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        let keyframes = |f: u64| {
+            map_json("cam", f * FRAME, FRAME, 1280, 800)["keyframes"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        assert_eq!(count(8), 9);
+        assert!(keyframes(8) > 0, "a snapshot has the keyframes");
+        assert_eq!(keyframes(9), 0, "a delta has none");
+        let deltas: usize = (9..16).map(count).sum();
+        assert_eq!(
+            count(8) + deltas,
+            count(16) - 1,
+            "the deltas and the next frame's new point make the next snapshot"
+        );
+        // Once every landmark is known a delta is empty and a snapshot is the whole map.
+        assert_eq!(count(201), 0);
+        assert_eq!(count(200), landmarks().len());
+    }
+
     #[test]
     fn features_follow_the_landmarks_in_the_frame() {
-        let a = map_json("cam", 0, 1280, 800);
-        let b = map_json("cam", 2_000_000_000, 1280, 800);
+        let a = map_json("cam", 0, FRAME, 1280, 800);
+        let b = map_json("cam", 32 * FRAME, FRAME, 1280, 800);
         let ids = |m: &Value| {
             m["features"]
                 .as_array()

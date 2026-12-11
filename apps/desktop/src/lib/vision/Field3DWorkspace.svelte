@@ -53,6 +53,7 @@
     detectPayloadFrame,
     getColormapFloatLut,
     verticalFovDegFromIntrinsics,
+    isMapDelta,
   } from "./depthMath";
   import ActivePipelinesBar, { type ResultTab } from "./ActivePipelinesBar.svelte";
   import {
@@ -1059,8 +1060,10 @@
     const cosH = Math.cos(hRad);
     const sinH = Math.sin(hRad);
 
+    // A delta's points are added to the map drawn; a snapshot replaces it (isMapDelta).
+    const delta = isMapDelta(m);
     const pts = Array.isArray(m.points) ? (m.points as unknown[]) : [];
-    let count = 0;
+    let count = delta ? mapPointCount : 0;
     for (let i = 0; i < pts.length && count < MAX_MAP_PTS; i++) {
       const p = pts[i];
       if (!Array.isArray(p) || p.length < 3) continue;
@@ -1140,7 +1143,8 @@
         const rq = extractQuat(mp.quat ?? mp.rotation ?? mp);
         // Heading only from the pose's own quaternion; the raw IMU yaw is not a field heading.
         const headingDeg = rq ? Math.round(wpiQuatToRpyDeg(rq[0], rq[1], rq[2], rq[3]).yaw) : null;
-        if (kfs.length === 0) pushTrailPoint(tr[0], tr[1], Math.max(0.06, tr[2]));
+        // The path is the keyframes when the map sends them (a delta keeps the last snapshot's); else the poses.
+        if (kfs.length === 0 && !delta) pushTrailPoint(tr[0], tr[1], Math.max(0.06, tr[2]));
         if (!liveState.hasPose || performance.now() - liveState.rxAtMs > 500) {
           liveState = { ...liveState, hasPose: true, x: tr[0], y: tr[1], headingDeg, rxAtMs: performance.now() };
           hasLivePose = true;
@@ -5191,7 +5195,7 @@
             </div>
           {:else}
             <div class="faint" style="font-size:10.5px;padding:2px 0;display:flex;align-items:center;justify-content:space-between;gap:6px">
-              <span>No live 3D map or stereo depth stream.</span>
+              <span>{mapPointCount > 0 ? "No stereo depth stream." : "No live 3D map or stereo depth stream."}</span>
               {#if onNavigate}
                 <button type="button" class="btn sm quiet" style="height:20px;padding:0 6px" onclick={() => onNavigate("depth3d")}>
                   Depth Studio →
