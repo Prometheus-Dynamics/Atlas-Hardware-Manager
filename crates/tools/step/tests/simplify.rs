@@ -175,3 +175,87 @@ fn camera_words_start_a_word() {
 fn what_is_not_a_glb_is_refused() {
     assert!(atlas_step::simplify(b"solid nothing", 1_000, |_| {}).is_err());
 }
+
+/// Every part gets a material written out: a CAD colour as paint (not glTF's default metal), no colour as bare
+/// aluminium, and a part named for a clear plastic as see-through, keeping its tint.
+#[test]
+fn every_part_has_its_material_written_and_clear_parts_are_see_through() {
+    let mut b = Builder::default();
+    let mut meshes = Vec::new();
+    for (material, (p, t)) in [
+        (Some(0), boxed([0.2, 0.2, 0.2])),
+        (None, boxed([0.2, 0.2, 0.2])),
+        (Some(0), boxed([0.3, 0.3, 0.01])),
+        (None, boxed([0.3, 0.3, 0.01])),
+    ] {
+        let pos = b.positions(&p);
+        let idx = b.indices(&t, p.len());
+        let mut prim = json!({ "attributes": { "POSITION": pos }, "indices": idx });
+        if let Some(m) = material {
+            prim["material"] = json!(m);
+        }
+        meshes.push(json!({ "primitives": [prim] }));
+    }
+    let doc = json!({
+        "asset": { "version": "2.0" },
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "nodes": [
+            { "name": "Robot", "children": [1, 2, 3, 4] },
+            { "name": "Green Block", "mesh": 0 },
+            { "name": "Bracket", "mesh": 1 },
+            { "name": "Lexan Hopper Side", "mesh": 2 },
+            { "name": "Clear Panel", "mesh": 3 }
+        ],
+        "materials": [{ "name": "mat_0", "doubleSided": true, "pbrMetallicRoughness": { "baseColorFactor": [0.1, 0.6, 0.2, 1.0] } }],
+        "meshes": meshes,
+        "accessors": b.accessors,
+        "bufferViews": b.views,
+        "buffers": [{ "byteLength": b.bin.len() }],
+    });
+    let light = atlas_step::simplify::simplify(
+        &glb::write(&Glb {
+            json: doc,
+            bin: b.bin,
+        }),
+        300_000,
+        |_| {},
+    )
+    .unwrap();
+    let out = glb::read(&light.glb).unwrap();
+    let material = |node: usize| {
+        let mesh = out.json["nodes"][node]["mesh"].as_u64().unwrap() as usize;
+        let m = out.json["meshes"][mesh]["primitives"][0]["material"]
+            .as_u64()
+            .expect("a material written") as usize;
+        out.json["materials"][m].clone()
+    };
+    let painted = material(1);
+    assert_eq!(
+        painted["pbrMetallicRoughness"]["baseColorFactor"],
+        json!([0.1, 0.6, 0.2, 1.0])
+    );
+    assert_eq!(
+        painted["pbrMetallicRoughness"]["metallicFactor"],
+        json!(0.0)
+    );
+    assert!(painted.get("alphaMode").is_none());
+    let bare = material(2);
+    assert_eq!(bare["name"], "bare aluminium");
+    assert_eq!(bare["pbrMetallicRoughness"]["metallicFactor"], json!(1.0));
+    assert_eq!(bare["pbrMetallicRoughness"]["roughnessFactor"], json!(0.4));
+    let lexan = material(3);
+    assert_eq!(lexan["alphaMode"], "BLEND");
+    assert_eq!(
+        lexan["pbrMetallicRoughness"]["baseColorFactor"],
+        json!([0.1, 0.6, 0.2, 0.25])
+    );
+    let clear = material(4);
+    assert_eq!(clear["alphaMode"], "BLEND");
+    assert_eq!(
+        clear["pbrMetallicRoughness"]["baseColorFactor"][3],
+        json!(0.25)
+    );
+    assert!(!atlas_step::simplify::is_clear("Clearance Hole"));
+    assert!(atlas_step::simplify::is_clear("Polycarbonate_Top"));
+}

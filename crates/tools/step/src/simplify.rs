@@ -25,9 +25,114 @@ pub const CAMERA_WORDS: [&str; 8] = [
 const FASTENER_WORDS: [&str; 8] = [
     "screw", "bolt", "nut", "washer", "rivet", "shcs", "bhcs", "fhcs",
 ];
+/// The words a see-through part's name starts a word with (its own name, its mesh's or its material's).
+const CLEAR_WORDS: [&str; 4] = ["polycarbonate", "lexan", "acrylic", "plexi"];
+/// A word a see-through part's name has whole ("Clear Panel", not "Clearance").
+const CLEAR_WHOLE: [&str; 2] = ["clear", "transparent"];
+/// How much of what is behind a see-through part it lets through: its alpha.
+pub const CLEAR_ALPHA: f64 = 0.25;
+/// A part the CAD gave no colour: bare aluminium, a mid-rough metal (grey under the viewer's room light).
+const ALUMINIUM: [f64; 4] = [0.77, 0.79, 0.82, 1.0];
+/// A part's tint when it is see-through and the CAD gave it no colour.
+const CLEAR_TINT: [f64; 3] = [0.7, 0.78, 0.92];
+
 /// A part whose every placed copy is smaller than this across (metres) is left out: at robot scale it is a few
 /// pixels, and CAD has thousands of them (the converter notes measured the same cut).
 pub const SMALLEST_M: f64 = 0.015;
+
+/// Whether `name` names a see-through part.
+#[must_use]
+pub fn is_clear(name: &str) -> bool {
+    has_word(name, &CLEAR_WORDS)
+        || name
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|w| CLEAR_WHOLE.iter().any(|c| w.eq_ignore_ascii_case(c)))
+}
+
+/// Every part's material, written out so a converted model never depends on a viewer's defaults (glTF's default
+/// is a white metal, which room light turns near-white): a CAD colour is a painted or printed surface (metal 0,
+/// mid rough) unless the CAD said otherwise; no colour is bare aluminium; a see-through part is blended at
+/// [`CLEAR_ALPHA`]. Returns the materials and, per source material (and `None` for none), which one to use, plain or
+/// clear.
+struct Finish {
+    materials: Vec<Value>,
+    plain: Vec<usize>,
+    clear: Vec<Option<usize>>,
+    bare: Option<usize>,
+    bare_clear: Option<usize>,
+}
+
+impl Finish {
+    fn new(source: &[Value]) -> Self {
+        let materials: Vec<Value> = source
+            .iter()
+            .map(|m| {
+                let mut m = m.clone();
+                strip_textures(&mut m);
+                let pbr = m
+                    .as_object_mut()
+                    .map(|o| o.entry("pbrMetallicRoughness").or_insert_with(|| json!({})));
+                if let Some(Value::Object(pbr)) = pbr {
+                    pbr.entry("metallicFactor").or_insert(json!(0.0));
+                    pbr.entry("roughnessFactor").or_insert(json!(0.55));
+                }
+                m
+            })
+            .collect();
+        let plain = (0..materials.len()).collect();
+        Self {
+            clear: vec![None; materials.len()],
+            materials,
+            plain,
+            bare: None,
+            bare_clear: None,
+        }
+    }
+
+    fn pick(&mut self, source: Option<usize>, clear: bool) -> usize {
+        let source = source.filter(|&s| s < self.plain.len());
+        let push = |materials: &mut Vec<Value>, m: Value| {
+            materials.push(m);
+            materials.len() - 1
+        };
+        match (source, clear) {
+            (Some(s), false) => self.plain[s],
+            (Some(s), true) => {
+                if let Some(c) = self.clear[s] {
+                    return c;
+                }
+                let mut m = self.materials[s].clone();
+                let rgb = m
+                    .pointer("/pbrMetallicRoughness/baseColorFactor")
+                    .and_then(Value::as_array)
+                    .map_or(CLEAR_TINT.to_vec(), |c| c.iter().take(3).filter_map(Value::as_f64).collect());
+                m["pbrMetallicRoughness"]["baseColorFactor"] = json!([rgb[0], rgb[1], rgb[2], CLEAR_ALPHA]);
+                m["pbrMetallicRoughness"]["metallicFactor"] = json!(0.0);
+                m["pbrMetallicRoughness"]["roughnessFactor"] = json!(0.1);
+                m["alphaMode"] = json!("BLEND");
+                m["doubleSided"] = json!(true);
+                let c = push(&mut self.materials, m);
+                self.clear[s] = Some(c);
+                c
+            }
+            (None, false) => *self.bare.get_or_insert_with(|| {
+                push(
+                    &mut self.materials,
+                    json!({ "name": "bare aluminium", "pbrMetallicRoughness": {
+                        "baseColorFactor": ALUMINIUM, "metallicFactor": 1.0, "roughnessFactor": 0.4 } }),
+                )
+            }),
+            (None, true) => *self.bare_clear.get_or_insert_with(|| {
+                push(
+                    &mut self.materials,
+                    json!({ "name": "clear", "alphaMode": "BLEND", "doubleSided": true, "pbrMetallicRoughness": {
+                        "baseColorFactor": [CLEAR_TINT[0], CLEAR_TINT[1], CLEAR_TINT[2], CLEAR_ALPHA],
+                        "metallicFactor": 0.0, "roughnessFactor": 0.1 } }),
+                )
+            }),
+        }
+    }
+}
 
 /// Whether `name` has a word that starts with one of `words` ("Revision" does not start a word with "vision").
 #[must_use]
@@ -362,7 +467,31 @@ pub fn simplify(
         share = (share * scale * 0.95).max(0.0005);
     }
 
-    // The light model: the same tree and materials, new meshes from positions and triangles only.
+    // A mesh is see-through when a part drawn with it, the mesh or its material is named so.
+    let source_materials: Vec<Value> = src
+        .json
+        .get("materials")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut clear_mesh: Vec<bool> = meshes
+        .iter()
+        .map(|m| is_clear(m.get("name").and_then(Value::as_str).unwrap_or("")))
+        .collect();
+    for &n in &order {
+        if let Some(m) = mesh_of(n) {
+            clear_mesh[m] |= is_clear(&name(n));
+        }
+    }
+    let material_clear = |i: Option<usize>| {
+        i.and_then(|i| source_materials.get(i))
+            .and_then(|m| m.get("name"))
+            .and_then(Value::as_str)
+            .is_some_and(is_clear)
+    };
+    let mut finish = Finish::new(&source_materials);
+
+    // The light model: the same tree, new meshes from positions and triangles only, every part's material written.
     let mut out = Builder::default();
     let mut new_mesh = vec![None; meshes.len()];
     let mut new_meshes = Vec::new();
@@ -377,9 +506,12 @@ pub fn simplify(
             let pos = out.positions(&positions);
             let idx = out.indices(&indices, positions.len());
             let mut prim = json!({ "attributes": { "POSITION": pos }, "indices": idx, "mode": 4 });
-            if let Some(material) = &p.material {
-                prim["material"] = material.clone();
-            }
+            let source = p
+                .material
+                .as_ref()
+                .and_then(Value::as_u64)
+                .and_then(|i| usize::try_from(i).ok());
+            prim["material"] = json!(finish.pick(source, clear_mesh[m] || material_clear(source)));
             primitives.push(prim);
         }
         if !primitives.is_empty() {
@@ -414,17 +546,13 @@ pub fn simplify(
         }
     }
     // Colours stay; pictures do not (a CAD robot's look is its colours).
-    if let Some(materials) = json.get_mut("materials").and_then(Value::as_array_mut) {
-        for material in materials {
-            strip_textures(material);
-        }
-    }
     let obj = json
         .as_object_mut()
         .ok_or("the GLB's JSON is not an object")?;
     for key in ["images", "textures", "samplers", "extensionsRequired"] {
         obj.remove(key);
     }
+    obj.insert("materials".into(), json!(finish.materials));
     obj.insert("meshes".into(), json!(new_meshes));
     obj.insert("accessors".into(), json!(out.accessors));
     obj.insert("bufferViews".into(), json!(out.views));

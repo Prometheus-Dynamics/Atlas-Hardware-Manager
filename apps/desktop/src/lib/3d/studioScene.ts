@@ -1104,6 +1104,65 @@ export function createStudioLighting(
 let robotModelTemplate: { key: string; scene: Promise<THREE.Group> } | null = null;
 
 /**
+ * How a team's CAD model is lit. The studio's light is set for the built-in robot's dark finishes: key, fill, rim,
+ * sky and room reflections together give a surface about twice its colour, which tone mapping turns pale for a CAD
+ * file's real colours. So a model's own surfaces are drawn at a share of their colour and reflections. A part the
+ * file gives no material (most CAD exports colour parts by their vertices) would get glTF's default, a white metal
+ * the room turns near-white whatever its colour: it is paint, or bare aluminium when its colour is a light neutral
+ * grey (CAD's default for an uncoloured part), which the room's reflections show as metal grey. A see-through part
+ * (a BLEND material: polycarbonate) is blended after the solid parts and writes no depth, so what is behind it shows.
+ */
+export const ROBOT_MODEL_LIGHT = { albedo: 0.6, reflection: 0.6 } as const;
+const isAluminium = (c: THREE.Color) => Math.max(c.r, c.g, c.b) - Math.min(c.r, c.g, c.b) < 0.1 && (c.r + c.g + c.b) / 3 > 0.45;
+const robotModelSurfaces = new Map<string, THREE.MeshStandardMaterial>();
+function robotModelSurface(kind: "paint" | "metal", colored: boolean): THREE.MeshStandardMaterial {
+  const key = `${kind}:${colored}`;
+  let m = robotModelSurfaces.get(key);
+  if (!m) {
+    m = new THREE.MeshStandardMaterial({
+      name: `cad-${kind}`,
+      vertexColors: colored,
+      metalness: kind === "metal" ? 0.85 : 0.08,
+      roughness: kind === "metal" ? 0.42 : 0.62,
+      color: new THREE.Color(1, 1, 1).multiplyScalar(ROBOT_MODEL_LIGHT.albedo),
+      envMapIntensity: ROBOT_MODEL_LIGHT.reflection,
+    });
+    robotModelSurfaces.set(key, m);
+  }
+  return m;
+}
+/** A mesh's colour: its first vertex's when coloured by vertices (a CAD part is one colour), else its material's. */
+function meshColor(mesh: THREE.Mesh, m: THREE.MeshStandardMaterial): THREE.Color {
+  const attr = mesh.geometry.getAttribute("color");
+  return attr && attr.count > 0 ? new THREE.Color(attr.getX(0), attr.getY(0), attr.getZ(0)) : m.color.clone();
+}
+const settled = new WeakSet<THREE.Material>();
+function robotModelMaterial(mesh: THREE.Mesh, m: THREE.Material): THREE.Material {
+  const std = m as THREE.MeshStandardMaterial;
+  if (!std.isMeshStandardMaterial) return m;
+  const colored = Boolean(mesh.geometry.getAttribute("color"));
+  if (std.transparent || std.opacity < 1) {
+    std.transparent = true;
+    std.depthWrite = false;
+    std.side = THREE.DoubleSide;
+    if (!settled.has(std)) {
+      settled.add(std);
+      std.color.multiplyScalar(ROBOT_MODEL_LIGHT.albedo);
+      std.envMapIntensity = ROBOT_MODEL_LIGHT.reflection;
+    }
+    return m;
+  }
+  const unset = std.name === "" && std.metalness === 1 && std.roughness === 1 && !std.map && !std.metalnessMap;
+  if (unset) return robotModelSurface(isAluminium(meshColor(mesh, std)) ? "metal" : "paint", colored);
+  if (!settled.has(std)) {
+    settled.add(std);
+    std.color.multiplyScalar(ROBOT_MODEL_LIGHT.albedo);
+    std.envMapIntensity = ROBOT_MODEL_LIGHT.reflection;
+  }
+  return m;
+}
+
+/**
  * A team's robot model (a GLB in the robot's frame: +x forward, +y up, -z left, metres, the floor at y = 0), parsed
  * once per `key` (its name and revision); each call returns a clone sharing the template's GPU buffers, ready to
  * stand where {@link createStudioRobotMesh}'s chassis would.
@@ -1117,8 +1176,13 @@ export async function createRobotModelMesh(key: string, glb: ArrayBuffer): Promi
         gltf.scene.traverse((node) => {
           const mesh = node as THREE.Mesh;
           if (mesh.isMesh) {
-            mesh.castShadow = true;
-            mesh.receiveShadow = true;
+            mesh.material = Array.isArray(mesh.material)
+              ? mesh.material.map((m) => robotModelMaterial(mesh, m))
+              : robotModelMaterial(mesh, mesh.material);
+            const seeThrough = (Array.isArray(mesh.material) ? mesh.material : [mesh.material]).some((m) => m.transparent);
+            mesh.castShadow = !seeThrough;
+            mesh.receiveShadow = !seeThrough;
+            if (seeThrough) mesh.renderOrder = 2;
           }
         });
         markSceneShared(gltf.scene);
