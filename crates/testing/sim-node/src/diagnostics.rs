@@ -213,8 +213,11 @@ fn serve(listener: &UnixListener, places: &Places, faults: &Faults, stop: &Atomi
                 let _ = conn.write_all(b"camera cam0 state=streaming isp active=1 reason=-\nok\n");
             }
         }
-        if places.root_helper.join("ask").exists() {
-            let _ = helios_diagnostics::root_answer(&places.root_helper, &places.proc);
+        // The ask goes once it is answered: read while its asker was still writing it, it was empty and refused,
+        // and taking it away then left the capture waiting its 9 s for nothing (gate, 2026-12-11).
+        if places.root_helper.join("ask").exists()
+            && helios_diagnostics::root_answer(&places.root_helper, &places.proc).is_ok()
+        {
             let _ = fs::remove_file(places.root_helper.join("ask"));
         }
         std::thread::sleep(Duration::from_millis(20));
