@@ -442,34 +442,12 @@ test("desktop TitleBar renders real Prometheus flame icon, opens Command Palette
   await expect(tb.locator(".tb-crumb-pill")).toHaveText("Docs");
 });
 
-test("Pipelines node palette exposes external MJPEG, stereo SBS, Limelight, PhotonVision, Orion, IMU & multi-pose fusion nodes", async ({ app }) => {
+test("Pipelines' models manager lists the board's /data/models and runs one on a camera", async ({ app }) => {
   await demoSettled(app);
   await app.locator("aside.side").getByText(DEMO.running.name).click();
   await app.locator('[data-ws="pipelines"]').click();
   await expect(app.locator('[data-workspace="pipelines"]')).toBeVisible();
   await app.locator('[data-pipe-mode="graph"]').click();
-  await app.locator('[data-workspace="pipelines"]').getByRole("tab", { name: /Nodes/i }).click();
-
-  const lib = app.locator("[data-node-library]");
-  const search = lib.locator(".palette-search input.inp");
-  const expectedNodes = [
-    "Remote MJPEG Stream",
-    "Side-by-Side Stereo Split",
-    "NT4 Limelight Source",
-    "NT4 PhotonVision Source",
-    "Orion Peer Pose Source",
-    "Orion Peer IMU Source",
-    "Multi-Cam + IMU 6-DOF Fusion",
-    "YOLO Object Detect",
-    "Image Classifier",
-    "Export 2D Detections JSON",
-  ];
-
-  for (const label of expectedNodes) {
-    await search.fill(label);
-    await expect(lib.locator(".pal-card").filter({ hasText: label }).first()).toBeVisible();
-  }
-  await search.fill("");
 
   // Open on-board AI Models Manager modal and verify simulated /data/models listing + Use Path + 1-click Run on Camera
   await app.locator("[data-models-btn]").click();

@@ -1068,6 +1068,31 @@
   let presetOf = $state<Record<string, string | null>>({});
   /** Each running pipeline's settings as the board last reported them (`runSettings`). */
   const runSettingsOf: Record<string, Record<string, unknown>> = {};
+  /** Each pipeline's plan as the board last reported its run (`adoptRunGraph`): what Reset goes back to, and the
+   *  wires data is drawn flowing on. */
+  let boardPlans = $state.raw<Record<string, { nodes: GraphNode[]; edges: GraphEdge[] }>>({});
+
+  /** A wire by what it joins (node and port names), so the same wire drawn again is the same wire. */
+  function wireKey(nodes: GraphNode[], e: GraphEdge): string {
+    const from = nodes.find((n) => n.uid === e.fromNode);
+    const to = nodes.find((n) => n.uid === e.toNode);
+    return `${e.fromNode}.${from?.outputs[e.fromPort]?.name ?? e.fromPort}>${e.toNode}.${to?.inputs[e.toPort]?.name ?? e.toPort}`;
+  }
+  /** Whether `pipe`'s nodes or wires are not the board's plan `plan`. Where nodes stand is not the plan. */
+  function planDiffers(pipe: { nodes: GraphNode[]; edges: GraphEdge[] }, plan: { nodes: GraphNode[]; edges: GraphEdge[] }): boolean {
+    const nodesOf = (p: typeof plan) => p.nodes.map((n) => `${n.uid}=${n.catalogId}`).sort().join(",");
+    const wiresOf = (p: typeof plan) => p.edges.map((e) => wireKey(p.nodes, e)).sort().join(",");
+    return nodesOf(pipe) !== nodesOf(plan) || wiresOf(pipe) !== wiresOf(plan);
+  }
+  const clonePlan = (p: { nodes: GraphNode[]; edges: GraphEdge[] }) => ({
+    nodes: p.nodes.map((n) => ({
+      ...n,
+      inputs: n.inputs.map((x) => ({ ...x })),
+      outputs: n.outputs.map((x) => ({ ...x })),
+      params: n.params.map(cloneParam),
+    })),
+    edges: p.edges.map((e) => ({ ...e })),
+  });
 
   /** Draws a pipeline the board lists by name only from its run's plan (`board.pipeline.heatmap`'s `run`), once per
    *  plan and catalog: its node kinds' settings, the run's values, and only the run settings its preset's patch
@@ -1081,9 +1106,12 @@
     if (!built) return;
     const key = `${catalog.size}|${built.nodes.map((n) => n.catalogId).join(",")}|${built.edges.map((e) => e.id).join(",")}`;
     if (pipe.runKey === key) return;
+    // A plan the user edited away from the board's is kept as it is; only what Reset goes back to follows the board.
+    const before = boardPlans[pipeId];
+    const edited = before !== undefined && planDiffers(pipe, before);
     const preset = presetOf[pipeId] ?? null;
     const applies = preset ? (PATCH_APPLIES[preset] ?? []) : [];
-    pipe.nodes = built.nodes.map((n) => ({
+    const nodes: GraphNode[] = built.nodes.map((n) => ({
       uid: n.uid,
       catalogId: n.catalogId,
       name: n.name,
@@ -1095,9 +1123,13 @@
       outputs: n.outputs,
       params: (n.kind?.params ?? []).map((p) => ({ ...cloneParam(p), ...(applies.includes(p.key) ? {} : { readonly: true }) })),
     }));
-    pipe.edges = built.edges;
+    applyParamMapToNodes(nodes, runSettingsOf[pipeId] ?? {});
+    boardPlans = { ...boardPlans, [pipeId]: clonePlan({ nodes, edges: built.edges }) };
     pipe.runKey = key;
-    applyParamMapToNodes(pipe.nodes, runSettingsOf[pipeId] ?? {});
+    if (!edited) {
+      pipe.nodes = nodes;
+      pipe.edges = built.edges;
+    }
     if (activePipeId === pipeId && !pipe.nodes.some((n) => n.uid === selectedNodeUid)) {
       selectedNodeUid = pipe.nodes[1]?.uid ?? pipe.nodes[0]?.uid ?? "";
     }
@@ -1196,6 +1228,13 @@
   const activePipe = $derived(pipelines.find((p) => p.id === activePipeId) ?? pipelines[0] ?? EMPTY_PIPE);
   const selectedNode = $derived(activePipe.nodes.find((n) => n.uid === selectedNodeUid) ?? null);
   const isActiveRunning = $derived(runningPipeIds.includes(activePipe.id));
+  /** The wires of the board's plan for the shown pipeline's run (data is drawn flowing on these only), and whether
+   *  the shown plan was edited away from it. */
+  const boardWires = $derived.by(() => {
+    const plan = boardPlans[activePipe.id];
+    return new Set(plan ? plan.edges.map((e) => wireKey(plan.nodes, e)) : []);
+  });
+  const planEdited = $derived(boardPlans[activePipe.id] !== undefined && planDiffers(activePipe, boardPlans[activePipe.id]!));
   const hasAnyRunning = $derived(runningPipeIds.length > 0);
   const isSelectedMlPipe = $derived(
     /(?:ml-|yolo|classify|tflite|mobilenet)/i.test(activePipe.id) ||
@@ -1518,10 +1557,7 @@
       if (!item || typeof item !== "object") continue;
       const id = String(item.id ?? item.operator ?? item.name ?? "").trim();
       if (!id) continue;
-      const rawName = String(item.label ?? item.title ?? item.name ?? id).trim();
-      const name = rawName === id
-        ? id.replace(/^(eidos|styx|daedalus|lemnos)[:.]/i, "").replace(/[._-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())
-        : rawName;
+      const name = String(item.label ?? item.title ?? item.name ?? id).trim() || id;
       const rawSrc = String(item.source ?? item.provider ?? item.namespace ?? "").toLowerCase();
       const source: NodeSource =
         rawSrc.includes("styx") || id.toLowerCase().startsWith("styx.")
@@ -1573,7 +1609,7 @@
         name,
         source,
         category,
-        desc: String(item.desc ?? item.description ?? `Live ${source} operator advertised by ${boardName}.`),
+        desc: String(item.desc ?? item.summary ?? item.description ?? ""),
         inputs: parsePorts(item.inputs, [{ name: "in", type: "Frame" }]),
         outputs: parsePorts(item.outputs, [{ name: "out", type: "Frame" }]),
         params,
@@ -1582,6 +1618,8 @@
     return out;
   }
 
+  /** The one pending re-ask of a board's node list. */
+  let catalogRetry: ReturnType<typeof setTimeout> | null = null;
   async function loadBoardCatalog(bid: string, force = false) {
     if (!bid || !online) return;
     if (!force && catalogLoadedFor === bid) return;
@@ -1602,13 +1640,30 @@
         after = next;
       }
       remoteCatalogNodes = parseRemoteCatalog({ nodes });
+      if (remoteCatalogNodes.length > 0) return;
     } catch {
-      // Optional live board catalog RPC; curated Eidos + Styx catalog remains complete
+      if (bid !== boardId) return;
     }
+    // No list yet (none given, or the call failed): asked again in 5 s while this board is shown, never given up.
+    if (catalogRetry !== null || retriesStopped) return;
+    catalogRetry = setTimeout(() => {
+      catalogRetry = null;
+      if (bid === boardId && catalogLoadedFor === bid && remoteCatalogNodes.length === 0) void loadBoardCatalog(bid, true);
+    }, 5000);
   }
 
 
 
+  /** The one pending re-read of a board that has no pipelines to give yet. */
+  let listRetry: ReturnType<typeof setTimeout> | null = null;
+  // The page gone, nothing is asked again.
+  $effect(() => () => {
+    if (listRetry !== null) clearTimeout(listRetry);
+    if (catalogRetry !== null) clearTimeout(catalogRetry);
+    listRetry = catalogRetry = null;
+    retriesStopped = true;
+  });
+  let retriesStopped = false;
   async function loadBoardPipelines(force = false) {
     const bid = boardId;
     if (!bid || !online) return;
@@ -1701,6 +1756,14 @@
         daedalusRpcMissingFor = bid;
       }
     } finally {
+      // A board with no pipelines to give yet (none running, or the call failed) is asked again in 5 s while it is
+      // shown, never given up: its pipelines and node list appear when it starts giving them.
+      if (bid === boardId && !hasLiveDaedalus && listRetry === null && !retriesStopped) {
+        listRetry = setTimeout(() => {
+          listRetry = null;
+          if (bid === boardId && !hasLiveDaedalus) void loadBoardPipelines(true);
+        }, 5000);
+      }
       loadingPipes = false;
     }
   }
@@ -2150,36 +2213,13 @@
     return { tier: "cool", color: "#10b981", bg: "rgba(16, 185, 129, 0.16)" };
   }
 
-  // ── Curated Catalog (+ dynamically merged `board.pipeline.catalog` operators) ────
+  // ── The node list: the board's `board.pipeline.catalog`, nothing else. Atlas's own words for a node are keyed by
+  // the board's id (EIDOS_CATALOG); a node Atlas has none for shows by its id. ────
   const allCatalog = $derived.by((): CatalogNode[] => {
-    const out = [...EIDOS_CATALOG];
-    const seen = new Set(out.map((n) => n.id));
-    for (const rn of remoteCatalogNodes) {
-      if (!seen.has(rn.id)) {
-        seen.add(rn.id);
-        out.push(rn);
-      }
-    }
-    for (const dev of hardware) {
-      if (dev.name.toLowerCase().includes("daedalus") || dev.name.toLowerCase().includes("eidos")) {
-        for (const r of dev.readings) {
-          if (r.name.includes(".") && !seen.has(r.name)) {
-            seen.add(r.name);
-            out.push({
-              id: r.name,
-              name: r.name.replace(/^eidos[:.]/i, "").replace(/[._]+/g, " "),
-              source: "Daedalus",
-              category: inferPaletteCategory("", r.name),
-              desc: `Live operator advertised on ${boardName}.`,
-              inputs: [{ name: "in", type: "Frame" }],
-              outputs: [{ name: "out", type: "Frame" }],
-              params: [],
-            });
-          }
-        }
-      }
-    }
-    return out;
+    return remoteCatalogNodes.map((n) => {
+      const ours = EIDOS_CATALOG.find((c) => c.id === n.id || `eidos:${c.id}` === n.id);
+      return ours ? { ...n, name: ours.name, category: ours.category, desc: n.desc || ours.desc } : n;
+    });
   });
 
   const paletteSections = $derived.by(() => {
@@ -4681,6 +4721,11 @@
           </div>
 
           <div class="palette-scroll">
+            {#if allCatalog.length === 0}
+              <div class="sec-empty" data-node-library-empty>
+                {online ? `${boardName} gives no node list.` : `${boardName} is not connected: the node list comes from the board.`}
+              </div>
+            {/if}
             {#each paletteSections as sec (sec.id)}
               {@const isOpen = Boolean(libQuery.trim()) || Boolean(openCategories[sec.id])}
               <div class="cat-sec">
@@ -4800,6 +4845,9 @@
         <span class="chip {isHeatmapLive ? 'ok' : 'neu'} mono" title="The board's own step timings for one frame, summed" data-pipeline-processing>
           {totalMs !== null ? `processing ${totalMs.toFixed(1)} ms/frame` : "processing —"}
         </span>
+        {#if planEdited}
+          <span class="chip warn mono" data-plan-edited>edited · not applied</span>
+        {/if}
         <span class="sp"></span>
         <button
           type="button"
@@ -4845,10 +4893,18 @@
           type="button"
           class="btn sm quiet"
           title="Reset canvas zoom and pan"
+          data-graph-reset
           onclick={() => {
             zoom = 0.86;
             panX = 18;
             panY = 20;
+            // An edited plan goes back to the board's.
+            const plan = boardPlans[activePipe.id];
+            if (plan && planEdited) {
+              const back = clonePlan(plan);
+              mutatePipe((p) => ({ ...p, nodes: back.nodes, edges: back.edges }));
+              selectedNodeUid = back.nodes[1]?.uid ?? back.nodes[0]?.uid ?? "";
+            }
           }}
         >
           Reset
@@ -5397,7 +5453,7 @@
                         stroke-linecap="round"
                         opacity={wiring ? 0.35 : 0.85}
                       />
-                      {#if isActiveRunning && !wiring}
+                      {#if isActiveRunning && !wiring && boardWires.has(wireKey(activePipe.nodes, ed))}
                         <path
                           class="wire-flow"
                           d={dPath}

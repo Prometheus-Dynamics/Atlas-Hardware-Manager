@@ -105,10 +105,21 @@ test("the workbench bar opens Cameras & Pipelines in its Simple view, with the n
   await expect(app.locator("[data-pipeline-simple-io]")).toBeVisible();
   await app.locator('[data-pipe-mode="graph"]').click();
   await app.locator('[data-workspace="pipelines"]').getByRole("tab", { name: /Nodes/i }).click();
-  await expect(app.locator('[data-node-library]')).toContainText("Sensors");
-  await expect(app.locator('[data-node-library]')).toContainText("Lemnos IMU");
-  await app.locator('[data-node-library]').getByRole("button", { name: /Pose & Geometry/i }).click();
-  await expect(app.locator('[data-node-library]')).toContainText("IMU Pose Fusion");
+  // The node list is the board's: with none from the board it says so, and shows no node of Atlas's own.
+  const library = app.locator("[data-node-library]");
+  await expect(library.locator("[data-node-library-empty]")).toBeVisible();
+  await expect(library.locator(".cat-sec")).toHaveCount(0);
+  // A board with three nodes gives a list of exactly three.
+  await bridge.call("sim.node", { helios_catalog: 3 });
+  await expect
+    .poll(async () => ((await bridge.call("board.helios.offers", { id: BOARD.id })) as { calls: string[] }).calls, SETTLE)
+    .toContain("board.pipeline.catalog");
+  // The page asks again on its own: the list comes when the board gives one.
+  await expect(library.locator("[data-node-library-empty]")).toBeHidden(SETTLE);
+  const counts = await library.locator(".cat-cnt").allTextContents();
+  expect(counts.reduce((sum, n) => sum + Number(n), 0)).toBe(3);
+  await library.getByPlaceholder(/Search nodes/).fill("eidos:");
+  await expect(library.locator(".pal-card")).toHaveCount(3);
 });
 
 test("the workbench bar opens Results: an idle field, its layers, 3D Depth and Detections", async ({ app, bridge }) => {

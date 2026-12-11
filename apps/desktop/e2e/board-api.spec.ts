@@ -92,7 +92,7 @@ test("board.pipeline.* goes to the board's helios-api over Orion", async ({ app,
 test("board.pipeline.catalog pages, and the Nodes list holds every page's nodes", async ({ app, bridge }) => {
   await demoSettled(app);
   const id = BOARD.id;
-  await bridge.call("sim.node", { helios_catalog: 5 });
+  await bridge.call("sim.node", { helios_catalog: 14 });
   await expect
     .poll(async () => ((await bridge.call("board.helios.offers", { id })) as { calls: string[] }).calls, SETTLE)
     .toContain("board.pipeline.catalog");
@@ -116,9 +116,10 @@ test("board.pipeline.catalog pages, and the Nodes list holds every page's nodes"
   await app.locator('[data-ws="pipelines"]').click();
   await app.getByRole("tab", { name: /^Nodes\b/ }).click();
   const library = app.locator("[data-node-library]");
-  await library.getByPlaceholder(/Search nodes/).fill("Source");
-  // The last page's node is there: the palette asked after every `next`.
-  await expect(library.locator(".pal-card", { hasText: /^\s*Source\b/ }).first()).toBeVisible(SETTLE);
+  await library.getByPlaceholder(/Search nodes/).fill("styx.source");
+  // The last page's node is there, by the board's id (the board gives it no label): the palette asked after every
+  // `next`.
+  await expect(library.locator(".pal-card", { hasText: "styx.source" }).first()).toBeVisible(SETTLE);
 });
 
 // With daedalusd running, the Pipelines page reads the board's answers by helios/api/board.toml's shapes: the

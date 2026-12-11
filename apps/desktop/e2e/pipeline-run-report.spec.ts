@@ -78,3 +78,43 @@ test("the Graph view of a running preset is the run's plan as the board reports 
   await expect(ws.locator('[data-edge="Multi-Tag Localization → AprilTag JSON"]')).toHaveCount(1);
   await expect(ws.locator(".graph-canvas")).not.toContainText("host");
 });
+
+// A plan edited on the page is not the board's: data is drawn flowing only on the wires of the plan the board reports
+// for the run, the page says the plan is edited and not applied, and Reset goes back to the board's plan.
+test("an edited plan of a running preset shows no flow on what the board is not running, and Reset returns to the board's", async ({ app, bridge }) => {
+  const { ws } = await runApriltag(app, bridge);
+  await ws.locator('[data-pipe-mode="graph"]').click();
+  const nodes = ws.locator("[data-graph-node]");
+  await expect(nodes).toHaveCount(4, SETTLE);
+  await expect(ws.locator("[data-edge] .wire-flow")).toHaveCount(6);
+  await expect(ws.locator("[data-plan-edited]")).toHaveCount(0);
+
+  // A node from the board's list, laid out apart, and a wire into it from the camera.
+  await ws.getByRole("tab", { name: /^Nodes\b/ }).click();
+  const library = ws.locator("[data-node-library]");
+  await library.getByPlaceholder(/Search nodes/).fill("dense.map");
+  await library.locator(".pal-card").first().click();
+  await expect(nodes).toHaveCount(5);
+  await ws.getByRole("button", { name: "Arrange" }).click();
+  const added = nodes.nth(4);
+  const from = nodes.filter({ hasText: "Camera Input" }).locator(".g-port-row.out").first();
+  const to = added.locator(".g-port-row.in", { hasText: /^\s*frame\s*$/ });
+  const a = (await from.boundingBox())!;
+  const b = (await to.boundingBox())!;
+  await app.mouse.move(a.x + a.width - 4, a.y + a.height / 2);
+  await app.mouse.down();
+  await app.mouse.move(b.x + 20, b.y + b.height / 2, { steps: 8 });
+  await app.mouse.up();
+  await expect(ws.locator("[data-edge]")).toHaveCount(7);
+
+  // Nothing flows on it: the board is not running it. The board's own six wires still do.
+  await expect(ws.locator("[data-edge] .wire-flow")).toHaveCount(6);
+  await expect(ws.locator('[data-edge="Camera Input → eidos:dense.map"] .wire-flow')).toHaveCount(0);
+  await expect(ws.locator("[data-plan-edited]")).toHaveText("edited · not applied");
+
+  // Reset: the board's plan again.
+  await ws.locator("[data-graph-reset]").click();
+  await expect(nodes).toHaveCount(4);
+  await expect(ws.locator("[data-edge]")).toHaveCount(6);
+  await expect(ws.locator("[data-plan-edited]")).toHaveCount(0);
+});

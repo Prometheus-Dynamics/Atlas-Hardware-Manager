@@ -1479,7 +1479,7 @@ impl SimHelios {
         Self::start_with_catalog(socket, board_id, 0, crate::styx::Claims::default())
     }
 
-    /// As [`SimHelios::start`], with a pipeline catalog when `nodes` is over 0 (the real board's entries, [`catalog_nodes`]), paged
+    /// As [`SimHelios::start`], with a pipeline catalog of `nodes` nodes (the first of the real board's entries, [`catalog_nodes`]), paged
     /// [`CATALOG_PER_PAGE`] at a time. The cameras its add-ons hold are claimed in `claims`.
     ///
     /// # Errors
@@ -1983,15 +1983,12 @@ fn write_record(orion: &Orion, resource: &ResourceName) -> Result<(), String> {
     Ok(())
 }
 
-/// The simulated catalog's nodes: none for `count` 0, else the real board's entries for the nodes its presets use
+/// The simulated catalog's first `count` nodes: the real board's entries for the nodes its presets use
 /// ([`PIPELINES`]), as helios-api lists them.
 fn catalog_nodes(count: usize) -> Vec<Value> {
-    if count == 0 {
-        return Vec::new();
-    }
     pipelines()["catalog"]
         .as_array()
-        .cloned()
+        .map(|all| all.iter().take(count).cloned().collect())
         .unwrap_or_default()
 }
 
@@ -2311,6 +2308,7 @@ mod tests {
         assert_eq!(none["nodes"], json!([]));
 
         journal.catalog = catalog_nodes(5);
+        assert_eq!(journal.catalog.len(), 5);
         let mut after = String::new();
         let mut seen = Vec::new();
         let mut pages = 0;
@@ -2335,8 +2333,8 @@ mod tests {
                 None => break,
             }
         }
-        // The real board's 14 entries, two a page.
-        assert_eq!(pages, 7);
+        // The first 5 of the real board's entries, two a page.
+        assert_eq!(pages, 3);
         assert_eq!(
             seen,
             catalog_nodes(5)
