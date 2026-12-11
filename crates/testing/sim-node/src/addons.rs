@@ -26,6 +26,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use helios_addons::package::{self, TrustedKey};
 use helios_addons::store::{BoardFacts, Store, System, UnitSpec};
@@ -45,6 +46,8 @@ pub const CAMERAS: [&str; 2] = ["cam0", "cam1"];
 /// The board's family, as its add-on facts give it.
 const FAMILY: &str = "sim";
 const ARCH: &str = "aarch64";
+/// How long a program that says itself when it is ready takes to.
+const READY_AFTER: Duration = Duration::from_secs(3);
 /// The uid and gid every add-on account has here.
 const ACCOUNT: (u32, u32) = (60_001, 60_001);
 
@@ -79,6 +82,8 @@ fn board_api() -> String {
 #[derive(Default)]
 struct SimSystem {
     active: RefCell<BTreeSet<String>>,
+    /// When each unit that says itself when it is ready (`ready = "notify"`) says so.
+    ready: RefCell<BTreeMap<String, Instant>>,
     failed: RefCell<BTreeSet<String>>,
 }
 
@@ -96,10 +101,15 @@ impl System for SimSystem {
         }
         Ok(())
     }
-    fn restart(&self, units: &[String], _: bool) -> Result<(), String> {
+    fn restart(&self, units: &[String], wait: bool) -> Result<(), String> {
         let mut failed = self.failed.borrow_mut();
+        let mut ready = self.ready.borrow_mut();
         for unit in units {
             failed.remove(unit);
+            ready.remove(unit);
+            if !wait {
+                ready.insert(unit.clone(), Instant::now() + READY_AFTER);
+            }
         }
         self.active.borrow_mut().extend(units.iter().cloned());
         Ok(())
@@ -111,7 +121,12 @@ impl System for SimSystem {
         if self.failed.borrow().contains(unit) {
             "failed"
         } else if self.active.borrow().contains(unit) {
-            "active"
+            let starts = self.ready.borrow().get(unit).copied();
+            if starts.is_some_and(|ready| Instant::now() < ready) {
+                "activating"
+            } else {
+                "active"
+            }
         } else {
             "inactive"
         }
@@ -158,7 +173,7 @@ fn facts() -> BoardFacts {
     let pool: Vec<String> = (1..=16).map(|n| format!("\"helios-addon-{n}\"")).collect();
     toml::from_str(&format!(
         "family = \"{FAMILY}\"\n[interfaces]\nboard-api = \"{}\"\naddon-format = \"1.0\"\naddon-page = \"1.0\"\n\
-         [accounts]\npool = [{}]\ngroup = \"helios-addons\"\n\
+         base-libs = \"1.0\"\nstyx-ipc = \"5.0\"\n[accounts]\npool = [{}]\ngroup = \"helios-addons\"\n\
          [reserved]\nports = [5800, 5810, 9200]\nnt-tables = [\"helios\"]\n",
         board_api(),
         pool.join(", ")
@@ -346,6 +361,15 @@ fn build_with(
     spec.manifest = spec
         .manifest
         .replacen("\n\n[[run]]", &format!("\n{keys}\n[[run]]"), 1);
+    if *seed == UNTRUSTED_SEED && version == "0.4.0" {
+        spec.manifest = spec
+            .manifest
+            .replace("\nsummary", "\nboards = [\"field-board\"]\nsummary")
+            .replace(
+                "exec = \"bin/run\"",
+                "exec = \"bin/run\"\nready = \"notify\"\nstart_seconds = 60",
+            );
+    }
     let tree = dir.join(format!(".tree-{name}-{version}"));
     let _ = fs::remove_dir_all(&tree);
     fs::create_dir_all(tree.join("bin")).map_err(|e| e.to_string())?;
@@ -376,7 +400,10 @@ fn build_with(
 /// - `tampered`: `tag-logger` with one byte of its payload changed after signing;
 /// - `untrusted`: `tag-logger` signed with a key the board does not trust;
 /// - `icon-refused`: `tag-logger` 0.1.0 whose icon has bytes after its PNG end;
-/// - `not-a-package`: a text file.
+/// - `not-a-package`: a text file;
+/// - `real`: `tag-logger` 0.4.0 as a real one is made: for one board family (`field-board`), saying itself when it is
+///   ready, its file name long, signed with a key this board does not trust. The file `field-board.keys` beside it has
+///   that key, as a board's slot key list does, for [`SimAddons::accept`].
 ///
 /// # Errors
 ///
@@ -420,6 +447,17 @@ pub fn package_file(kind: &str, dir: &Path) -> Result<PathBuf, String> {
                 vec![("icon", "icon.png", crate::addon_icons::after_iend())],
             )?,
         ),
+        "real" => {
+            fs::write(
+                dir.join("field-board.keys"),
+                format!("{} Field keys\n", package::public_hex(&UNTRUSTED_SEED)),
+            )
+            .map_err(|e| e.to_string())?;
+            (
+                "tag-logger-of-the-field-board-0.4.0-release-candidate-2-aarch64.addon",
+                build(dir, "tag-logger", "0.4.0", &UNTRUSTED_SEED)?,
+            )
+        }
         "not-a-package" => ("notes.addon", b"not an add-on\n".to_vec()),
         other => return Err(format!("no test package {other}")),
     };
@@ -484,6 +522,15 @@ impl SimAddons {
                 .map_err(|e| format!("{name} {version}: {e}"))?;
         }
         Ok(addons)
+    }
+
+    /// Makes the board take real packages: those made for `family`, signed with a key of `keys` (lines of the board's
+    /// slot key list, `<64 hex public key> <owner>`).
+    pub fn accept(&mut self, family: Option<&str>, keys: &str) {
+        if let Some(family) = family {
+            family.clone_into(&mut self.store.facts.family);
+        }
+        self.store.keys.extend(package::parse_keys(keys));
     }
 
     /// Puts the showcase's add-ons in place of the test ones; [`SimAddons::follow`] then serves their calls.

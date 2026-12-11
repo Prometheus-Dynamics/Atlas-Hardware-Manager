@@ -703,6 +703,18 @@ impl SimNode {
         Ok(())
     }
 
+    /// Makes the simulated helios-api take real add-on packages (see [`crate::addons::SimAddons::accept`]).
+    ///
+    /// # Errors
+    ///
+    /// When no simulated helios-api runs.
+    pub fn accept_addons(&self, family: Option<String>, keys: String) -> Result<(), String> {
+        let helios = lock(&self.helios);
+        let helios = helios.as_ref().ok_or("no simulated helios-api runs")?;
+        helios.accept_addons(family, keys);
+        Ok(())
+    }
+
     /// Sets what the board's diagnostics capture is made to do (see [`crate::diagnostics::Faults`]); each given is
     /// set, the others kept (an empty `caller` goes back to Orion's).
     ///

@@ -1455,19 +1455,27 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             lock(&world.inner.picks.queued).push_back(path.clone());
             Ok(serde_json::json!({ "path": path }))
         }
-        // An add-on package the simulated person chooses next (atlas_sim_node::addons::package_file: `new`, `update`,
-        // `older`, `tampered`, `untrusted`, `not-a-package`).
+        // An add-on package the simulated person chooses next: one of the test ones by `kind`
+        // (atlas_sim_node::addons::package_file: `new`, `update`, `older`, `tampered`, `untrusted`, `not-a-package`),
+        // or any file by `path`.
         "sim.pick_addon" => {
             #[derive(Deserialize)]
             struct Package {
+                #[serde(default)]
                 kind: String,
+                path: Option<PathBuf>,
             }
-            let Package { kind } = args(name, arguments)?;
-            let dir = core
-                .dirs()
-                .map(|dirs| dirs.data.join("sim-files"))
-                .ok_or_else(|| CallError::from("the app has no data directory"))?;
-            let path = atlas_sim_node::addons::package_file(&kind, &dir).map_err(CallError)?;
+            let Package { kind, path } = args(name, arguments)?;
+            let path = match path {
+                Some(path) => path,
+                None => {
+                    let dir = core
+                        .dirs()
+                        .map(|dirs| dirs.data.join("sim-files"))
+                        .ok_or_else(|| CallError::from("the app has no data directory"))?;
+                    atlas_sim_node::addons::package_file(&kind, &dir).map_err(CallError)?
+                }
+            };
             lock(&world.inner.picks.queued).push_back(path.clone());
             Ok(serde_json::json!({ "path": path }))
         }
@@ -1639,6 +1647,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 addon_fail: Option<String>,
                 /// Puts the showcase's add-ons (the app's videos) in place of the test ones.
                 addons_showcase: Option<bool>,
+                /// Makes the board take real add-on packages: `[family, keys]`, the board family they are made for and
+                /// the file of the keys they are signed with, as a board's slot key list has them.
+                addons_accept: Option<(String, PathBuf)>,
                 /// The board's diagnostics capture: its security switch on, Styx's control socket silent (the `styx`
                 /// part times out), each fetched piece with one byte changed.
                 diagnostics_security: Option<bool>,
@@ -1785,6 +1796,14 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                         hook.addon_fail
                             .as_deref()
                             .map_or(Ok(()), |name| node.fail_addon(name))
+                    });
+                    let helios = helios.and_then(|()| {
+                        let Some((family, file)) = hook.addons_accept.clone() else {
+                            return Ok(());
+                        };
+                        let keys = std::fs::read_to_string(&file)
+                            .map_err(|e| format!("{}: {e}", file.display()))?;
+                        node.accept_addons(Some(family), keys)
                     });
                     let helios = helios.and_then(|()| {
                         if hook.addons_showcase == Some(true) {

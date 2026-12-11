@@ -237,6 +237,17 @@
     return "";
   }
 
+  function forget(key: string) {
+    const { [key]: _gone, ...rest } = failed;
+    failed = rest;
+  }
+
+  // Started again, or stopped, what it refused before says nothing of it now.
+  $effect(() => {
+    void live;
+    untrack(() => (failed = {}));
+  });
+
   /** Sends part `p`'s call with its new value (rules 3 and 5). */
   async function send(key: string, p: Part, value: unknown, row?: Row) {
     const d = decl(p["call"]);
@@ -244,8 +255,7 @@
     const filled = fill(d, { arg: p["arg"], value, row });
     if ("missing" in filled) return;
     sending = { ...sending, [key]: true };
-    const { [key]: _gone, ...rest } = failed;
-    failed = rest;
+    forget(key);
     try {
       await call("board.addon.call", { id: boardId, addon, call: d.name, args: filled.args });
     } catch (e) {
@@ -419,8 +429,8 @@
   {:else if p.kind === "help"}
     <span class="ap-help" data-addon-part="help"><span class="ap-sub">{String(p["label"] ?? "")}</span><HelpTip text={String(p["text"] ?? "")} align="left" /></span>
   {/if}
-  {#if failed[key]}
-    <span class="ap-fail" data-addon-failed><Notice tone="err" text={failed[key]!} dismissible={false} /></span>
+  {#if failed[key] && !row}
+    <span class="ap-fail" data-addon-failed><Notice tone="err" text={failed[key]!} ondismiss={() => forget(key)} /></span>
   {/if}
 {/snippet}
 
@@ -477,6 +487,14 @@
                         <span class="ap-cell">{@render control(c, s, `${key}.${ri}.${ci}`, r)}</span>
                       {/each}
                     </div>
+                    {#each columns as _, ci (ci)}
+                      {@const at = `${key}.${ri}.${ci}`}
+                      {#if failed[at]}
+                        <span class="ap-fail ap-row-fail" data-addon-failed
+                          ><Notice tone="err" text={failed[at]!} ondismiss={() => forget(at)} /></span
+                        >
+                      {/if}
+                    {/each}
                   {/each}
                 </div>
               {/if}
@@ -619,6 +637,13 @@
   .ap-fail {
     min-width: 0;
     flex: 1;
+  }
+  /* Under its row, as wide as the table: its words widen no column. */
+  .ap-row-fail {
+    grid-column: 1 / -1;
+    width: 0;
+    min-width: 100%;
+    padding: 2px 10px;
   }
   .ell {
     overflow: hidden;

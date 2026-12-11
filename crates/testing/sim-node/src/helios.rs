@@ -1126,6 +1126,11 @@ enum AddonOrder {
     Fail(String),
     /// The showcase's take the place of the test ones.
     Showcase,
+    /// Packages made for this board family, signed with one of these keys, are taken.
+    Accept {
+        family: Option<String>,
+        keys: String,
+    },
 }
 
 impl SimHelios {
@@ -1252,6 +1257,11 @@ impl SimHelios {
     /// Puts the showcase's add-ons in place of the test ones (see [`crate::addons::SimAddons::showcase`]).
     pub fn showcase_addons(&self) {
         self.order(AddonOrder::Showcase);
+    }
+
+    /// Makes the board take real packages (see [`crate::addons::SimAddons::accept`]).
+    pub fn accept_addons(&self, family: Option<String>, keys: String) {
+        self.order(AddonOrder::Accept { family, keys });
     }
 
     fn order(&self, order: AddonOrder) {
@@ -1425,6 +1435,9 @@ impl Served {
             for order in &orders {
                 match order {
                     AddonOrder::Fail(name) => self.addons.fail(name),
+                    AddonOrder::Accept { family, keys } => {
+                        self.addons.accept(family.as_deref(), keys);
+                    }
                     AddonOrder::Showcase => {
                         if let Err(error) = self.addons.showcase() {
                             eprintln!("sim add-ons: {error}");
@@ -1475,7 +1488,10 @@ impl Served {
                             serde_json::from_slice(&args).unwrap_or(Value::Null)
                         };
                         let answered = self.addons.call(&name, &args);
-                        self.say_addons();
+                        // A package comes in 40 kB pieces, none of which changes the list.
+                        if name != "addon.upload" {
+                            self.say_addons();
+                        }
                         answered
                     } else {
                         self.journal.answer(&name, &args)

@@ -287,7 +287,7 @@ test("an add-on is installed and updated from a file, and a bad file is refused 
 
   await bridge.call("sim.pick_addon", { kind: "new" });
   await app.locator("[data-addon-install]").click();
-  await expect(said).toContainText("Installed tag-logger 0.1.0", SETTLE);
+  await expect(said).toContainText("Installed Tag logger 0.1.0", SETTLE);
   await expect(app.locator('[data-panel="addons"] [data-addon]')).toHaveCount(7);
   await expect(entry(app)).toHaveAttribute("data-addon-entry", "tag-logger");
   await expect(stateOf(app, "tag-logger")).toHaveAttribute("data-addon-state", "running");
@@ -416,17 +416,153 @@ test("an update or a rollback shows that version's icon, and an icon the board r
   expect(refused).toContain("has no light icon");
 });
 
+test("an icon is as tall as its entry's two lines, its place kept empty until it fades in", async ({ app, bridge }) => {
+  const calls = await iconCalls(app, true);
+  await openAddons(app, bridge);
+  const waiting = icon(row(app, "every-part"));
+  await expect(waiting).toHaveAttribute("data-addon-icon", "waiting");
+  expect(await waiting.locator("svg, img").count()).toBe(0);
+  const box = (await waiting.boundingBox())!;
+  const lines = (await row(app, "every-part").locator(".aw-name").boundingBox())!;
+  expect(Math.abs(box.height - lines.height)).toBeLessThanOrEqual(4);
+  // keys-only has none: the default, at once.
+  await expect(icon(row(app, "keys-only")).locator("svg")).toHaveCount(1);
+  calls.release();
+  const img = icon(row(app, "every-part")).locator("img");
+  await expect(img).toBeVisible(SETTLE);
+  expect(await img.evaluate((el) => getComputedStyle(el).animationName)).not.toBe("none");
+  expect((await img.boundingBox())!.height).toBe(box.height);
+});
+
+test("an entry says who signed the package and all of what it says of itself and its claims", async ({ app, bridge }) => {
+  await openAddons(app, bridge);
+  await choose(app, "own-ui");
+  await expect(entry(app).locator("[data-addon-signer]")).toHaveText("atlas-sim", SETTLE);
+  // This simulated board runs no Styx: the cameras say so in words.
+  await expect(entry(app).locator("[data-addon-cameras]")).toContainText("Styx is not running on this board.", SETTLE);
+  await choose(app, "keys-only");
+  const claims = entry(app).locator("[data-addon-claim]");
+  expect(await claims.count()).toBeGreaterThan(0);
+  const about = entry(app).locator(".aw-about");
+  for (const cut of [about, claims.first().locator("> span").first(), claims.first().locator("[data-addon-claim-value]")]) {
+    expect(await cut.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(false);
+  }
+  // A value is typed in a field that looks like one: a border of its own and what to type.
+  const field = claims.first().locator("input");
+  await expect(field).toHaveAttribute("placeholder", "New value");
+  expect(await field.evaluate((el) => parseFloat(getComputedStyle(el).borderTopWidth))).toBeGreaterThan(0);
+});
+
+test("an add-on's own page is not drawn white before it loads", async ({ app, bridge }) => {
+  let load!: () => void;
+  const held = new Promise<void>((done) => (load = done));
+  await app.route("http://sim-board.local:5801/", async (route) => {
+    await held;
+    await route.fulfill({ contentType: "text/html", body: "<body style='background:#123456'>Own UI</body>" });
+  });
+  await openAddons(app, bridge);
+  await choose(app, "own-ui");
+  const frame = entry(app).locator("[data-addon-web] iframe");
+  await expect(frame).toHaveCSS("opacity", "0");
+  load();
+  await expect(frame).toHaveCSS("opacity", "1", SETTLE);
+});
+
+test("what an install says never goes blank between its steps, and names the add-on, not its file", async ({ app, bridge }) => {
+  await openAddons(app, bridge);
+  const gone = await app.evaluate(() => {
+    // Every frame from the first words to "Installed": what the notice said.
+    const said: string[] = [];
+    (window as unknown as { said: string[] }).said = said;
+    const look = () => {
+      said.push((document.querySelector("[data-addon-install-said]")?.textContent ?? "").trim());
+      requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
+    return said.length;
+  });
+  expect(gone).toBe(0);
+  await bridge.call("sim.pick_addon", { kind: "new" });
+  await app.locator("[data-addon-install]").click();
+  await expect(app.locator("[data-addon-install-said]")).toContainText("Installed Tag logger 0.1.0", SETTLE);
+  const said = await app.evaluate(() => (window as unknown as { said: string[] }).said);
+  const first = said.findIndex((s) => s !== "");
+  expect(said.slice(first).filter((s) => s === "")).toEqual([]);
+  expect(said.join(" ")).not.toContain(".addon");
+});
+
+test("a real package is taken from its file: its board's family, its key, and starting until it says it is ready", async ({
+  app,
+  bridge,
+}) => {
+  await openAddons(app, bridge);
+  const said = app.locator("[data-addon-install-said]");
+  const made = (await bridge.call("sim.pick_addon", { kind: "real" })) as { path: string };
+  await app.locator("[data-addon-install]").click();
+  await expect(said).toContainText("which this board does not trust", SETTLE);
+
+  await bridge.call("sim.node", { addons_accept: ["field-board", made.path.replace(/[^/]+$/, "field-board.keys")] });
+  await bridge.call("sim.pick_addon", { path: made.path });
+  await app.locator("[data-addon-install]").click();
+  await expect(said).toContainText("Installed Tag logger 0.4.0", SETTLE);
+  await expect(stateOf(app, "tag-logger")).toHaveAttribute("data-addon-state", "starting", SETTLE);
+  await expect(stateOf(app, "tag-logger")).toHaveAttribute("data-addon-state", "running", SETTLE);
+  await expect(entry(app).locator("[data-addon-signer]")).toHaveText("Field keys");
+});
+
+test("a refusal in a table's row stands under it, moves no column, and goes when the add-on starts again", async ({ app, bridge }) => {
+  await openAddons(app, bridge);
+  await choose(app, "every-part");
+  await expect(slot(app, 9)).toBeVisible(SETTLE);
+  const columns = async () => Promise.all([0, 1, 2, 7].map(async (c) => (await cell(app, 3, c).boundingBox())!.x));
+  const before = await columns();
+  await app.route("**/call", async (route) => {
+    const body = route.request().postDataJSON() as { name?: string; args?: { call?: string } } | null;
+    if (body?.name === "board.addon.call" && body.args?.call === "slot.set")
+      return route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({ error: "add-on every-part lets only local and operator make its write calls, slot.set among them" }),
+      });
+    await route.fallback();
+  });
+  const refused = section(app, "Slots").locator("[data-addon-failed]");
+  const refuse = async () => {
+    await cell(app, 3, 2).locator("select").selectOption({ label: "color-live" });
+    await expect(refused).toContainText("lets only local and operator", SETTLE);
+  };
+  await refuse();
+  expect(await columns()).toEqual(before);
+  await expectNoOverflow(app);
+  await refused.getByRole("button", { name: "Dismiss message" }).click();
+  await expect(refused).toHaveCount(0);
+
+  await refuse();
+  await entry(app).locator("[data-addon-disable]").click();
+  await expect(stateOf(app, "every-part")).toHaveAttribute("data-addon-state", "stopped", SETTLE);
+  await expect(refused).toHaveCount(0, SETTLE);
+  await entry(app).locator("[data-addon-enable]").click();
+  await expect(stateOf(app, "every-part")).toHaveAttribute("data-addon-state", "running", SETTLE);
+  await expect(refused).toHaveCount(0);
+
+  await refuse();
+  await app.locator('[data-ws="overview"]').click();
+  await app.locator('[data-ws="addons"]').click();
+  await choose(app, "every-part");
+  await expect(slot(app, 9)).toBeVisible(SETTLE);
+  await expect(refused).toHaveCount(0);
+});
+
 test("an icon that arrives late or never moves nothing in the list, the header or the LED ring", async ({ app, bridge }) => {
   const calls = await iconCalls(app, true);
   await openAddons(app, bridge);
   await choose(app, "own-ui");
   const name = row(app, "every-part").locator(".aw-name");
   const title = entry(app).locator(".ph h2");
-  await expect(icon(row(app, "every-part"))).toHaveAttribute("data-addon-icon", "default");
+  await expect(icon(row(app, "every-part"))).toHaveAttribute("data-addon-icon", "waiting");
   const before = { name: await name.boundingBox(), title: await title.boundingBox(), row: await row(app, "every-part").boundingBox() };
   calls.release();
   await expect(icon(row(app, "own-ui"))).toHaveAttribute("data-addon-icon", "light", SETTLE);
-  await expect(icon(row(app, "every-part"))).not.toHaveAttribute("data-addon-icon", "default", SETTLE);
+  await expect(icon(row(app, "every-part"))).not.toHaveAttribute("data-addon-icon", "waiting", SETTLE);
   expect({ name: await name.boundingBox(), title: await title.boundingBox(), row: await row(app, "every-part").boundingBox() }).toEqual(before);
   await expectNoOverflow(app);
 

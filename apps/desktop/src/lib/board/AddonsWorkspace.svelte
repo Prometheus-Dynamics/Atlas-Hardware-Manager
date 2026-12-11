@@ -35,6 +35,8 @@
     warnings?: string[];
     icon?: IconRef;
     icon_dark?: IconRef;
+    /** Who signed it: null where no key the board trusts did, absent on a board that does not say. */
+    signed_by?: string | null;
     /** The account its program runs as; none: it runs no program. */
     account?: string | null;
     /** The cameras it was given, by Styx's id; absent on a board that gives none. */
@@ -55,7 +57,8 @@
     restart?: boolean;
   };
   type Setting = { declared: Declared; value?: unknown };
-  type Progress = { file: string; phase: string; sent: number; total: number };
+  /** `title` and `version` are the package's own, once it was read. */
+  type Progress = { phase: string; sent: number; total: number; title?: string; version?: string };
 
   let { boardId, online, cameras = [] }: { boardId: string; online: boolean; cameras?: BoardCamera[] } = $props();
 
@@ -85,6 +88,8 @@
   let said = $state<{ tone: "ok" | "err" | "info"; text: string; where: string } | null>(null);
   let busy = $state("");
   let confirmRemove = $state(false);
+  /** The add-on's own page that has loaded: until then its frame, white while empty, is not drawn. */
+  let frameShown = $state("");
   let logs = $state<string | null>(null);
   let settingError = $state<Record<string, string>>({});
   let claimError = $state<Record<string, string>>({});
@@ -92,9 +97,15 @@
   const item = $derived(list?.find((i) => i.name === chosen) ?? null);
   const entry = $derived(item ? described[item.name] : undefined);
   const progress = $derived(topic<Progress>(`addon_install:${boardId}`));
-  const installing = $derived(
-    busy === "install" && progress && ["checking", "sending", "installing"].includes(progress.phase) ? progress : null,
-  );
+  /** What the last install left there: not this one's. */
+  let before = $state.raw<Progress | undefined>(undefined);
+  /** The install under way, until the board's answer to it is here. */
+  const installing = $derived(busy === "install" && progress !== before ? progress : null);
+  function stage(p: Progress): string {
+    const what = p.title ? `${p.title} ${p.version ?? ""}` : "the package";
+    if (p.phase === "sending") return `Sending ${what}: ${Math.round((p.sent / Math.max(1, p.total)) * 100)}%`;
+    return p.title ? `Installing ${what}` : `Checking ${what}`;
+  }
 
   async function loadList() {
     try {
@@ -163,6 +174,7 @@
   function choose(name: string) {
     chosen = name;
     confirmRemove = false;
+    frameShown = "";
     logs = null;
     said = null;
     settingError = {};
@@ -187,17 +199,18 @@
   }
 
   async function install() {
+    before = progress;
     busy = "install";
     said = null;
     breadcrumb("add-on install");
     try {
-      const got = await call<{ chosen: boolean; name?: string; version?: string; installed?: Item }>("board.addon.install", {
+      const got = await call<{ chosen: boolean; name?: string; title?: string; version?: string; installed?: Item }>("board.addon.install", {
         id: boardId,
       });
       if (got.chosen && got.name) {
         chosen = got.name;
         const why = got.installed?.why ? `: ${got.installed.why}` : "";
-        said = { tone: "ok", text: `Installed ${got.name} ${got.version ?? ""}${why}`, where: "list" };
+        said = { tone: "ok", text: `Installed ${got.title || got.name} ${got.version ?? ""}${why}`, where: "list" };
       }
     } catch (e) {
       said = { tone: "err", text: e instanceof Error ? e.message : String(e), where: "list" };
@@ -273,8 +286,12 @@
     } catch (e) {
       if (bid !== boardId) return;
       holders = null;
-      camerasError = e instanceof Error ? e.message : String(e);
-      logUiError("styx.list", e);
+      const words = e instanceof Error ? e.message : String(e);
+      // Orion's word for a resource nobody on the board provides.
+      const why = words === "not found" ? "Styx is not running on this board." : words;
+      // Asked each second: said once in the log.
+      if (why !== camerasError) logUiError("styx.list", e);
+      camerasError = why;
     }
   }
 
@@ -347,11 +364,7 @@
           tone="info"
           spinning
           dismissible={false}
-          text={installing.phase === "sending"
-            ? `Sending ${installing.file}: ${Math.round((installing.sent / Math.max(1, installing.total)) * 100)}%`
-            : installing.phase === "checking"
-              ? `Checking ${installing.file}`
-              : `Installing ${installing.file}`}
+          text={stage(installing)}
         />
       {:else if said?.where === "list"}
         <Notice tone={said.tone} text={said.text} ondismiss={() => (said = null)} />
@@ -373,7 +386,7 @@
           data-addon={a.name}
           onclick={() => choose(a.name)}
         >
-          <AddonIcon {boardId} addon={a} />
+          <AddonIcon {boardId} addon={a} size={28} />
           <span class="aw-name"><b>{a.title || a.name}</b><span class="sub2 mono">{a.version}</span></span>
           <span class="chip {online ? (STATE_TONE[a.state] ?? 'off') : 'off'}" data-addon-state={a.state}>{!online ? "—" : a.state === "needs_update" ? "Needs update" : (STATE_WORDS[a.state] ?? a.state)}</span>
         </button>
@@ -384,7 +397,7 @@
   <section class="panel aw-entry" data-addon-entry={item?.name ?? ""}>
     {#if item}
       <div class="ph">
-        <AddonIcon {boardId} addon={item} />
+        <AddonIcon {boardId} addon={item} size={20} />
         <h2>{item.title || item.name}</h2>
         <span class="chip {online ? (STATE_TONE[item.state] ?? 'off') : 'off'}" data-addon-entry-state={item.state}>{!online ? "—" : (STATE_WORDS[item.state] ?? item.state)}</span>
         <span class="grow"></span>
@@ -472,7 +485,9 @@
           <dl class="kv" data-addon-facts>
             <dt>Version</dt><dd class="mono">{item.version}</dd>
             <dt>Previous</dt><dd class="mono">{show(item.previous)}</dd>
-            {#if item.summary}<dt>About</dt><dd title={item.summary}>{item.summary}</dd>{/if}
+            <dt>Signed by</dt>
+            <dd data-addon-signer>{item.signed_by === null ? "No key this board trusts" : show(item.signed_by)}</dd>
+            {#if item.summary}<dt>About</dt><dd class="aw-about">{item.summary}</dd>{/if}
             {#each item.interfaces ?? [] as i (i.name)}
               <dt>{i.name}</dt>
               <dd class="mono" data-addon-interface={i.name} data-met={i.met}>
@@ -505,9 +520,9 @@
                       >
                     {:else if c.kind !== "hardware"}
                       <input
-                        class="aw-input mono"
+                        class="inp aw-input mono"
                         aria-label={`New value for ${c.name}`}
-                        placeholder={show(c.value)}
+                        placeholder="New value"
                         disabled={!online}
                         onkeydown={(e) => {
                           if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
@@ -601,7 +616,7 @@
                       </span>
                     {:else}
                       <input
-                        class="aw-input"
+                        class="inp aw-input"
                         aria-label={d.label}
                         value={String(v ?? "")}
                         disabled={!online}
@@ -651,7 +666,16 @@
               </button>
             </div>
             {#if item.url && item.state === "running"}
-              <iframe class="aw-frame" title={item.title || item.name} src={item.url}></iframe>
+              <div class="aw-frame">
+                {#key item.url}
+                  <iframe
+                    class:shown={frameShown === item.url}
+                    title={item.title || item.name}
+                    src={item.url}
+                    onload={() => (frameShown = item.url ?? "")}
+                  ></iframe>
+                {/key}
+              </div>
             {/if}
           </div>
         {/if}
@@ -665,7 +689,7 @@
 <style>
   .aw {
     display: grid;
-    grid-template-columns: 240px minmax(0, 1fr);
+    grid-template-columns: 260px minmax(0, 1fr);
     gap: 6px;
     min-height: 0;
     height: 100%;
@@ -725,6 +749,10 @@
     min-width: 0;
     line-height: 1.25;
   }
+  .aw-name .sub2 {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
   .aw-name b {
     overflow: hidden;
     text-overflow: ellipsis;
@@ -766,8 +794,12 @@
     grid-column: span 1;
   }
   .aw-claim {
-    grid-template-columns: minmax(0, 1fr) 64px minmax(0, 1.2fr) minmax(0, 1.2fr);
+    grid-template-columns: minmax(0, 1.3fr) 58px minmax(0, 1.1fr) minmax(0, 1.1fr);
     padding: 0 6px;
+  }
+  .aw-claim > * {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
   .aw-camera {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.2fr);
@@ -838,6 +870,19 @@
     gap: 8px;
     min-width: 0;
     font-size: 11.5px;
+  }
+  .aw-about {
+    white-space: normal;
+  }
+  .aw-frame iframe {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border: 0;
+    opacity: 0;
+  }
+  .aw-frame iframe.shown {
+    opacity: 1;
   }
   .aw-frame {
     flex: 1;

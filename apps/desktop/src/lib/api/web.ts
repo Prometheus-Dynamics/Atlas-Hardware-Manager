@@ -33,7 +33,9 @@ async function install(ask: Ask, say: (update: Update) => void, id: string) {
   if (!file) return { chosen: false };
   const bytes = new Uint8Array(await file.arrayBuffer());
   const total = bytes.length;
-  const progress = (phase: string, sent: number) => say({ topic: `addon_install:${id}`, data: { file: file.name, phase, sent, total } });
+  const named = manifestNames(bytes);
+  const progress = (phase: string, sent: number) =>
+    say({ topic: `addon_install:${id}`, data: { phase, sent, total, ...(phase === "checking" ? {} : named) } });
   try {
     progress("checking", 0);
     const sha256 = sha256hex(bytes);
@@ -49,11 +51,21 @@ async function install(ask: Ask, say: (update: Update) => void, id: string) {
     progress("installing", total);
     const installed = await ask("addon.install", { id, sha256 });
     progress("done", total);
-    return { chosen: true, name: installed?.name, version: installed?.version, installed };
+    return { chosen: true, ...named, name: installed?.name, version: installed?.version, installed };
   } catch (error) {
     progress("refused", total);
     throw error;
   }
+}
+
+/** The package's title and version, from its manifest: the archive's first file, `addon.toml`. Only for what the
+ *  page says meanwhile: the board reads and checks the package itself. */
+function manifestNames(bytes: Uint8Array): { title?: string; version?: string } {
+  const text = (from: number, to: number) => new TextDecoder().decode(bytes.subarray(from, to));
+  if (!text(0, 100).startsWith("addon.toml\0")) return {};
+  const toml = text(512, 512 + Number.parseInt(text(124, 136), 8));
+  const field = (key: string) => new RegExp(`^${key} = "(.*)"$`, "m").exec(toml)?.[1];
+  return { title: field("title"), version: field("version") };
 }
 
 /** The file a person chooses; null when they choose none. */

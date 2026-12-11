@@ -341,17 +341,10 @@ async fn calls_of(
 /// as the topic `addon_install:<id>`.
 async fn install(core: &Core, id: &str, path: PathBuf) -> Result<Value, String> {
     let topic = format!("addon_install:{id}");
-    let file = path
-        .file_name()
-        .map(|f| f.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let progress = |phase: &str, sent: u64, total: u64| {
-        core.publish(
-            &topic,
-            json!({ "file": file, "phase": phase, "sent": sent, "total": total }),
-        );
-    };
-    progress("checking", 0, 0);
+    core.publish(
+        &topic,
+        json!({ "phase": "checking", "sent": 0, "total": 0 }),
+    );
     let handle = connected(core, &target(core, id).map_err(|e| e.0)?).map_err(|e| e.0)?;
     let keys = crate::helios::call(&handle, id, "addon.keys", &json!({})).await?;
     let trusted = package::parse_keys(
@@ -372,29 +365,37 @@ async fn install(core: &Core, id: &str, path: PathBuf) -> Result<Value, String> 
     // HeliOS's own check (docs/addons.md section 14), so a refusal here says what the board would.
     let checked = {
         let path = path.clone();
-        tokio::task::spawn_blocking(move || -> Result<(String, String, Vec<u8>), String> {
-            let verified = package::verify(&path, &trusted)?;
-            let manifest: helios_addons::manifest::Manifest =
-                toml::from_str(&verified.manifest_text)
-                    .map_err(|e| format!("addon.toml: {}", e.message()))?;
-            package::check_signed_identity(
-                &verified,
-                &manifest.addon.name,
-                &manifest.addon.version,
-            )?;
-            let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            Ok((manifest.addon.name, manifest.addon.version, bytes))
-        })
+        tokio::task::spawn_blocking(
+            move || -> Result<(helios_addons::manifest::Addon, Vec<u8>), String> {
+                let verified = package::verify(&path, &trusted)?;
+                let manifest: helios_addons::manifest::Manifest =
+                    toml::from_str(&verified.manifest_text)
+                        .map_err(|e| format!("addon.toml: {}", e.message()))?;
+                package::check_signed_identity(
+                    &verified,
+                    &manifest.addon.name,
+                    &manifest.addon.version,
+                )?;
+                let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                Ok((manifest.addon, bytes))
+            },
+        )
         .await
         .map_err(|e| format!("the package check did not finish: {e}"))
         .and_then(|checked| checked)
     };
-    let (name, version, bytes) = match checked {
+    let (addon, bytes) = match checked {
         Ok(checked) => checked,
         Err(words) => {
-            progress("refused", 0, 0);
+            core.publish(&topic, json!({ "phase": "refused", "sent": 0, "total": 0 }));
             return Err(words);
         }
+    };
+    let progress = |phase: &str, sent: u64, total: u64| {
+        core.publish(
+            &topic,
+            json!({ "phase": phase, "sent": sent, "total": total, "title": addon.title, "version": addon.version }),
+        );
     };
     let sha256 = package::hex(&package::sha256(&bytes));
     let total = bytes.len() as u64;
@@ -439,6 +440,8 @@ async fn install(core: &Core, id: &str, path: PathBuf) -> Result<Value, String> 
         total,
     );
     let installed = installed?;
-    lock(declared()).remove(&(id.to_owned(), name.clone()));
-    Ok(json!({ "chosen": true, "name": name, "version": version, "installed": installed }))
+    lock(declared()).remove(&(id.to_owned(), addon.name.clone()));
+    Ok(json!({
+        "chosen": true, "name": addon.name, "title": addon.title, "version": addon.version, "installed": installed,
+    }))
 }
