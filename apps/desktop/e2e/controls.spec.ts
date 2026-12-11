@@ -38,6 +38,14 @@ const controller = (tab: string): Screen => ({
   hash: `#/systemcore/${encodeURIComponent(DEMO.controller.id)}`,
   scope: ".main",
   ready: async (page) => {
+    // Its tabs are there once its software is.
+    const installed = page.locator('[data-orion-state="installed"]');
+    const install = page.locator("[data-controller-install]");
+    await expect(installed.or(install).first()).toBeVisible(SETTLE);
+    if (!(await installed.isVisible())) {
+      await install.click();
+      await expect(installed).toBeVisible(SETTLE);
+    }
     await page.locator(`[data-sc-tab="${tab}"]`).click(SETTLE);
     await expect(page.locator(`[data-sc-tab="${tab}"]`)).toHaveClass(/\bon\b/, SETTLE);
   },
@@ -61,6 +69,7 @@ const SCREENS: Screen[] = [
   main("disk", `#/disk/${encodeURIComponent(DEMO.disk.id)}`),
   main("logs", "#/logs"),
   main("settings", "#/settings"),
+  main("controller with nothing installed", `#/systemcore/${encodeURIComponent(DEMO.controller.id)}`),
   ...["overview", "hardware", "can", "orion", "logs", "updates"].map(controller),
   board("overview", ".main [data-board-heading]"),
   board("pipelines"),

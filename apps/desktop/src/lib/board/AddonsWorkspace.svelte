@@ -60,7 +60,12 @@
   /** `title` and `version` are the package's own, once it was read. */
   type Progress = { phase: string; sent: number; total: number; title?: string; version?: string };
 
-  let { boardId, online, cameras = [] }: { boardId: string; online: boolean; cameras?: BoardCamera[] } = $props();
+  let {
+    boardId,
+    online,
+    cameras = [],
+    host = null,
+  }: { boardId: string; online: boolean; cameras?: BoardCamera[]; host?: string | null } = $props();
 
   const STATE_WORDS: Record<string, string> = {
     running: "Running",
@@ -95,6 +100,14 @@
   let claimError = $state<Record<string, string>>({});
 
   const item = $derived(list?.find((i) => i.name === chosen) ?? null);
+  /** The add-on's own page. On the board's web page, `host` is where that came from: this computer may not resolve the
+   *  board's .local name. */
+  const url = $derived.by(() => {
+    const at = item?.url && URL.canParse(item.url) ? new URL(item.url) : null;
+    if (!at || !host || !at.hostname.endsWith(".local")) return item?.url;
+    at.hostname = host;
+    return at.href;
+  });
   const entry = $derived(item ? described[item.name] : undefined);
   const progress = $derived(topic<Progress>(`addon_install:${boardId}`));
   /** What the last install left there: not this one's. */
@@ -653,26 +666,26 @@
         {:else if item.page === "web"}
           <div class="aw-web" data-addon-web>
             <div class="aw-web-bar">
-              <span class="mono ell">{item.url ?? "Not reported"}</span>
+              <span class="mono ell">{url ?? "Not reported"}</span>
               <span class="grow"></span>
               <button
                 type="button"
                 class="btn sm"
                 data-addon-open
-                disabled={!item.url}
-                onclick={() => item.url && call("board.open_url", { id: boardId, url: item.url }).catch((e) => logUiError("board.open_url", e))}
+                disabled={!url}
+                onclick={() => url && call("board.open_url", { id: boardId, url }).catch((e) => logUiError("board.open_url", e))}
               >
                 <Icon name="external" />Open in browser
               </button>
             </div>
-            {#if item.url && item.state === "running"}
+            {#if url && item.state === "running"}
               <div class="aw-frame">
-                {#key item.url}
+                {#key url}
                   <iframe
-                    class:shown={frameShown === item.url}
+                    class:shown={frameShown === url}
                     title={item.title || item.name}
-                    src={item.url}
-                    onload={() => (frameShown = item.url ?? "")}
+                    src={url}
+                    onload={() => (frameShown = url ?? "")}
                   ></iframe>
                 {/key}
               </div>
@@ -804,6 +817,16 @@
   .aw-camera {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.2fr);
     padding: 0 6px;
+  }
+  /* The add-on's name in it may be longer than the column. */
+  .aw-camera .btn {
+    height: auto;
+    min-height: 22px;
+    min-width: 0;
+    flex-shrink: 1;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left;
   }
   .aw-claim-change {
     display: flex;

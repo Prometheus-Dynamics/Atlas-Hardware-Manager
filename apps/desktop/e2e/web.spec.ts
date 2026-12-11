@@ -80,6 +80,20 @@ test("a board's own page has its add-ons, and works them", async ({ page, bridge
   await camera.getByRole("button", { name: "Take back" }).click();
   await expect(holder).toHaveText("No one", SETTLE);
 
+  // An add-on's whole name is on its button, however long.
+  const give = camera.locator("button");
+  await give.evaluate((b) => (b.firstChild!.textContent = "Give to an add-on that has quite a long name of its own"));
+  await page.setViewportSize({ width: 1100, height: 800 });
+  const inside = await give.evaluate((b) => {
+    const [own, column] = [b.getBoundingClientRect(), b.parentElement!.getBoundingClientRect()];
+    return { whole: b.scrollWidth <= b.clientWidth, across: own.right <= column.right + 0.5, down: own.bottom <= b.closest(".tr")!.getBoundingClientRect().bottom + 0.5 };
+  });
+  expect(inside).toEqual({ whole: true, across: true, down: true });
+
+  // An add-on's own page is at the address this page came from: this computer may not resolve the board's .local name.
+  await page.locator('[data-addon="own-ui"]').click();
+  await expect(page.locator("[data-addon-web] iframe")).toHaveAttribute("src", "http://127.0.0.1:5801/", SETTLE);
+
   // A change nobody here asked for.
   await bridge.call("board.addon.disable", { id: DEMO.running.id, name: "keys-only" });
   await expect(state("keys-only")).toHaveAttribute("data-addon-state", "stopped", SETTLE);

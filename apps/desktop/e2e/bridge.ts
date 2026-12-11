@@ -147,7 +147,9 @@ export const test = base.extend<{ scene: Scene; retryScale: number; bridge: Brid
     page.on("console", (message) => {
       // An unreachable online docs host is a state the docs page shows (the walkthrough's still), not a fault.
       const offlineDocs = message.text().startsWith("Failed to load resource") && message.location().url.startsWith(ONLINE_DOCS_BASE);
-      if (message.type() === "error" && !offlineDocs) problems.push(`console: ${message.text()}`);
+      // This computer's own networks came or went (a board on its USB restarts): Chromium ends what it was loading.
+      const networkChanged = message.text().includes("net::ERR_NETWORK_CHANGED");
+      if (message.type() === "error" && !offlineDocs && !networkChanged) problems.push(`console: ${message.text()}`);
     });
     page.on("pageerror", (error) => problems.push(`page error: ${error.message}`));
     await page.goto(bridge.url);

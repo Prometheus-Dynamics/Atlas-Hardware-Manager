@@ -535,6 +535,8 @@ test("the 3D Field has an interactive 3D Measure tool with point placement and c
       for (let gx = 0.2; gx <= 0.8 && !snappedAt; gx += 0.04) {
         const x = Math.round(box.x + box.width * gx);
         const y = Math.round(box.y + box.height * gy);
+        // A panel over the field takes the pointer there: nothing is ever picked, and the wait below runs out.
+        if (!(await app.evaluate(([px, py]) => document.elementFromPoint(px!, py!) instanceof HTMLCanvasElement, [x, y]))) continue;
         await app.mouse.move(x, y);
         // The chip drawn for this position, not the one before it: the view picks on the pointer's move and draws on
         // its next frame, which a loaded machine delays (2026-12-09: read at once, every point of the sweep was stale).
