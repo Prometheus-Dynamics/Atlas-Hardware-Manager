@@ -268,3 +268,25 @@ test("Apply sends the edited plan as a graph of the user's own, and the page sho
   await expect(ws.locator("[data-plan-edited]")).toHaveCount(0);
   await expect(ws.locator("[data-plan-differs]")).toHaveCount(0);
 });
+
+// What the board's planner put on a wire (its copies between workers, `eidos_copy:*`) is shown on that wire by the
+// board's own ids, as the run's plan reports them; the copies are not drawn as the pipeline's nodes.
+test("the copies the board's planner put on a wire are shown on it, as the board reports them", async ({ app, bridge }) => {
+  await demoSettled(app);
+  await bridge.call("sim.node", { helios_catalog: true, styx: true });
+  await app.locator("aside.side").getByText(DEMO.running.name, { exact: true }).click();
+  await app.locator('[data-ws="pipelines"]').click();
+  const ws = app.locator('[data-workspace="pipelines"]');
+  const row = ws.locator(".pipe-list .pipe-wrap").filter({ has: app.locator(".pipe-name").getByText("mapping-3d-live", { exact: true }) });
+  await expect(row).toBeVisible(SETTLE);
+  await row.locator(".pipe-item").click();
+  await row.getByRole("button", { name: "Activate" }).click();
+  await expect(row.locator(".state-pill.running")).toBeVisible(SETTLE);
+  await ws.locator('[data-pipe-mode="graph"]').click();
+  await expect(ws.locator("[data-graph-node]")).toHaveCount(11, SETTLE);
+  await expect(ws.locator(".graph-canvas")).not.toContainText("Eidos_copy");
+  const inserted = ws.locator("[data-edge-inserted]");
+  await expect(inserted).toHaveCount(3);
+  await expect(ws.locator('[data-edge="AprilTag Pose → Live 3D Mapper"] [data-edge-inserted]')).toHaveText(["eidos_copy:detections", "eidos_copy:refined_corners"]);
+  await expect(ws.locator('[data-edge="Live 3D Mapper → Dense Depth Map"] [data-edge-inserted]')).toHaveText("eidos_copy:map_pose");
+});

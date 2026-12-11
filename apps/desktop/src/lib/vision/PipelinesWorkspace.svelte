@@ -94,6 +94,8 @@
     toNode: string;
     toPort: number;
     type: SocketType;
+    /** What the board's planner put on this wire, as it reports them (`RunEdge.inserted`). */
+    inserted?: string[];
   };
 
   type PipelineDef = {
@@ -1633,13 +1635,14 @@
       if (!id) continue;
       const name = String(item.label ?? item.title ?? item.name ?? "").trim() || readableKind(id);
       const rawSrc = String(item.source ?? item.provider ?? item.namespace ?? "").toLowerCase();
+      // A board names a source plugin by its library and "daedalus" (`lemnos-daedalus-source`): the library first.
       const source: NodeSource =
         rawSrc.includes("styx") || id.toLowerCase().startsWith("styx.")
           ? "Styx"
-          : rawSrc.includes("daedalus") || id.toLowerCase().startsWith("daedalus.")
-            ? "Daedalus"
-            : rawSrc.includes("lemnos") || id.toLowerCase().startsWith("lemnos.")
-              ? "Lemnos"
+          : rawSrc.includes("lemnos") || id.toLowerCase().startsWith("lemnos.")
+            ? "Lemnos"
+            : rawSrc.includes("daedalus") || id.toLowerCase().startsWith("daedalus.")
+              ? "Daedalus"
               : "Eidos";
       const category = boardGroup(id, item.category ?? item.group);
       const asSettings = new Set(settingInputs(item.inputs).map((i) => String(i.name)));
@@ -5576,6 +5579,15 @@
                           stroke-linecap="round"
                         />
                       {/if}
+                      {#if ed.inserted && ed.inserted.length > 0}
+                        <!-- What the board's planner put on this wire (a copy between workers), by its own ids. -->
+                        {@const text = ed.inserted.join(" · ")}
+                        {@const w = text.length * 6.1 + 12}
+                        <g class="wire-inserted" data-edge-inserted={text} transform="translate({(p1.x + p2.x) / 2} {(p1.y + p2.y) / 2})">
+                          <rect x={-w / 2} y="-9" width={w} height="18" rx="3" />
+                          <text x="0" y="4" text-anchor="middle">{text}</text>
+                        </g>
+                      {/if}
                     </g>
                   {/if}
                 {/each}
@@ -7686,6 +7698,17 @@
   .wire-g {
     pointer-events: stroke;
     cursor: pointer;
+  }
+  .wire-inserted {
+    pointer-events: none;
+  }
+  .wire-inserted rect {
+    fill: var(--bg);
+    stroke: var(--glass-border);
+  }
+  .wire-inserted text {
+    font: 10px var(--font-code);
+    fill: var(--fg-muted);
   }
   .wire-flow {
     pointer-events: none;

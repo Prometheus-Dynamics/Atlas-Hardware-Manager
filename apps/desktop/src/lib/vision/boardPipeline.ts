@@ -134,7 +134,17 @@ export type RunNode = {
   inputs: CatalogPort[];
   outputs: CatalogPort[];
 };
-export type RunEdge = { id: string; fromNode: string; fromPort: number; toNode: string; toPort: number; type: SocketType };
+export type RunEdge = {
+  id: string;
+  fromNode: string;
+  fromPort: number;
+  toNode: string;
+  toPort: number;
+  type: SocketType;
+  /** What the board's planner put on this wire (`conversion`, then `transfer`: its nodes' ids, `eidos_copy:*`), as
+   *  it reports them; shown on the wire. */
+  inserted?: string[];
+};
 
 /** The pipeline's own nodes and wires from a run report (`board.pipeline.heatmap`'s `run`), each node of its
  *  catalog kind where the catalog has it; null when the report holds no plan. A wire whose port a kind does not
@@ -181,7 +191,18 @@ export function runGraph(run: unknown, catalog: ReadonlyMap<string, CatalogNode>
     if (!from || !to || typeof e.from_port !== "string" || typeof e.to_port !== "string") continue;
     const fromPort = port(from.outputs, e.from_port);
     const toPort = port(to.inputs, e.to_port);
-    edges.push({ id: `${from.uid}.${e.from_port}>${to.uid}.${e.to_port}`, fromNode: from.uid, fromPort, toNode: to.uid, toPort, type: from.outputs[fromPort]!.type });
+    const inserted = [...(Array.isArray(e.conversion) ? e.conversion : []), ...(Array.isArray(e.transfer) ? e.transfer : [])].filter(
+      (x: unknown): x is string => typeof x === "string" && x.length > 0,
+    );
+    edges.push({
+      id: `${from.uid}.${e.from_port}>${to.uid}.${e.to_port}`,
+      fromNode: from.uid,
+      fromPort,
+      toNode: to.uid,
+      toPort,
+      type: from.outputs[fromPort]!.type,
+      ...(inserted.length > 0 ? { inserted } : {}),
+    });
   }
   // Columns: a node's is one past the furthest of the nodes that feed it.
   const depth = new Map<string, number>();
