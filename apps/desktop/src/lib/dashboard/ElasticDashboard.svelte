@@ -16,11 +16,16 @@
   import UnifiedChart, { type ChartSeries } from "../board/UnifiedChart.svelte";
   import ImuViewer from "../board/ImuViewer.svelte";
   import { call } from "../api/client";
-  import { keepBoardOpen } from "../api/live";
+  import { followBoardTopic, keepBoardOpen } from "../api/live";
   import { IS_WEB_MODE } from "../api/mode";
   import { inventory, subscribeFast, topic } from "../stores/app.svelte";
   import type { BoardCamera, BoardDevice, BoardReading, BoardView } from "../board/types";
   import { openPopoutStream, startCameraStream } from "../vision/cameraStream";
+  import { cameraMatchesTarget } from "../vision/cameraMatch";
+  import { tagCamera } from "../vision/cameraResults";
+  import MlOverlay from "../vision/MlOverlay.svelte";
+  import TagOverlay from "../vision/TagOverlay.svelte";
+  import { parseDetectionsResponse, type LiveDetection } from "../vision/tagOverlay";
 
   let {
     embedded = false,
@@ -478,6 +483,11 @@
     src = $state.raw<string>("");
     fps = $state.raw<number>(0);
     status = $state.raw<"waiting" | "live" | "error">("waiting");
+    // The tags this tile's camera's tag pipeline found last, on the frame they are on; null when none is fresh.
+    tags = $state.raw<LiveDetection[] | null>(null);
+    tagFrame = $state.raw<{ w: number; h: number } | null>(null);
+    // The tile's own toggle for its camera's boxes (tags and ML), on by default.
+    showOverlay = $state.raw<boolean>(true);
   }
 
   // Plain non-reactive buffers (zero Svelte proxy overhead on incoming 20-60 Hz packets!)
@@ -1250,6 +1260,51 @@
     }
     return () => {
       for (const s of stops) s();
+    };
+  });
+
+  // The tags of each camera tile's camera. A result is this tile's only when its tags name this camera (cameraMatch),
+  // so a tile never boxes another camera's tags; tags not renewed for 2 s are gone.
+  $effect(() => {
+    const key = cameraWidgetKey;
+    if (!key) return;
+    const camWidgets = untrack(() => widgets.filter((w) => w.kind === "camera" && w.boardId));
+    const stops: (() => void)[] = [];
+    for (const w of camWidgets) {
+      const cam = untrack(() => widgetCamera(w));
+      if (!cam) continue;
+      const cell = getCamCell(w.id);
+      let lastAt = 0;
+      const off = followBoardTopic<unknown>(w.boardId, "detections", (raw) => {
+        if (!raw || typeof raw !== "object") return;
+        const s = raw as Record<string, unknown>;
+        if (s.active === false) {
+          lastAt = 0;
+          cell.tags = null;
+          cell.tagFrame = null;
+          return;
+        }
+        if (!cameraMatchesTarget(cam, tagCamera(s))) return;
+        const parsed = parseDetectionsResponse(s);
+        if (!parsed) return;
+        lastAt = performance.now();
+        cell.tags = parsed.items;
+        cell.tagFrame = parsed.fw && parsed.fh ? { w: parsed.fw, h: parsed.fh } : null;
+      });
+      const stale = setInterval(() => {
+        if (lastAt > 0 && performance.now() - lastAt > 2000) {
+          lastAt = 0;
+          cell.tags = null;
+          cell.tagFrame = null;
+        }
+      }, 500);
+      stops.push(() => {
+        clearInterval(stale);
+        off();
+      });
+    }
+    return () => {
+      for (const stop of stops) stop();
     };
   });
 
@@ -2761,6 +2816,17 @@
                       title="Pop-out stream window"
                       onclick={() => openPopoutStream(w.boardId, w.cameraId ?? "cam0", w.title)}
                     ><Icon name="external" /></button>
+                    <button
+                      type="button"
+                      class="w-btn"
+                      aria-label="Camera tags and detections"
+                      aria-pressed={getCamCell(w.id).showOverlay}
+                      data-tile-overlay-toggle
+                      onclick={() => {
+                        const cell = getCamCell(w.id);
+                        cell.showOverlay = !cell.showOverlay;
+                      }}
+                    ><Icon name={getCamCell(w.id).showOverlay ? "eye" : "eyeOff"} /></button>
                   {/if}
                   <button
                     type="button"
@@ -3051,6 +3117,10 @@
                   <div class="w-cam">
                     {#if cf.src}
                       <img src={cf.src} alt={w.title} />
+                      {#if cf.showOverlay && cf.tags && cf.tagFrame}
+                        <TagOverlay detections={cf.tags} frame={cf.tagFrame} compact />
+                      {/if}
+                      <MlOverlay boardId={w.boardId} camera={widgetCamera(w) ?? null} enabled={cf.showOverlay} />
                     {:else if !widgetCamera(w)}
                       <span class="faint mono" style="font-size:10.5px">No camera reported</span>
                     {:else}
@@ -4773,6 +4843,7 @@
     min-height: 48px;
   }
   .w-cam {
+    position: relative;
     width: 100%;
     height: 100%;
     background: #050608;

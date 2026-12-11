@@ -1,5 +1,5 @@
 // The Telemetry Grid shows what a board reports, and a dash for what none does: never a figure of its own.
-import { demoSettled, expect, SETTLE, test } from "./bridge";
+import { DEMO, demoSettled, expect, SETTLE, test } from "./bridge";
 
 test("a widget whose reading no board reports shows a dash, and saved made-up widgets are gone", async ({ app }) => {
   await demoSettled(app);
@@ -86,4 +86,33 @@ test("the orientation view on a second page is live as well", async ({ app }) =>
   await app.getByRole("button", { name: "Two", exact: true }).click();
   await expect(app.locator(".main").getByText("imu Two")).toBeVisible(SETTLE);
   await expect(chip).toContainText("Tilt", SETTLE);
+});
+
+// A camera tile shows its camera's tags as the Pipelines preview boxes them, and its toggle hides and shows them.
+test("a camera tile boxes its camera's tags, and its toggle hides them and shows them again", async ({ app, bridge }) => {
+  await demoSettled(app);
+  const id = DEMO.running.id;
+  await bridge.call("sim.node", { helios_catalog: 3, styx: true });
+  await expect
+    .poll(async () => ((await bridge.call("board.helios.offers", { id })) as { calls: string[] }).calls, SETTLE)
+    .toContain("board.pipeline.activate");
+  await bridge.call("board.pipeline.activate", { id, name: "sim-apriltag" });
+  await app.evaluate((boardId) => {
+    const tile = { id: "cam-tile", kind: "camera", title: "Front Camera", boardId, sourceKey: "camera", cameraId: "topic:styx.lemnos:cam0.preview:preview", col: 1, row: 1, w: 6, h: 5 };
+    localStorage.setItem("atlas.elastic.pages.v3", JSON.stringify([{ id: "p", name: "P", cols: 12, rows: 8, widgets: [tile] }]));
+    location.hash = "#/dashboard";
+  }, id);
+  const grid = app.locator(".main");
+  const tags = grid.locator('.w-cam [data-detection="tag"]');
+  await expect(grid.locator(".w-cam img")).toBeVisible(SETTLE);
+  await expect.poll(() => tags.count(), SETTLE).toBeGreaterThan(0);
+
+  const toggle = grid.locator("[data-tile-overlay-toggle]");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "false", SETTLE);
+  await expect(tags).toHaveCount(0, SETTLE);
+
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true", SETTLE);
+  await expect.poll(() => tags.count(), SETTLE).toBeGreaterThan(0);
 });

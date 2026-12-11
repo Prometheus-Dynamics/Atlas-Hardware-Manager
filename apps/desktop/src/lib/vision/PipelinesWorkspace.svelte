@@ -15,6 +15,8 @@
   import type { ResultTab } from "./ActivePipelinesBar.svelte";
   import MlOverlay, { hasLiveMlContent, type MlPayload } from "./MlOverlay.svelte";
   import FeatureOverlay from "./FeatureOverlay.svelte";
+  import TagOverlay from "./TagOverlay.svelte";
+  import { parseDetectionsResponse, tryParseJson, type LiveDetection } from "./tagOverlay";
   import { FeatureTracks, featuresOf, type FeatureTrack } from "./featureTracks";
   import { call } from "../api/client";
   import { IS_WEB_MODE } from "../api/mode";
@@ -506,24 +508,6 @@
   let liveMlPayload = $state<MlPayload | null>(null);
   let apriltagSourceCamera = $state<string | null>(null);
   let depthSourceCamera = $state<string | null>(null);
-
-  /** Null where the board reported nothing; a detection keeps its id and place even then. */
-  type LiveDetection = {
-    id: number;
-    label: string;
-    family: string | null;
-    poseX: number | null;
-    poseY: number | null;
-    poseZ: number | null;
-    distM: number | null;
-    yawDeg: number | null;
-    pitchDeg: number | null;
-    hamming?: number;
-    margin: number | null;
-    /** Null when the board gave neither corners nor a box: nothing is drawn. */
-    box: { x: number; y: number; w: number; h: number } | null;
-    corners?: [number, number][];
-  };
 
   /** A reading the board did not give shows as a dash. */
   function fmtNum(v: number | null | undefined, digits: number, suffix = ""): string {
@@ -1193,17 +1177,6 @@
   /** The depth stream is live: this pipeline runs and the board has sent a depth sample. */
   const depthStreamLive = $derived(isSelectedDepthPipe && isActiveRunning && depthSourceCamera !== null);
 
-  function tryParseJson(raw: unknown): any {
-    if (typeof raw === "string") {
-      try {
-        return JSON.parse(raw);
-      } catch {
-        return null;
-      }
-    }
-    return raw;
-  }
-
   function isRpcMissingError(err: unknown): boolean {
     const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
     return (
@@ -1764,138 +1737,6 @@
     }
     const totalUs = total > 0 ? Math.round(total) : null;
     return Object.keys(map).length > 0 || totalUs !== null ? { map, totalUs } : null;
-  }
-
-  function parseDetectionsResponse(raw: unknown): { items: LiveDetection[]; fw?: number; fh?: number } | null {
-    // A `pipeline_detections` sample of the detections topic (helios/api/board.toml): `detections` and `poses` (each an
-    // AprilTag item as Eidos gives it), its `family` and the frame size.
-    const parsed = tryParseJson(raw);
-    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.detections)) return null;
-    const arr: any[] = parsed.detections;
-    const fw = Number(parsed.frame_width ?? 0);
-    const fh = Number(parsed.frame_height ?? 0);
-    const defaultFamily = typeof parsed.family === "string" && parsed.family ? parsed.family : null;
-    const poseItems: any[] = Array.isArray(parsed.poses) ? parsed.poses : [];
-    const poseById = new Map<number, any>();
-    for (const p of poseItems) {
-      const pid = Number(p?.id ?? p?.tag_id ?? NaN);
-      if (Number.isFinite(pid)) poseById.set(pid, p);
-    }
-    const num = (v: unknown): number | null => {
-      if (v === null || v === undefined || v === "") return null;
-      const n = Number(v);
-      return Number.isFinite(n) ? n : null;
-    };
-
-    const items: LiveDetection[] = arr.map((d, idx) => {
-      const idNum = Number(d.id ?? d.tag_id ?? d.fiducial_id ?? idx);
-      const id = Number.isFinite(idNum) ? idNum : idx;
-      // The sample's family is its tags'; a result with a class of its own is no tag.
-      const classed = d.label != null || d.class_id != null || d.class_name != null;
-      const family = String(d.family ?? d.tag_family ?? (classed ? null : defaultFamily) ?? "") || null;
-
-      // A pose is matched by tag id only; a list position is another tag's pose.
-      const matchedPoseItem = poseById.get(id) ?? null;
-      const poseObj = matchedPoseItem?.pose ?? d.pose ?? d.camera_to_target ?? {};
-      const trans = poseObj?.translation ?? d.translation;
-
-      let px: number | null = null;
-      let py: number | null = null;
-      let pz: number | null = null;
-      if (Array.isArray(trans) && trans.length >= 3) {
-        px = num(trans[0]);
-        py = num(trans[1]);
-        pz = num(trans[2]);
-      } else if (trans && typeof trans === "object") {
-        px = num(trans.x);
-        py = num(trans.y);
-        pz = num(trans.z);
-      } else {
-        px = num(poseObj?.x ?? d.x_m ?? d.tx);
-        py = num(poseObj?.y ?? d.y_m ?? d.ty);
-        pz = num(poseObj?.z ?? d.z_m ?? d.tz);
-      }
-      const pose = px !== null && py !== null && pz !== null ? { x: px, y: py, z: pz } : null;
-
-      const rawDist = num(d.distance_m ?? d.dist_m ?? d.distance);
-      const distM = rawDist !== null && rawDist > 0 ? rawDist : pose ? Math.hypot(pose.x, pose.y, pose.z) : null;
-
-      const explicitYaw = num(d.yaw_deg ?? poseObj?.yaw_deg ?? poseObj?.yaw ?? d.yaw);
-      const explicitPitch = num(d.pitch_deg ?? poseObj?.pitch_deg ?? poseObj?.pitch ?? d.pitch);
-      const yawDeg =
-        explicitYaw ??
-        (pose ? (Math.abs(pose.z) > 1e-4 ? (Math.atan2(pose.x, pose.z) * 180) / Math.PI : 0) : null);
-      const pitchDeg =
-        explicitPitch ??
-        (pose
-          ? Math.hypot(pose.x, pose.z) > 1e-4
-            ? (Math.atan2(-pose.y, Math.hypot(pose.x, pose.z)) * 180) / Math.PI
-            : 0
-          : null);
-
-      const hamming = typeof d.hamming === "number" && Number.isFinite(d.hamming) ? d.hamming : undefined;
-      const margin = num(d.decision_margin ?? d.margin ?? d.confidence ?? d.score);
-
-      let corners: [number, number][] | undefined;
-      let box: { x: number; y: number; w: number; h: number } | null = null;
-
-      if (Array.isArray(d.corners) && d.corners.length >= 4) {
-        const pts: [number, number][] = d.corners
-          .map((pt: any): [number, number] | null => {
-            if (Array.isArray(pt) && pt.length >= 2) {
-              const cx = Number(pt[0]);
-              const cy = Number(pt[1]);
-              return Number.isFinite(cx) && Number.isFinite(cy) ? [cx, cy] : null;
-            }
-            if (pt && typeof pt === "object") {
-              const cx = Number(pt.x);
-              const cy = Number(pt.y);
-              return Number.isFinite(cx) && Number.isFinite(cy) ? [cx, cy] : null;
-            }
-            return null;
-          })
-          .filter((p: [number, number] | null): p is [number, number] => p !== null);
-        if (pts.length >= 4) {
-          corners = pts;
-          const xs = pts.map((p) => p[0]);
-          const ys = pts.map((p) => p[1]);
-          const bx = Math.min(...xs);
-          const by = Math.min(...ys);
-          box = { x: bx, y: by, w: Math.max(24, Math.max(...xs) - bx), h: Math.max(24, Math.max(...ys) - by) };
-        }
-      } else if (d.bbox && typeof d.bbox === "object") {
-        // A list is two corners, x1 y1 x2 y2 (HeliOS `ml`).
-        const [x1, y1, x2, y2] = Array.isArray(d.bbox) ? d.bbox.map(num) : [];
-        const bb = Array.isArray(d.bbox)
-          ? { x: x1, y: y1, w: x2 === null || x1 === null ? null : x2 - x1, h: y2 === null || y1 === null ? null : y2 - y1 }
-          : { x: num(d.bbox.x), y: num(d.bbox.y), w: num(d.bbox.w ?? d.bbox.width), h: num(d.bbox.h ?? d.bbox.height) };
-        if (bb.x !== null && bb.y !== null && bb.w !== null && bb.h !== null) {
-          box = { x: bb.x, y: bb.y, w: Math.max(24, bb.w), h: Math.max(24, bb.h) };
-        }
-      }
-
-      return {
-        id,
-        label: d.label ? String(d.label) : `#${id}`,
-        family,
-        poseX: pose?.x ?? null,
-        poseY: pose?.y ?? null,
-        poseZ: pose?.z ?? null,
-        distM,
-        yawDeg,
-        pitchDeg,
-        hamming,
-        margin,
-        box,
-        corners,
-      };
-    });
-
-    return {
-      items,
-      fw: Number.isFinite(fw) && fw > 0 ? fw : undefined,
-      fh: Number.isFinite(fh) && fh > 0 ? fh : undefined,
-    };
   }
 
   $effect(() => {
@@ -4159,70 +4000,9 @@
 {/snippet}
 
 {#snippet annotatedOverlaySvg(compact?: boolean)}
-  {@const vw = liveFrameSize?.w ?? 1280}
-  {@const vh = liveFrameSize?.h ?? 720}
-  {@const k = vw / (compact ? 380 : 640)}
-  <svg class="annot-svg" viewBox="0 0 {vw} {vh}" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
-    {#if activeOverlayStyle !== "Crosshair Only" && liveFrameSize !== null}
-      {#each liveDetections as det (det.id)}
-        {#if det.box}
-          {@const box = det.box}
-          {@const col = det.family ? "#10b981" : "#f59e0b"}
-          {@const tagText = det.distM !== null && det.distM > 0 ? `${det.label} · ${det.distM.toFixed(2)}m` : det.label}
-          {@const pillW = Math.max(66, tagText.length * 9.2 + 16) * k}
-          {@const pillH = 22 * k}
-          {@const pillY = Math.max(4 * k, box.y - 26 * k)}
-          {@const pillX = Math.max(4 * k, Math.min(vw - pillW - 4 * k, box.x))}
-          {@const line = (compact ? 3.2 : 2.4) * k}
-          <g data-detection={det.family ? "tag" : "other"}>
-            {#if det.corners && det.corners.length >= 4}
-              <polygon
-                points={det.corners.map((pt) => `${pt[0].toFixed(1)},${pt[1].toFixed(1)}`).join(" ")}
-                fill={det.family ? "rgba(16, 185, 129, 0.10)" : "rgba(245, 158, 11, 0.12)"}
-                stroke={col}
-                stroke-width={line}
-              />
-              {#each det.corners as pt, ci (`c-${ci}`)}
-                <circle cx={pt[0]} cy={pt[1]} r={3.6 * k} fill={col} />
-              {/each}
-            {:else}
-              <rect
-                x={box.x}
-                y={box.y}
-                width={box.w}
-                height={box.h}
-                rx={(det.family ? 4 : 20) * k}
-                fill={det.family ? "rgba(16, 185, 129, 0.10)" : "rgba(245, 158, 11, 0.12)"}
-                stroke={col}
-                stroke-width={line}
-              />
-            {/if}
-
-            <rect
-              x={pillX}
-              y={pillY}
-              width={pillW}
-              height={pillH}
-              rx={4 * k}
-              fill="rgba(9, 12, 18, 0.80)"
-              stroke={col}
-              stroke-width={1.3 * k}
-            />
-            <text
-              x={pillX + 8 * k}
-              y={pillY + 15.2 * k}
-              fill="#f8fafc"
-              font-size={(compact ? 13 : 12.5) * k}
-              font-weight="600"
-              font-family="IBM Plex Mono, ui-monospace, monospace"
-            >
-              {tagText}
-            </text>
-          </g>
-        {/if}
-      {/each}
-    {/if}
-  </svg>
+  {#if activeOverlayStyle !== "Crosshair Only" && liveFrameSize !== null}
+    <TagOverlay detections={liveDetections} frame={liveFrameSize} {compact} />
+  {/if}
 {/snippet}
 
 {#snippet paramEditor(node: GraphNode, param: CatalogParam)}
@@ -7147,14 +6927,6 @@
     border-radius: 999px;
     background: rgba(11, 15, 22, 0.78);
     border: 1px solid rgba(255, 255, 255, 0.1);
-  }
-  .annot-svg {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    pointer-events: none;
-    z-index: 3;
   }
   .depth-tint-ov {
     position: absolute;
