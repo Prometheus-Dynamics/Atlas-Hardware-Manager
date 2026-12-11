@@ -399,7 +399,8 @@ for (const screen of SCREENS) {
         // The controls it brought up are worked too, through it.
         const after = await list().catch(() => [] as Control[]);
         const moved = page.url().split("#")[1] !== screen.hash.slice(1);
-        if (!moved && path.length < DEPTH) {
+        // A board's tab opens a screen of its own, which is in the list above.
+        if (!moved && path.length < DEPTH && !/\[data-ws=/.test(control.key)) {
           const had = new Set(before.map((c) => c.key));
           for (const fresh of after) {
             if (had.has(fresh.key) || tried.has(fresh.key)) continue;

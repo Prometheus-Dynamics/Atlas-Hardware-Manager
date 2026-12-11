@@ -287,6 +287,7 @@
     <button
       type="button"
       class="btn sm {viewMode === 'subsystems' ? 'pri' : 'quiet'}"
+      aria-pressed={viewMode === "subsystems"}
       onclick={() => (viewMode = "subsystems")}
     >
       <Icon name="link" />Subsystems &amp; Watchlist
@@ -294,6 +295,7 @@
     <button
       type="button"
       class="btn sm {viewMode === 'elastic' ? 'pri' : 'quiet'}"
+      aria-pressed={viewMode === "elastic"}
       onclick={() => (viewMode = "elastic")}
     >
       <Icon name="grid" />Telemetry Grid
@@ -420,6 +422,7 @@
                 type="button"
                 class="act-pill"
                 class:sel-act={selectedAction === act.name}
+                aria-pressed={selectedAction === act.name}
                 title={act.description ?? act.name}
                 onclick={() => (selectedAction = act.name)}
               >

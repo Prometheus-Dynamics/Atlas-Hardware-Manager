@@ -70,6 +70,11 @@ Items:
               as the results item says, within the same 15 s. Else RED, naming the camera and its state. A RED that KNOWN_RESTART_RED names is
               still RED, with its known owner and fix beside it, so it is not read as a new fault. A kill-lemnosd that
               is RED restarts styx-service after it, so the board is left with its cameras.
+  ssh         SSH into the board as root (Orion's SSH; Orion docs/comm.md, "The SSH way in"), on every address of the
+              board's this PC reaches, as the security switch stands. Off: a login with no key, and one with a key
+              nobody enrolled, each run a command as root. On: both are refused, and --ssh-key (an operator's key the
+              board has enrolled) runs it. The switch as Lemnos keeps it and as Orion reads it must be the same. The
+              other state is listed as not checked: this check never turns the switch. Read-only.
   app         the application answers on --app (HTTP 200).
   nt          (--nt-python) an NT4 server on this PC: the app connects to it and publishes /photonvision/version.
               The app's ntServerAddress is pointed at this PC for the check and put back after.
@@ -1732,6 +1737,90 @@ def check_app_info(rep, board, app, camera):
     rep.add("app-info", ok, lines)
 
 
+SSH_OPTIONS = ["-F", "/dev/null", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "IdentitiesOnly=yes",
+               "-o", "IdentityAgent=none", "-o", "StrictHostKeyChecking=accept-new"]
+
+
+def local_addresses(fib_trie):
+    """The board's own IPv4 addresses, from /proc/net/fib_trie, without the loopback's."""
+    found = re.findall(r"\|-- ([0-9.]+)\n\s+/32 host LOCAL", fib_trie)
+    return [a for a in dict.fromkeys(found) if not a.startswith("127.")]
+
+
+def lemnos_switch(out):
+    """(on or off as Lemnos keeps the switch, or None; whether it covers Orion) from `lemnos-ctl security <d> state`."""
+    m = re.search(r"^switch (on|off)\b", out, re.M)
+    return (m[1] if m else None), not re.search(r"^orion: not covered", out, re.M)
+
+
+def ssh_login(folder, address, key):
+    """(\"root\" | \"refused\" | \"unreachable\", what ssh said): a command run as root over SSH, with `key` or none."""
+    how = ["-i", key] if key else ["-o", "PubkeyAuthentication=no"]
+    try:
+        p = subprocess.run(["ssh", *SSH_OPTIONS, "-o", f"UserKnownHostsFile={os.path.join(folder, 'hosts')}", *how,
+                            f"root@{address}", "id -u"], capture_output=True, text=True, timeout=45)
+    except subprocess.TimeoutExpired:
+        return "unreachable", "no answer in 45 s"
+    said = " ".join(l for l in p.stderr.strip().splitlines() if not l.startswith("Warning: Permanently added"))
+    if p.returncode == 0 and p.stdout.strip() == "0":
+        return "root", "uid 0"
+    if re.search(r"Permission denied|Too many authentication failures", said):
+        return "refused", said
+    return "unreachable", said or f"exit {p.returncode}, {p.stdout.strip()!r}"
+
+
+def ssh_verdict(security, logins):
+    """(ok, lines) for `logins`, a list of (address, must be reached, what was used, (outcome, said))."""
+    ok, lines = True, []
+    for address, must, used, (outcome, said) in logins:
+        want = "root" if security == "off" or used == "the enrolled key" else "refused"
+        if outcome == "unreachable" and not must:
+            lines.append(f"{address} ({used}): this PC does not reach it ({said})")
+            continue
+        good = outcome == want
+        ok &= good
+        what = {"root": "ran a command as root", "refused": "refused", "unreachable": f"no login ({said})"}[outcome]
+        lines.append(f"{address} ({used}): {what}" + ("" if good else f"; with the switch {security} it must be {want}"))
+    return ok, lines
+
+
+def check_ssh(rep, board, host, key=None):
+    p = subprocess.run([ORION_RUN, board, "--node", "facts"], capture_output=True, text=True, timeout=120)
+    m = re.search(r"^fact security = (\S+)", p.stdout, re.M)
+    if not m or m[1] not in ("on", "off"):
+        rep.add("ssh", False, [f"Orion does not say the security switch on or off ({m[1] if m else 'no `security` fact'})"])
+        return
+    security = m[1]
+    _rc, ways = run(board, "systemctl show -p Environment orion-comm; grep -s '^ssh\\.' /etc/orion/orion.conf")
+    if not re.search(r"ORION_SSH_(LISTEN|INTERFACE)=|^ssh\.(listen|interface)\s*=", ways, re.M):
+        rep.skip("ssh", "the image has no SSH way in (neither ssh.listen nor ssh.interface is set)")
+        return
+    _rc, said = run(board, "lemnos-ctl security security state")
+    kept, covers = lemnos_switch(said)
+    _rc, trie = run(board, "cat /proc/net/fib_trie")
+    with tempfile.TemporaryDirectory(prefix="board-check-ssh-") as folder:
+        stranger = os.path.join(folder, "stranger")
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "board-check", "-f", stranger], check=True)
+        ways_in = [("no key", None), ("a key nobody enrolled", stranger)]
+        if key and security == "on":
+            ways_in.append(("the enrolled key", key))
+        logins = [(address, address == host, used, ssh_login(folder, address, k))
+                  for address in dict.fromkeys([host, *local_addresses(trie)]) for used, k in ways_in]
+    ok, lines = ssh_verdict(security, logins)
+    if kept is None:
+        lines.append("Lemnos does not say the switch: " + " | ".join(said.split("\n")[:2]))
+    elif covers and kept != security:
+        ok = False
+        lines.append(f"the switch is {kept} as Lemnos keeps it, and {security} as Orion reads it")
+    if security == "on" and not key:
+        lines.append("an enrolled operator's login is not checked: no --ssh-key")
+    rep.add("ssh", ok, [f"the security switch is {security}", *lines])
+    other = "on" if security == "off" else "off"
+    rep.skip(f"ssh with the switch {other}", "this check never turns it" if covers else
+             "turning the switch does not reach Orion on this image (Lemnos: \"orion: not covered by this switch on this "
+             "board\"): SSH and Orion's sessions stay open either way")
+
+
 def self_test():
     """Offline self-test for AVG/P50/P90/P99/MAX stats, zero-min guard, and 5.0 V supply floor."""
     coral = "\n".join([
@@ -1942,6 +2031,21 @@ def self_test():
     assert link_target("lrwxrwxrwx 1 root root 15 Dec 10 12:00 /dev/disk/by-label/data -> ../../mmcblk0p2\n") == "../../mmcblk0p2"
     assert link_target("brw-rw---- 1 root disk 179, 2 Dec 10 12:00 /dev/mmcblk0p2") is None
 
+    # ssh: what each login must do follows the switch.
+    root, refused, gone = ("root", "uid 0"), ("refused", "Permission denied"), ("unreachable", "timed out")
+    assert ssh_verdict("off", [("a", True, "no key", root), ("a", True, "a key nobody enrolled", root)])[0]
+    assert not ssh_verdict("off", [("a", True, "no key", refused)])[0]
+    assert not ssh_verdict("off", [("a", True, "no key", gone)])[0]
+    assert ssh_verdict("off", [("a", True, "no key", root), ("b", False, "no key", gone)])[0], "another address, not reached"
+    assert ssh_verdict("on", [("a", True, "no key", refused), ("a", True, "the enrolled key", root)])[0]
+    assert not ssh_verdict("on", [("a", True, "no key", root)])[0], "let in with the switch on"
+    assert not ssh_verdict("on", [("a", True, "the enrolled key", refused)])[0]
+    assert not ssh_verdict("on", [("a", True, "no key", gone)])[0], "not reached is not refused"
+    assert lemnos_switch("switch off\ngeneration 0\norion: not covered by this switch on this board\n") == ("off", False)
+    assert lemnos_switch("switch on\ngeneration 3\norion answered\n") == ("on", True)
+    trie = "  |-- 127.0.0.1\n     /32 host LOCAL\n  |-- 172.31.12.80\n     /30 link UNICAST\n  |-- 172.31.12.81\n     /32 host LOCAL\n"
+    assert local_addresses(trie + trie) == ["172.31.12.81"]
+
     print("board-check: self-test passed (5.0 V floor, AVG/P50/P90/P99/MAX stats, zero-min guard, slot-init KNOWN, plain-line table, acceleration, slot's app items, camera frames advancing, restart frames, pipeline results, /data clean, bench supply verdict)")
     return 0
 
@@ -1961,6 +2065,8 @@ def main():
                     help="skip the capture and the restart and kill items (they change the board's state)")
     ap.add_argument("--camera", help="a camera that must be listed with frames flowing, or * for any: Styx's camera id "
                                      "(the camera item), and on a PV slot the app's nickname for it (app-info)")
+    ap.add_argument("--ssh-key", help="an OpenSSH private key of an operator the board has enrolled, for the ssh item "
+                                      "on a board whose security switch is on")
     ap.add_argument("--json-out", help="write a structured zero-min Gaia-compatible JSON report to this path")
     a = ap.parse_args()
     if a.self_test:
@@ -2003,6 +2109,7 @@ def checks(rep, a, host):
         check_supply(rep, a.board, load=not a.no_load, app=a.app, bench=bench)
     else:
         check_supply(rep, a.board, load=not a.no_load, no_camera=f"no {STYX_BRIDGE} runs, and {not_pv}", bench=bench)
+    check_ssh(rep, a.board, host, a.ssh_key)
     if a.app:
         check_app(rep, a.app)
         if pv:
