@@ -115,11 +115,14 @@ test("a mapping run's mesh grows in 3D Depth as the board sends its pieces", asy
   await app.locator('[data-ws="results"]').click();
   await app.locator('[data-results-mode="depth"]').click();
   const depth = app.locator('[data-workspace="depth3d"]');
-  await depth.locator('[data-depth-preset="mapping-3d-live"]').click();
+  // The view first, the run last: the simulated mesh is whole about 17 s into its run (six wall pieces, three
+  // revisions each, an update a second), and on a slow runner the clicks between took longer than that (CI
+  // 2026-12-11: the first read already had all 6 pieces, so nothing could grow).
   await depth.locator('[data-depth-view="cloud"]').click();
   await depth.locator("[data-depth-mesh-mode] button", { hasText: "Solid" }).click();
+  await depth.locator('[data-depth-preset="mapping-3d-live"]').click();
   const pieces = async () => Number((await depth.getAttribute("data-board-mesh-pieces")) ?? 0);
-  await expect.poll(pieces, SETTLE).toBeGreaterThan(0);
+  await expect.poll(pieces, { ...SETTLE, intervals: [100] }).toBeGreaterThan(0);
   const first = await pieces();
   const firstTris = Number((await depth.getAttribute("data-mesh-tris")) ?? 0);
   expect(firstTris).toBeGreaterThan(0);
