@@ -64,7 +64,7 @@ const ALLOWED: { screen: RegExp; text: RegExp; why: string; only?: Silence }[] =
   { screen: /^telemetry grid/, text: /^(field: 12×8|text: (0|100|-?\d+°|0–1[45]|· !12|\d+s)( <.*)?)$/, why: "the dashboard's own layout, scales and limits" },
   { screen: /^led studio$/, text: /./, why: "the light design being drawn; what the ring has is the chip by the title, checked below" },
   { screen: /^board hardware$/, text: /^text: (\d+|\d+ %|500 ms · fade)( <.*)?$/, why: "the ring editor's own drawing", only: VALUELESS },
-  { screen: /^color calibration$/, text: /^(field: (0°|Macbeth 24 \(6×4\)|bench-a \(1 cam\))|text: Click-and-drag on video .*|text: [\d.]+ (×|K)( <.*)?)$/, why: "the colour chart and its sliders" },
+  { screen: /^color calibration$/, text: /^(field: (0°|Macbeth 24 \(6×4\)|bench-a \(1 cam\))|text: Click-and-drag on video .*|text: ([\d.]+×|[\d.]+ K)( <.*)?)$/, why: "the colour chart and its sliders" },
   { screen: /^board depth3d$/, text: /^text: (0\.20 m|6\.00 m|55%|10 frames|2\.0 px|25f|60f|.*TURBO \(55%\)|Hover image .*)( <.*)?$/, why: "how the depth view is drawn" },
   { screen: /^board (field|results)$/, text: /^(field: FRC 2026 REBUILT|text: · FIELD SPACE · 32 tags ·)$/, why: "the field's published map" },
 ];

@@ -203,3 +203,21 @@ test("the 3D field reads each camera's calibration and mount once, by its Styx i
   expect(asked.filter((a) => a.name === "board.camera.calibration.get")).toEqual([]);
   expect(asked.filter((a) => a.camera.startsWith("topic:"))).toEqual([]);
 });
+
+// Styx declares gain in "milli", thousandths of unity gain (styx native-controls: 1000 is 1.0×). The control shows
+// the gain a user means, 1.00× to 16.00×, never the word "milli", and sends it in the camera's own unit.
+test("gain is shown as a multiple, 1.00× to 16.00×, and sent in thousandths", async ({ app, bridge }) => {
+  await openCameras(app, bridge);
+  const ws = app.locator('[data-workspace="pipelines"]');
+  const side = ws.locator("[data-pipeline-simple-io]");
+  const gain = side.locator('[data-cam-control="gain"]');
+  await expect(gain.locator(".sc-val")).toHaveText("1.00×", SETTLE);
+  await expect(gain.locator(".sc-bounds")).toHaveText(/^\s*1\.00×\s*16\.00×\s*$/);
+  await expect(side).not.toContainText("milli");
+  await gain.locator(".sc-val").click();
+  await gain.locator(".sc-edit").fill("1.5");
+  await gain.locator(".sc-edit").press("Enter");
+  // What the camera holds, read back: 1500 thousandths, shown as 1.50×.
+  await expect(gain.locator(".sc-val")).toHaveText("1.50×", SETTLE);
+  await expect(ws.locator("[data-cam-fault]")).toHaveCount(0);
+});

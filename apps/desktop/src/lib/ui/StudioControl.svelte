@@ -49,7 +49,8 @@
   function fmt(v: number): string {
     const num = decimals > 0 ? v.toFixed(decimals) : String(Math.round(v));
     const sign = prefix === "+" && v >= 0 ? "+" : prefix && prefix !== "+" ? prefix : "";
-    return `${sign}${num}${unit ? ` ${unit}` : ""}`;
+    // A multiple is written against its number ("1.50×"), as Atlas writes gains elsewhere.
+    return `${sign}${num}${unit === "×" ? "×" : unit ? ` ${unit}` : ""}`;
   }
 
   function startEdit() {

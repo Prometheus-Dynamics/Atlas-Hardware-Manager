@@ -6,6 +6,7 @@
   // - Native direct MJPEG streaming (`:1181`/`:1182` for PhotonVision and `:5800/stream?topic=...`
   //   for HeliOS) with automatic zero-delay fallback to `board.camera.frame` + live MB/s & Mbps HUD.
   // - Unmistakable rotating chevron indicators on all collapsible accordion groups.
+  import { camShown, camText } from "./camUnits";
   import { untrack } from "svelte";
   import Icon from "../ui/Icon.svelte";
   import Notice from "../ui/Notice.svelte";
@@ -1201,13 +1202,12 @@
       // said on the control.
       const back = await readBackControls(camera, name);
       if (latest()) {
-        const unit = ctl.unit ? ` ${ctl.unit}` : "";
         const held = back?.auto ? "Auto" : back?.held;
         camSets.say(
           name,
           held === undefined || sameValue(held, tagged.value)
             ? null
-            : `${label}: sent ${String(tagged.value)}${unit}, the camera holds ${String(held)}${back?.auto ? "" : unit}`,
+            : `${label}: sent ${camText(tagged.value, ctl.unit)}, the camera holds ${back?.auto ? "Auto" : camText(held, ctl.unit)}`,
         );
       }
       return true;
@@ -1617,10 +1617,11 @@
       <span class="chip mono">no range from the board</span>
     </div>
   {:else}
+    {@const shown = camShown(ctl.unit)}
     {@const safeNum = toFiniteNumber(ctl.value) ?? null}
-    {@const safeMin = ctl.min}
-    {@const safeMax = ctl.max}
-    <div class="ctl-card ctl-range-block" class:ctl-auto-active={ctl.auto}>
+    {@const safeMin = ctl.min / shown.scale}
+    {@const safeMax = ctl.max / shown.scale}
+    <div class="ctl-card ctl-range-block" class:ctl-auto-active={ctl.auto} data-cam-control={ctl.name}>
       {#if ctl.supportsAuto}
         <div class="ctl-meta-bar">
           <button
@@ -1640,19 +1641,21 @@
         <div style="flex:1;min-width:0">
           <StudioControl
             label={ctl.label}
-            help={ctl.range_text ? `Range: ${ctl.range_text}` : undefined}
-            value={safeNum}
+            help={ctl.range_text ? `Range: ${shown.scale === 1 ? ctl.range_text : `${camText(ctl.min, ctl.unit)} to ${camText(ctl.max, ctl.unit)}`}` : undefined}
+            value={safeNum === null ? null : safeNum / shown.scale}
             min={safeMin}
             max={safeMax}
-            step={ctl.step}
-            decimals={decimalsForStep(ctl.step)}
-            unit={ctl.unit}
+            step={ctl.step / shown.scale}
+            decimals={shown.scale === 1 ? decimalsForStep(ctl.step) : 2}
+            unit={shown.unit}
             disabled={ctl.access === "ro"}
             disabledReason={ctl.access === "ro" ? "Read-only sensor metric" : undefined}
             onchange={(v) => {
+              // Sent in the camera's own unit (gain in thousandths: 1.5× is 1500).
+              const own = shown.scale === 1 ? v : Math.round(v * shown.scale);
               ctl.auto = false;
-              ctl.value = v;
-              void pushStandardControl(ctl, v);
+              ctl.value = own;
+              void pushStandardControl(ctl, own);
             }}
           />
         </div>

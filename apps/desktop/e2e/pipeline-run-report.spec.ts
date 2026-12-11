@@ -61,7 +61,10 @@ test("a running preset's settings are the board's, and a change is patched and r
   const pyramid = view.locator('[data-param="pyramid_level"]');
   await expect(pyramid).toBeVisible(SETTLE);
   await expect(view.locator('[data-param="family"] select')).toHaveValue("apriltag_36h11");
-  await expect(view.locator('[data-param="tracked"] select')).toHaveValue("true");
+  // A yes/no setting is a switch, as elsewhere in Atlas, never a list reading "true".
+  const tracked = view.locator('[data-param="tracked"] [role="switch"]');
+  await expect(tracked).toHaveAttribute("aria-checked", "true");
+  await expect(view.locator('[data-param="tracked"] select')).toHaveCount(0);
   await expect(pyramid.locator(".sc-val")).toHaveText("1");
 
   // Typed by pointer and keyboard: the board holds it, and the page shows what the board answered.
@@ -77,8 +80,9 @@ test("a running preset's settings are the board's, and a change is patched and r
   await pyramid.locator("input.sc-edit").press("Enter");
   await expect.poll(async () => (await active())?.pyramid_level, SETTLE).toBe(3);
 
-  await view.locator('[data-param="tracked"] select').selectOption("false");
+  await tracked.click();
   await expect.poll(async () => (await active())?.tracked, SETTLE).toBe(false);
+  await expect(tracked).toHaveAttribute("aria-checked", "false");
   await view.locator('[data-param="family"] select').selectOption("apriltag_16h5");
   await expect.poll(async () => (await active())?.family, SETTLE).toBe("apriltag_16h5");
 

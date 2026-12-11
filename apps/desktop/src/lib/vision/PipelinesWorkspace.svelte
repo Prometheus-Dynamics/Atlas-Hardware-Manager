@@ -49,6 +49,7 @@
     type SocketType,
   } from "./eidosCatalog";
   import { PATCH_APPLIES, besideNeighbours, boardGroup, codeSpans, documentValues, editedDocument, fitSetting, paramsFromEntry, refusalText, patchArg, readableKind, runGraph, runIsDocument, runSettings, settingInputs } from "./boardPipeline";
+  import { camShown, camText } from "./camUnits";
 
   let {
     boardId,
@@ -626,6 +627,11 @@
       badge: "Edges · Contours",
     },
   ];
+
+  /** A setting whose only values are true and false (a `bool` port, or a run setting such as `tracked`). */
+  function yesNo(p: CatalogParam): boolean {
+    return p.options?.length === 2 && p.options.includes("true") && p.options.includes("false");
+  }
 
   function cloneParam(p: CatalogParam): CatalogParam {
     return {
@@ -3243,13 +3249,12 @@
       const back = await readBackCamControls(camera, name);
       if (latest()) {
         // The control shows what the camera holds (read back above); a difference is said on the control.
-        const unit = ctl.unit ? ` ${ctl.unit}` : "";
         const held = back?.auto ? "Auto" : back?.held;
         camSets.say(
           name,
           held === undefined || sameCamValue(held, tagged.value)
             ? null
-            : `${label}: sent ${String(tagged.value)}${unit}, the camera holds ${String(held)}${back?.auto ? "" : unit}`,
+            : `${label}: sent ${camText(tagged.value, ctl.unit)}, the camera holds ${back?.auto ? "Auto" : camText(held, ctl.unit)}`,
         );
       }
       return true;
@@ -4295,7 +4300,26 @@
   {#if param.readonly}
     <div class="param-sel-row" data-param={param.key} data-param-readonly>
       <span class="param-sel-lbl">{param.label}</span>
-      <span class="param-ro mono">{param.choice ?? (param.text === undefined ? undefined : param.text || "—") ?? (param.step < 1 ? param.value.toFixed(4).replace(/0+$/, "").replace(/\.$/, "") : String(param.value))}</span>
+      <span class="param-ro mono">{yesNo(param) ? (param.choice === "true" ? "On" : "Off") : (param.choice ?? (param.text === undefined ? undefined : param.text || "—") ?? (param.step < 1 ? param.value.toFixed(4).replace(/0+$/, "").replace(/\.$/, "") : String(param.value)))}</span>
+    </div>
+  {:else if yesNo(param)}
+    <!-- A yes/no setting is a switch, as elsewhere in Atlas; it is sent as the board's word for it. -->
+    {@const on = param.choice === "true"}
+    <div class="param-sel-row param-sw-row" data-param={param.key} data-param-switch>
+      <span class="param-sel-lbl">{param.label}</span>
+      <button
+        type="button"
+        class="sw {on ? 'on' : ''}"
+        role="switch"
+        aria-checked={on}
+        aria-label={param.label}
+        onclick={() => {
+          const val = on ? "false" : "true";
+          param.choice = val;
+          param.value = Math.max(0, param.options?.indexOf(val) ?? 0);
+          schedulePipelinePatch(node, param, val, true);
+        }}
+      ></button>
     </div>
   {:else if param.options && param.options.length > 0}
     <label class="param-sel-row" data-param={param.key}>
@@ -4545,10 +4569,11 @@
       <span class="chip mono">no range from the board</span>
     </div>
   {:else}
+    {@const shown = camShown(ctl.unit)}
     {@const safeNum = toFiniteNumber(ctl.value)}
-    {@const safeMin = ctl.min}
-    {@const safeMax = ctl.max}
-    <div class="cam-ctl-range" class:is-auto={ctl.auto}>
+    {@const safeMin = ctl.min / shown.scale}
+    {@const safeMax = ctl.max / shown.scale}
+    <div class="cam-ctl-range" class:is-auto={ctl.auto} data-cam-control={ctl.name}>
       {#if ctl.supportsAuto || resettable}
         <div class="cam-ctl-meta">
           {#if ctl.supportsAuto}
@@ -4576,17 +4601,19 @@
       {/if}
       <StudioControl
         label={ctl.label}
-        value={safeNum ?? null}
+        value={safeNum === undefined || safeNum === null ? null : safeNum / shown.scale}
         min={safeMin}
         max={safeMax}
-        step={ctl.step}
-        decimals={camDecimalsForStep(ctl.step)}
-        unit={ctl.unit}
+        step={ctl.step / shown.scale}
+        decimals={shown.scale === 1 ? camDecimalsForStep(ctl.step) : 2}
+        unit={shown.unit}
         disabled={ctl.access === "ro"}
         onchange={(v) => {
+          // Sent in the camera's own unit (gain in thousandths: 1.5× is 1500).
+          const own = shown.scale === 1 ? v : Math.round(v * shown.scale);
           ctl.auto = false;
-          ctl.value = v;
-          void pushCamStandardControl(ctl, v);
+          ctl.value = own;
+          void pushCamStandardControl(ctl, own);
         }}
       />
     </div>
@@ -7615,6 +7642,11 @@
   .param-sel {
     width: 100%;
     min-width: 0;
+  }
+  .param-sw-row {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
   }
   .param-num-row {
     display: flex;
