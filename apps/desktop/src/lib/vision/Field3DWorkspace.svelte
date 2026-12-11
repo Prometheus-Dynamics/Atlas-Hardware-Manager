@@ -3305,11 +3305,14 @@
         const tmpWorldRootInv = new THREE.Matrix4();
         const tmpRobotInv = new THREE.Matrix4();
 
-        // Each index is built a mesh at a time, a few ms per frame from the moment Measure is on (a field-sized CAD
-        // in one go held one frame for ~0.5 s); a hover meanwhile snaps to what is indexed so far.
+        // Each index is built a mesh at a time, a few ms every few ms from the moment Measure is on (a field-sized CAD
+        // in one go held one frame for ~0.5 s); a hover meanwhile snaps to what is indexed so far. Not a share of each
+        // frame: where a frame takes a second (drawn in software), the index never got done.
         let cadSnapBuild: ReturnType<StructuralSnapIndex["beginBuild"]> | null = null;
         let robotSnapBuild: ReturnType<StructuralSnapIndex["beginBuild"]> | null = null;
-        const SNAP_BUILD_MS_PER_FRAME = 6;
+        const SNAP_BUILD_MS = 6;
+        const SNAP_BUILD_GAP_MS = 10;
+        let snapBuildTimer = 0;
         const ensureSnapIndices = () => {
           const activeCad =
             customFieldGroup.children.length > 0
@@ -3340,12 +3343,15 @@
             });
           }
         };
-        /** One frame's share of the snap indices' build; whether any is left. */
-        const stepSnapIndices = (): boolean => {
+        const stepSnapIndices = () => {
+          snapBuildTimer = 0;
+          if (gone) return;
           ensureSnapIndices();
-          if (robotSnapBuild && !robotSnapBuild.step(SNAP_BUILD_MS_PER_FRAME)) robotSnapBuild = null;
-          else if (cadSnapBuild && !cadSnapBuild.step(SNAP_BUILD_MS_PER_FRAME)) cadSnapBuild = null;
-          return robotSnapBuild !== null || cadSnapBuild !== null;
+          if (robotSnapBuild && !robotSnapBuild.step(SNAP_BUILD_MS)) robotSnapBuild = null;
+          else if (cadSnapBuild && !cadSnapBuild.step(SNAP_BUILD_MS)) cadSnapBuild = null;
+          const left = robotSnapBuild !== null || cadSnapBuild !== null;
+          if (left) snapBuildTimer = window.setTimeout(stepSnapIndices, SNAP_BUILD_GAP_MS);
+          if (hostEl) hostEl.dataset.snapReady = !left && cadSnapSourceRef !== null ? "1" : "0";
         };
 
         // Raycaster STRICTLY on click (or pointermove ONLY while Measure mode is active!)
@@ -3715,7 +3721,7 @@
             applyQuality(lastQuality);
           }
 
-          if (measureMode && workspaceMode === "live" && stepSnapIndices()) markDirty(false);
+          if (measureMode && workspaceMode === "live" && snapBuildTimer === 0) stepSnapIndices();
 
           const effectiveSpace: CoordSpace = workspaceMode === "editor" ? "field" : coordSpace;
           const inPovLive = workspaceMode === "live" && effectiveSpace === "pov";

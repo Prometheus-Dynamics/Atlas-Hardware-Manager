@@ -530,6 +530,7 @@ test("the 3D Field has an interactive 3D Measure tool with point placement and c
     // The pointer swept across the field finds the CAD's own features: a corner, a midpoint or an edge (the field's
     // and the robot's structural edges), never only the floor; with Shift held at that same spot it is freehand.
     const hover = app.locator('[data-workspace="field"] [data-measure-hover]');
+    await expect(app.locator('[data-workspace="field"] .three-host')).toHaveAttribute("data-snap-ready", "1", SETTLE);
     let snappedAt: { x: number; y: number; kind: string } | null = null;
     // From the middle of the near field, where its structure stands, then up: CI draws in software, seconds a position
     // (2026-12-10: 60 positions of bare floor came first and took the whole test's time there).
