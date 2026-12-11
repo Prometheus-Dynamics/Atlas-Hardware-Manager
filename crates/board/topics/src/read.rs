@@ -585,6 +585,38 @@ pub(crate) fn newest_sample(address: &str, number: u64, resources: &[String]) ->
     })
 }
 
+/// The newest sample's time (the board's own clock, `SampleTime` in nanoseconds) among the fields of the topics
+/// `topics` (whole names, `<resource>.values`) that the reads of `address` have subscribed on session `number`, or
+/// `None` when none of them has a sample or the reads hold another session. A sample carries the time the board
+/// took it, so a reading sent again keeps its old time: what tells a new sample from a repeat. A memory read of the
+/// subscribers' rings, as [`newest_sample`].
+pub(crate) fn newest_sample_time(address: &str, number: u64, topics: &[String]) -> Option<u64> {
+    LIVE.with(|cell| {
+        let mut slots = cell.borrow_mut();
+        let live = slots.get_mut(address)?;
+        if live.number != number {
+            return None;
+        }
+        let mut newest = None;
+        for (name, (subscriber, _)) in &mut live.topics {
+            if !topics.iter().any(|topic| topic == name) {
+                continue;
+            }
+            let fields = subscriber.with_declaration(|declaration| {
+                declaration
+                    .and_then(|bytes| Declare::decode(bytes).ok())
+                    .map_or(0, |declare| declare.fields.iter().flatten().count())
+            });
+            for index in 0..fields {
+                if let Some(sample) = subscriber.latest(FieldId(index as u16)) {
+                    newest = newest.max(Some(sample.time.as_nanos()));
+                }
+            }
+        }
+        newest
+    })
+}
+
 /// Drops the frame subscriptions not read for [`FRAME_IDLE`].
 fn expire_idle(frames: &mut BTreeMap<String, (Subscriber, Instant)>) {
     frames.retain(|_, (_, read)| read.elapsed() < FRAME_IDLE);

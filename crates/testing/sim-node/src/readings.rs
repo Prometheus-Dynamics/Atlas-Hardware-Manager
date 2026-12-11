@@ -1428,6 +1428,9 @@ pub struct Control {
     /// While set, the motion devices (the `imu` and the motion unit: those with acceleration or rate axes) publish
     /// no sample: a motion stream gone quiet (see [`Control::imu_quiet`]).
     quiet: Arc<AtomicBool>,
+    /// While set, the motion devices go on publishing a sample each tick, each at its own new time, all with the
+    /// values of the tick the hold began (see [`Control::imu_hold`]).
+    motion_held: Arc<AtomicBool>,
 }
 
 /// A steady roll of the `imu` device about its x axis at `deg_per_s`, from level at `from`, read `hz` times a
@@ -1534,6 +1537,12 @@ impl Control {
         self.quiet.store(quiet, Ordering::SeqCst);
     }
 
+    /// Holds the motion devices' values (`true`): they still send a new sample each tick, at its own time, with the
+    /// very same values, as a board at rest with a coarse output or a filtered reading does; or lets them move again.
+    pub fn imu_hold(&self, hold: bool) {
+        self.motion_held.store(hold, Ordering::SeqCst);
+    }
+
     fn sweep(&self) -> Option<ImuSweep> {
         self.sweep.lock().ok().and_then(|held| *held)
     }
@@ -1616,6 +1625,8 @@ pub struct Devices {
     /// Whether the devices are listed now (not withdrawn by the hold).
     live: bool,
     ticks: u64,
+    /// The tick whose values the motion devices send while held ([`Control::imu_hold`]).
+    held_tick: Option<u64>,
 }
 
 impl Devices {
@@ -1642,6 +1653,7 @@ impl Devices {
             listed,
             live,
             ticks: 0,
+            held_tick: None,
         })
     }
 
@@ -1700,16 +1712,25 @@ impl Devices {
             .sweep()
             .map(|s| s.fields(std::time::Instant::now()));
         let quiet = self.control.quiet.load(Ordering::SeqCst);
+        self.held_tick = if self.control.motion_held.load(Ordering::SeqCst) {
+            Some(self.held_tick.unwrap_or(tick))
+        } else {
+            None
+        };
         for listed in &mut self.listed {
             let spec = self.models[listed.model].spec;
-            if quiet
-                && spec
-                    .items
-                    .iter()
-                    .any(|item| matches!(item.group, Some("accel" | "gyro")))
-            {
+            let motion = spec
+                .items
+                .iter()
+                .any(|item| matches!(item.group, Some("accel" | "gyro")));
+            if quiet && motion {
                 continue;
             }
+            let tick = match self.held_tick {
+                Some(held) if motion => held,
+                _ => tick,
+            };
+            let sweep = sweep.filter(|_| !(motion && self.held_tick.is_some()));
             // The values topic numbers its fields in the order the items that publish one give them.
             let published = spec.items.iter().filter(|item| item.field.is_some());
             let mut count = 0u16;

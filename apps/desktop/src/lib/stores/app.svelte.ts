@@ -22,6 +22,9 @@ const topics = $state<Record<string, unknown>>({});
 export type FastTelemetry = {
   ts_ms: number;
   live: boolean;
+  /** When the IMU's newest sample was taken (the board's own clock, µs), where Atlas follows the board's samples:
+   * the same time again means the last sample sent again, not a new one. */
+  imu_sample_us?: number;
   imu: {
     quat: [number, number, number, number] | null;
     accel: [number, number, number] | null;

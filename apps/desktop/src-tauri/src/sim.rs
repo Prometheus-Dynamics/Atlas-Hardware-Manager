@@ -1699,6 +1699,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 /// or starts them again
                 /// (atlas-sim-node `readings::Control::imu_quiet`).
                 imu_quiet: Option<bool>,
+                /// Holds the board's motion values while its samples go on coming, each at its own new time
+                /// (atlas-sim-node `readings::Control::imu_hold`).
+                imu_hold: Option<bool>,
                 /// What one camera sees: `{camera, tags: [{id, translation, quat}]}`, or `tags` null for a camera that
                 /// gives no results.
                 camera_tags: Option<CameraTags>,
@@ -1847,6 +1850,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                     });
                     if let Some(quiet) = hook.imu_quiet {
                         node.imu_quiet(quiet);
+                    }
+                    if let Some(hold) = hook.imu_hold {
+                        node.imu_hold(hold);
                     }
                     let helios = helios.and_then(|()| {
                         hook.camera_tags.map_or(Ok(()), |seen| {

@@ -107,6 +107,38 @@ test("the board's 3D view keeps one WebGL context while its motion stream pauses
   expect(await drawn(), "the hidden overview view's draws").toBe(hidden);
 });
 
+// Live is new samples, told by each sample's own time (the board's clock), never by its values changing: a board at
+// rest with a coarse output, or a filtered reading, holds the very same values for seconds while live. Atlas sends
+// the last reading again between samples with its old time, and those are no news.
+test("the board's 3D view stays live while samples hold the same values, and goes stale once they stop", async ({ app, bridge }) => {
+  await demoSettled(app);
+  await app.locator("aside.side").getByText(DEMO.running.name, { exact: true }).click();
+  await app.locator('[data-ws="system"]').click();
+  await app.locator('[data-ws="hardware"]').click();
+  const host = app.locator("[data-panel-hardware] [data-imu-viewer] .three-host");
+  await expect(host).toHaveAttribute("data-stale", "false", SETTLE);
+  const stale = async () => (await host.getAttribute("data-stale")) === "true";
+
+  // The same values, a new sample each tick, for 5 s.
+  await bridge.call("sim.node", { imu_hold: true });
+  const held: boolean[] = [];
+  for (let i = 0; i < 10; i += 1) {
+    await app.waitForTimeout(500);
+    held.push(await stale());
+  }
+  // No samples: Atlas still sends the last one again, with its old time.
+  await bridge.call("sim.node", { imu_quiet: true });
+  const stopped = Date.now();
+  await expect.poll(stale, { timeout: 4000, intervals: [100] }).toBe(true);
+  const after = Date.now() - stopped;
+  await bridge.call("sim.node", { imu_quiet: false, imu_hold: false });
+  console.log(`HELD stale ${held.filter(Boolean).length}/10; stopped -> stale after ${after} ms`);
+  expect(held, "stale while samples come with the same values").toEqual(Array(10).fill(false));
+  expect(after, "stale once samples stop: after the 2 s window").toBeGreaterThanOrEqual(1900);
+  expect(after, "stale once samples stop: soon after the 2 s window").toBeLessThan(3200);
+  await expect(host).toHaveAttribute("data-stale", "false", SETTLE);
+});
+
 test("the field view draws again after its WebGL context is lost, untouched", async ({ app, bridge }) => {
   await demoSettled(app);
   await bridge.call("sim.node", { helios_catalog: 3, styx: true });

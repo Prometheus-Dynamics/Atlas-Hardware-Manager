@@ -261,6 +261,34 @@ impl Hardware {
         Ok(number)
     }
 
+    /// Calls `on_sample` with the newest sample's time (the board's clock, nanoseconds) among the topics `topics`
+    /// (whole names, `<resource>.values`) each time it moves on, after a pump of the session: the time the board
+    /// took each sample, so a reading the app sends again is told from a new one. `on_sample` returning `false`
+    /// ends the watch. Returns the session the watch is on.
+    ///
+    /// # Errors
+    ///
+    /// When the node is not connected now.
+    pub fn watch_sample_times(
+        &self,
+        topics: Vec<String>,
+        mut on_sample: impl FnMut(u64) -> bool + Send + 'static,
+    ) -> Result<u64, SessionError> {
+        let address = self.handle.address().to_string();
+        let number = self.handle.session();
+        let mut seen: Option<u64> = None;
+        self.handle.on_each_pump(Box::new(move |_orion| {
+            match read::newest_sample_time(&address, number, &topics) {
+                Some(newest) if seen != Some(newest) => {
+                    seen = Some(newest);
+                    on_sample(newest)
+                }
+                _ => true,
+            }
+        }))?;
+        Ok(number)
+    }
+
     /// Reads the newest raw byte payload from a camera preview topic/field on this node's live
     /// session. Returns `Ok(None)` while no frame has arrived yet.
     ///

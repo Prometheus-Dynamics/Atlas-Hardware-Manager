@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
 use std::io::ErrorKind;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -50,7 +51,7 @@ const READ_EVERY: Duration = Duration::from_secs(1);
 /// while it has no orientation topic to follow.
 const READ_FAST: Duration = Duration::from_millis(33);
 /// The fast topic of a board whose orientation is followed: published as each orientation sample
-/// comes (`Hardware::watch_samples`), so the 3D view lags the board by the link and a read, not by a
+/// comes (`Hardware::watch_sample_times`), so the 3D view lags the board by the link and a read, not by a
 /// read timer on top of the board's own rate (the user, 2026-12-05: "super laggy"; a 33 ms timer on a
 /// 30 Hz source measured 39 ms between publishes, Raze #2 round 9). With no sample for this long it
 /// is published anyway, so the other numbers on it stay live.
@@ -1644,7 +1645,7 @@ impl FastSource {
 /// or telemetry delivery.
 async fn stream_fast(core: Core, id: String, mut rx: watch::Receiver<FastSource>) {
     let fast_key = fast_topic(&id);
-    let mut followed: Option<(u64, Arc<Notify>)> = None;
+    let mut followed: Option<Followed> = None;
     let mut last_hosted_ts: Option<u64> = None;
     loop {
         let source = rx.borrow_and_update().clone();
@@ -1691,20 +1692,22 @@ async fn stream_fast(core: Core, id: String, mut rx: watch::Receiver<FastSource>
                         cached_reader = lock(&core.boards().hardware).get(&read_at).cloned();
                     }
                     let reader = &cached_reader;
-                    if !real
-                        && followed.is_none()
+                    // Followed on every board, for each sample's time (what tells a new sample from the last
+                    // one sent again); a simulated one is also published on each sample.
+                    if followed.is_none()
                         && let Some(reader) = reader
                     {
                         let snap = reader.snapshot().await;
                         followed = follow_orientation(reader, &snap);
                     }
                     // A watch on an earlier session ended with it.
-                    let pushed = match (&followed, reader) {
-                        (Some((session, wake)), Some(reader)) if *session == reader.session() => {
-                            Some(Arc::clone(wake))
+                    let current = match (&followed, reader) {
+                        (Some(followed), Some(reader)) if followed.session == reader.session() => {
+                            Some(Arc::clone(&followed.state))
                         }
                         _ => None,
                     };
+                    let pushed = current.clone().filter(|_| !real);
                     let quiet = if pushed.is_some() {
                         if real {
                             Duration::from_millis(50)
@@ -1718,7 +1721,7 @@ async fn stream_fast(core: Core, id: String, mut rx: watch::Receiver<FastSource>
                     };
                     let sample = async {
                         match &pushed {
-                            Some(wake) => wake.notified().await,
+                            Some(state) => state.wake.notified().await,
                             None => std::future::pending().await,
                         }
                     };
@@ -1733,7 +1736,7 @@ async fn stream_fast(core: Core, id: String, mut rx: watch::Receiver<FastSource>
                         () = sample => {
                             if let Some(reader) = reader {
                                 let snap = reader.snapshot().await;
-                                core.publish(&fast_key, fast_json(&snap));
+                                core.publish(&fast_key, stamped(fast_json(&snap), current.as_deref()));
                             }
                         }
                         () = tokio::time::sleep(quiet) => {
@@ -1742,9 +1745,9 @@ async fn stream_fast(core: Core, id: String, mut rx: watch::Receiver<FastSource>
                             if let Some(reader) = &cached_reader {
                                 let snap = reader.snapshot().await;
                                 if real || pushed.is_some() {
-                                    core.publish(&fast_key, fast_json(&snap));
+                                    core.publish(&fast_key, stamped(fast_json(&snap), current.as_deref()));
                                 }
-                                if pushed.is_none() {
+                                if current.is_none() {
                                     followed = follow_orientation(reader, &snap);
                                 }
                             }
@@ -2028,12 +2031,36 @@ async fn read(core: Core, first: Target) {
     core.retire(&topic);
 }
 
+/// What a board's followed orientation (or IMU) devices last did: the newest sample's time, as the board took it
+/// (its own clock, microseconds; 0 before the first), and a wake told of each new sample.
+struct FollowState {
+    sampled_us: AtomicU64,
+    wake: Notify,
+}
+
+/// A watch on a board's orientation devices (`follow_orientation`), for the session it is on.
+struct Followed {
+    session: u64,
+    state: Arc<FollowState>,
+}
+
+/// `frame` (a live `fast_json` frame) with the time its IMU's newest sample was taken (`imu_sample_us`, the board's
+/// clock): the fast topic sends the last reading again between samples, and only this time tells the page whether
+/// a sample is new. Unchanged when nothing is followed or no sample came yet.
+fn stamped(mut frame: Value, followed: Option<&FollowState>) -> Value {
+    let us = followed.map_or(0, |state| state.sampled_us.load(Ordering::SeqCst));
+    if us > 0 && frame["live"].as_bool() == Some(true) {
+        frame["imu_sample_us"] = json!(us);
+    }
+    frame
+}
+
 /// Follows the orientation devices of `snapshot` (a contract `orientation/…`) on `reader`'s session:
-/// the returned wake is told of each new sample, for the session whose number comes with it. A board
-/// with no orientation device has its IMU followed instead (`accelerometer/…` or `gyroscope/…`, from
-/// which the 3D view fuses its own orientation), so its view moves on each sample too. `None` when the
-/// board has neither, or the session is not up.
-fn follow_orientation(reader: &Hardware, snapshot: &Snapshot) -> Option<(u64, Arc<Notify>)> {
+/// the returned state keeps the time of each new sample (the board's own) and wakes on it, for the session
+/// whose number comes with it. A board with no orientation device has its IMU followed instead
+/// (`accelerometer/…` or `gyroscope/…`, from which the 3D view fuses its own orientation), so its view moves on
+/// each sample too. `None` when the board has neither, or the session is not up.
+fn follow_orientation(reader: &Hardware, snapshot: &Snapshot) -> Option<Followed> {
     let with = |prefixes: &[&str]| -> Vec<String> {
         snapshot
             .devices
@@ -2071,17 +2098,28 @@ fn follow_orientation(reader: &Hardware, snapshot: &Snapshot) -> Option<(u64, Ar
     if resources.is_empty() {
         return None;
     }
-    let wake = Arc::new(Notify::new());
-    let told = Arc::downgrade(&wake);
+    let state = Arc::new(FollowState {
+        sampled_us: AtomicU64::new(0),
+        wake: Notify::new(),
+    });
+    let told = Arc::downgrade(&state);
+    // A device's readings are its `<resource>.values` topic; its status and description topics are not samples.
+    let topics: Vec<String> = resources
+        .iter()
+        .map(|resource| format!("{resource}.values"))
+        .collect();
     let session = reader
-        .watch_samples(resources, move || {
-            told.upgrade().is_some_and(|wake| {
-                wake.notify_one();
+        .watch_sample_times(topics, move |taken_ns| {
+            told.upgrade().is_some_and(|state| {
+                state
+                    .sampled_us
+                    .store((taken_ns / 1000).max(1), Ordering::SeqCst);
+                state.wake.notify_one();
                 true
             })
         })
         .ok()?;
-    Some((session, wake))
+    Some(Followed { session, state })
 }
 
 /// The page of a device a host serves (a microcontroller on the app's local server), from its resource, its

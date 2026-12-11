@@ -66,6 +66,7 @@
   /** The board gives a heading (a quaternion or Euler angles); gravity and gyro alone give none. */
   let headingKnown = false;
   /** When the newest sample arrived (`performance.now()`, ms): a frame repeating the last sample does not count. */
+  let lastSampledUs: number | undefined;
   let frameArrivedAt = 0;
   const LIVE_WINDOW_MS = 2000;
 
@@ -132,7 +133,20 @@
     return cachedGlidePeriod;
   }
 
-  function ingestImu(imu: FastTelemetry["imu"], tsMs: number) {
+  function ingestImu(imu: FastTelemetry["imu"], tsMs: number, sampledUs?: number) {
+    // Live while new samples come. A sample is new by the time the board took it (`imu_sample_us`): between samples
+    // Atlas sends the last reading again (every 250 ms on a quiet board) with its old time, and a board at rest or
+    // a filtered output can hold the very same value for seconds while live. Once a board's frames carry that time,
+    // a frame without it (the full read's, once a second) is no news; a board whose frames never carry it (a hosted
+    // board's own fast topic, which Atlas passes on only when that board's stamp moves) has each frame new.
+    const carries = Boolean(imu.quat || imu.euler || imu.accel);
+    const fresh = carries && (sampledUs === undefined ? lastSampledUs === undefined : sampledUs !== lastSampledUs);
+    if (sampledUs !== undefined) lastSampledUs = sampledUs;
+    if (fresh) {
+      frameArrivedAt = performance.now();
+      hasLiveSignal = true;
+      everLive = true;
+    }
     let next: Quat | null = null;
     headingKnown = imu.quat !== null || imu.euler !== null;
     if (imu.quat) {
@@ -176,7 +190,7 @@
 
     // Deduplicate repeated snapshots from 30 Hz fast-polling when the board itself publishes at 4 Hz:
     // resetting lastSamplePerfMs on an unchanged quaternion causes sawtooth snap-back jitter!
-    // The first sample is new; after it, only a different one (a repeat after a quiet spell is the same reading).
+    // What moves the view: the first sample, then a different one.
     const changed =
       samplesIn === 0 ||
       Math.abs(next[0] - rawQuat[0]) > 1e-5 ||
@@ -198,11 +212,6 @@
     samplesIn += 1;
     const perfNow = performance.now();
     lastSamplePerfMs = perfNow;
-    // Live while new samples come: Atlas sends the board's last reading again while its IMU is quiet (every 250 ms,
-    // the same values), and that is not a reading now. A real IMU's noise changes every sample.
-    frameArrivedAt = perfNow;
-    hasLiveSignal = true;
-    everLive = true;
     const prevArrival = arrivalTimes[arrivalTimes.length - 1];
     if (prevArrival === undefined || perfNow - prevArrival >= 5) {
       arrivalTimes.push(perfNow);
@@ -280,6 +289,7 @@
   $effect(() => {
     if (!boardId) return;
     fastStreamActive = false;
+    lastSampledUs = undefined;
     mahonyState = createMahonyState();
     lastSampleMs = 0;
     lastGyroIn = null;
@@ -292,7 +302,7 @@
       if (frame.imu.quat || frame.imu.euler || frame.imu.accel) {
         fastStreamActive = true;
       }
-      ingestImu(frame.imu, frame.ts_ms);
+      ingestImu(frame.imu, frame.ts_ms, frame.imu_sample_us ?? undefined);
     });
   });
 

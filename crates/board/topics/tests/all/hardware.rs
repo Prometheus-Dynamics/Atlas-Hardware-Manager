@@ -1053,3 +1053,57 @@ async fn a_preview_is_held_only_while_its_frames_are_read() {
         stopped.elapsed()
     );
 }
+
+/// A watch on a device's sample times is given the time the board took each new sample (its own clock), rising
+/// with each tick; a watch on the device's status topic or on a device the node does not have is given none.
+#[tokio::test]
+async fn a_sample_time_watch_is_given_each_new_samples_own_time() {
+    use std::sync::Mutex;
+
+    let dir = scratch("sample-time-watch");
+    let node = start(&dir, None);
+    let sessions = Sessions::with_call_wait(Arc::new(NoPause), Duration::from_secs(5));
+    let handle = sessions
+        .handle(&address(node.network().port()))
+        .expect("the node is on");
+    connected(&handle).await;
+    let hardware = Hardware::new(handle, link());
+    read_until(&hardware, "every reading", all_read).await;
+
+    let times = Arc::new(Mutex::new(Vec::<u64>::new()));
+    let kept = Arc::clone(&times);
+    let session = hardware
+        .watch_sample_times(vec!["lemnos.vane0.values".into()], move |taken| {
+            kept.lock().unwrap().push(taken);
+            true
+        })
+        .expect("the node is connected");
+    assert_eq!(session, hardware.session());
+    let none = Arc::new(Mutex::new(Vec::<u64>::new()));
+    let never = Arc::clone(&none);
+    hardware
+        .watch_sample_times(
+            vec!["lemnos.no-such-device.values".into(), "lemnos.vane0".into()],
+            move |taken| {
+                never.lock().unwrap().push(taken);
+                true
+            },
+        )
+        .expect("the node is connected");
+
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let times = times.lock().unwrap().clone();
+    assert!(
+        times.len() >= 10,
+        "a second of 20 ms ticks gives at least 10 times, gave {}",
+        times.len()
+    );
+    assert!(
+        times.windows(2).all(|pair| pair[1] > pair[0]),
+        "each time is newer: {times:?}"
+    );
+    assert!(
+        none.lock().unwrap().is_empty(),
+        "no values topic of that name, no time"
+    );
+}

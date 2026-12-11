@@ -823,6 +823,11 @@ impl SimNode {
         self.shared.devices.imu_quiet(quiet);
     }
 
+    /// Holds the motion devices' values while they go on sending samples (see [`readings::Control::imu_hold`]).
+    pub fn imu_hold(&self, hold: bool) {
+        self.shared.devices.imu_hold(hold);
+    }
+
     /// Enables an opt-in simulated device (`"stats"`, `"cam0"`). Listed on the next tick.
     pub fn enable_device(&self, device: &str) {
         self.shared.devices.enable(device);
