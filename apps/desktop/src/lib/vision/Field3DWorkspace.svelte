@@ -18,6 +18,7 @@
   import { call } from "../api/client";
   import { followBoardTopic } from "../api/live";
   import type { BoardCamera } from "../board/types";
+  import { cameraTitle, isReplay } from "../board/types";
   import Icon from "../ui/Icon.svelte";
   import RobotImport from "./RobotImport.svelte";
   import Notice from "../ui/Notice.svelte";
@@ -570,7 +571,7 @@
       out.push({
         id: cam.id,
         styxId: sid,
-        label: cam.name || cam.id,
+        label: cameraTitle(cam),
         colorHex: rigHit?.colorHex ?? col.hex,
         colorInt: Number.parseInt((rigHit?.colorHex ?? col.hex).replace("#", ""), 16) || col.int,
         x,
@@ -933,7 +934,7 @@
                 boardId: bid,
                 boardName,
                 cameraId: sid,
-                label: cam.name || cam.id,
+                label: cameraTitle(cam),
                 kind: lo.includes("raze") ? "raze" : lo.includes("esp32") ? "esp32" : "other",
                 forward: decoded.x,
                 left: decoded.y,
@@ -1681,7 +1682,7 @@
         (c) =>
           c.id === pov.id ||
           styxIdOf(c) === pov.id ||
-          (c.name && c.name === pov.label),
+          cameraTitle(c) === pov.label,
       ) ?? realCameras[0]!
     );
   });
@@ -4668,7 +4669,7 @@
   <RobotImport
     {boardId}
     {boardName}
-    boardCameras={realCameras.map((cam) => ({ camera: styxIdOf(cam), label: cam.name || cam.id }))}
+    boardCameras={realCameras.map((cam) => ({ camera: styxIdOf(cam), label: cameraTitle(cam) }))}
   />
   {#if showAssets}
     <!-- Field Assets Modal (never shifts or shrinks the 3D viewport) -->
@@ -4776,7 +4777,7 @@
             {/if}
             <div class="pov-split-tag mono">
               <span class="dot {povLiveSrc ? 'ok' : 'off'}"></span>
-              <span>LIVE 2D · {activePovCam?.label ?? "Camera"}</span>
+              <span data-pov-kind>{isReplay(activePovBoardCam) ? "REPLAY" : "LIVE"} 2D · {activePovCam?.label ?? "Camera"}</span>
               {#if povLiveFps > 0}<span class="faint">· {povLiveFps} fps</span>{/if}
             </div>
           </div>
@@ -5432,7 +5433,7 @@
                 onclick={() => selectTag(d.tagKey, true)}
               >
                 <b title="{tagFamilyLabel(d.family)} #{d.tagId}">#{d.tagId}</b>
-                <span class="det-cam"><span class="cam-swatch" style="background:{d.camColor}"></span>{d.camId}</span>
+                <span class="det-cam"><span class="cam-swatch" style="background:{d.camColor}"></span>{d.camLabel}</span>
                 <span>{fmtOr(d.distM, 2, "m")}</span>
                 <span>{d.x === null || d.y === null || d.z === null ? "—" : `${d.x.toFixed(1)},${d.y.toFixed(1)},${d.z.toFixed(1)}`}</span>
                 <span>{d.yawDeg === null || d.pitchDeg === null ? "—" : `${d.yawDeg.toFixed(0)}°/${d.pitchDeg.toFixed(0)}°`}</span>

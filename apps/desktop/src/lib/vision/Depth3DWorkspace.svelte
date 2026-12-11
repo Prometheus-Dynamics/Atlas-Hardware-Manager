@@ -16,6 +16,7 @@
   import { BoardMesh, meshSummaryOf, type MeshSummary } from "./boardMesh";
   import { followBoardTopic } from "../api/live";
   import type { BoardCamera } from "../board/types";
+  import { cameraTitle } from "../board/types";
   import { prefs } from "../stores/prefs.svelte";
   import Icon from "../ui/Icon.svelte";
   import Notice from "../ui/Notice.svelte";
@@ -2466,7 +2467,7 @@
             <div class="depth-pip" data-depth-pip>
               <div class="pip-hdr mono">
                 <span class="dot ok"></span>
-                <span class="ell">{depthPreviewSrc || (!liveCamSrc && hasGridStream) ? "Depth Map 2D" : activeCamera?.name || "Camera Feed"}</span>
+                <span class="ell">{depthPreviewSrc || (!liveCamSrc && hasGridStream) ? "Depth Map 2D" : activeCamera ? cameraTitle(activeCamera) : "Camera Feed"}</span>
                 {#if liveCamFps > 0 && !depthPreviewSrc && liveCamSrc}
                   <span class="faint">{liveCamFps} fps</span>
                 {/if}
@@ -2504,7 +2505,7 @@
               }}
             >
               {#each realCameras as c (c.id)}
-                <option value={c.id}>{c.name || c.id}</option>
+                <option value={c.id}>{cameraTitle(c)}</option>
               {/each}
             </select>
           </label>

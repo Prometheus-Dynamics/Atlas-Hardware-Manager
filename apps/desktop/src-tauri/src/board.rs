@@ -1003,6 +1003,8 @@ fn cameras_json(snapshot: &Snapshot) -> Value {
                     "camera": camera.id,
                     "processed": camera.processed,
                     "state": camera.state,
+                    "label": camera.label,
+                    "replay": camera.replay,
                 }),
             ),
             None => (

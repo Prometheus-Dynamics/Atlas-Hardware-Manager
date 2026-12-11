@@ -1597,6 +1597,13 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         // The simulated node's test hooks: each changes the board's state at once.
         "sim.node" => {
             #[derive(Deserialize)]
+            struct StyxLabel {
+                camera: String,
+                label: String,
+                #[serde(default)]
+                replay_frames: Option<u64>,
+            }
+            #[derive(Deserialize)]
             struct DeviceHealth {
                 device: String,
                 health: String,
@@ -1652,6 +1659,10 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 /// (every run that late), `silent` (a set waits 2 s and fails "the camera did not answer", and
                 /// frames stop, as Raze #2's cam0 on 2026-12-09) or `stream_stop` (frames stop).
                 styx_fault: Option<String>,
+                /// Gives a simulated Styx camera a label (`{camera, label, replay_frames?}`), as Styx's config
+                /// `label = "..."` does (a board's replay camera: "replay: simulated field drive, half speed");
+                /// `replay_frames` makes it a replay, as Styx lists one.
+                styx_label: Option<StyxLabel>,
                 /// Starts (`true`) or stops a simulated helios-api on the board: the board API's journal
                 /// and restart calls as actions of its `helios-*` resource (atlas-sim-node `helios`).
                 helios: Option<bool>,
@@ -1780,6 +1791,11 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                     };
                     let styx = styx.and_then(|()| {
                         styx_fault.map_or(Ok(()), |fault| node.set_styx_fault(fault))
+                    });
+                    let styx = styx.and_then(|()| {
+                        hook.styx_label.as_ref().map_or(Ok(()), |named| {
+                            node.set_styx_label(&named.camera, &named.label, named.replay_frames)
+                        })
                     });
                     let helios = match (hook.helios_catalog, hook.helios) {
                         (Some(nodes), _) => {

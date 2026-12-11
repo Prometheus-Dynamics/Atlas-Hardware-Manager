@@ -20,6 +20,7 @@
   import { inventory, topic } from "../stores/app.svelte";
   import { nameOf } from "../devices/state";
   import type { BoardCamera, BoardView } from "../board/types";
+  import { cameraTitle } from "../board/types";
   import { openPopoutStream, startCameraStream, styxCameraId } from "./cameraStream";
 
   type ChartKind = "macbeth24" | "nano" | "passport" | "spyder";
@@ -619,7 +620,7 @@
           <Icon name="camera" sm={false} />
           <div>
             {cameras.length > 0
-              ? `Connecting to ${activeCamera?.name ?? "camera"}…`
+              ? `Connecting to ${activeCamera ? cameraTitle(activeCamera) : "camera"}…`
               : onlineBoards.length > 0
                 ? "Select a board with an active camera stream in the picker above."
                 : "Connect a Raze or Orion camera board to start live color calibration."}

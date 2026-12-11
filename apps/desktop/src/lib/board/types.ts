@@ -47,13 +47,24 @@ export type BoardHealth = {
   held?: { device: string; reason: string | null }[];
 };
 
-/** A camera as Styx lists it (`styx.cameras`): its id for `styx.*` calls, and whether it has a processed stream. */
-export type StyxCamera = { camera: string; processed: boolean; state: string | null };
+/** A camera as Styx lists it (`styx.cameras`): its id for `styx.*` calls, whether it has a processed stream, and
+ *  what it is in Styx's own words (`label`, a replay camera's "replay: ..."), when its config gives one. */
+export type StyxCamera = { camera: string; processed: boolean; state: string | null; label?: string | null; replay?: boolean };
 
 /** `live` is absent when the board did not say whether the camera streams. */
 export type BoardCamera =
   | { id: string; name: string; kind: "topic"; topic: string; field: string; live?: boolean; styx?: StyxCamera | null }
   | { id: string; name: string; kind: "http"; url: string; live?: boolean };
+
+/** How a camera is named on a page: what Styx says it is (its `label`) when it says, else its name. */
+export function cameraTitle(c: BoardCamera): string {
+  return (c.kind === "topic" ? c.styx?.label : null) || c.name || c.id;
+}
+
+/** Whether a camera plays back recorded frames (a Styx replay) rather than showing what a sensor sees now. */
+export function isReplay(c: BoardCamera | null | undefined): boolean {
+  return c?.kind === "topic" && c.styx?.replay === true;
+}
 
 export type BoardAction = { name: string; label: string | null; description: string | null; direct: boolean; args: number | null };
 

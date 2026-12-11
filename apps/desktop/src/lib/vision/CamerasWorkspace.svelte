@@ -17,6 +17,7 @@
   import { call } from "../api/client";
   import { IS_WEB_MODE } from "../api/mode";
   import type { BoardAction, BoardCamera } from "../board/types";
+  import { cameraTitle } from "../board/types";
   import {
     directMjpegUrl,
     fetchLoopbackStreamStats,
@@ -1801,7 +1802,7 @@
           >
             {#each realCameras as cam (cam.id)}
               <option value={cam.id}>
-                {cam.name}{activeCamera?.id === cam.id && naturalRes ? ` · ${naturalRes}` : ""}
+                {cameraTitle(cam)}{activeCamera?.id === cam.id && naturalRes ? ` · ${naturalRes}` : ""}
               </option>
             {/each}
           </select>
@@ -1907,7 +1908,7 @@
           bind:this={camImgEl}
           class="cam-img"
           src={displaySrc}
-          alt="Live feed from {activeCamera?.name ?? 'camera'}"
+          alt="Feed from {activeCamera ? cameraTitle(activeCamera) : 'camera'}"
           onload={(e) => {
             const img = e.currentTarget as HTMLImageElement;
             if (img.naturalWidth > 0) naturalRes = `${img.naturalWidth}×${img.naturalHeight}`;
@@ -1934,7 +1935,7 @@
       {:else}
         <div class="empty-box">
           <Icon name="camera" sm={false} />
-          <div>Connecting to {activeCamera?.name ?? "camera"}…</div>
+          <div>Connecting to {activeCamera ? cameraTitle(activeCamera) : "camera"}…</div>
         </div>
       {/if}
     </div>

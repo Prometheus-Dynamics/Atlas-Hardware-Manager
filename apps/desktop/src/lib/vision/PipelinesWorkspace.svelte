@@ -25,6 +25,7 @@
   import { camerasMatch } from "./cameraMatch";
   import { tagCamera } from "./cameraResults";
   import type { BoardAction, BoardCamera, BoardDevice, BoardView } from "../board/types";
+  import { cameraTitle } from "../board/types";
   import {
     cameraMatchesTarget,
     filterRealCameras,
@@ -4847,7 +4848,7 @@
                       ? online && boardView?.cameras !== undefined
                         ? "No camera detected on this board"
                         : "—"
-                      : `${activeCamera?.name ?? activePipe.cameraIds.join(" + ")} · awaiting live video`}
+                      : `${activeCamera ? cameraTitle(activeCamera) : activePipe.cameraIds.join(" + ")} · awaiting video`}
                   </span>
                 </div>
               </div>
@@ -5161,7 +5162,7 @@
                   <span class="sec-title">Camera Controls</span>
                   <span class="sp"></span>
                   <span class="sec-meta mono ell" style="max-width:110px">
-                    {activeCamera?.name ?? "None"}
+                    {activeCamera ? cameraTitle(activeCamera) : "None"}
                   </span>
                 </button>
 

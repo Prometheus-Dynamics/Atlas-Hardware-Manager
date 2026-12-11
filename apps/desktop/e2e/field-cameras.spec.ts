@@ -15,9 +15,9 @@ async function sees(bridge: Bridge, camera: string, tags: object[] | null) {
 }
 
 /** The board's field page, a tag pipeline on each camera: the front one sees tag 1, the rear one nothing. */
-async function twoCameras(app: Page, bridge: Bridge) {
+async function twoCameras(app: Page, bridge: Bridge, styx: object = {}) {
   await demoSettled(app);
-  await bridge.call("sim.node", { helios_catalog: 3, styx: true });
+  await bridge.call("sim.node", { helios_catalog: 3, styx: true, ...styx });
   await expect
     .poll(async () => ((await bridge.call("board.helios.offers", { id: ID })) as { calls: string[] }).calls, SETTLE)
     .toContain("board.pipeline.activate");
@@ -78,6 +78,30 @@ test("a camera that sees no tag, or sees one and loses it, neither hides nor mov
   await sees(bridge, REAR, []);
   await expect(count).toHaveText("1", SETTLE);
   expect(await positions(app)).toEqual(before);
+});
+
+// A board's replay camera, as Raze #2's Styx labels it (2026-12-11): recorded frames played back, not a sensor.
+const REPLAY = "replay: simulated field drive, half speed";
+
+test("a replay camera is named as Styx labels it, never by its topic, and its video is not called live", async ({ app, bridge }) => {
+  const field = await twoCameras(app, bridge, { styx_label: { camera: REAR, label: REPLAY, replay_frames: 720 } });
+  await sees(bridge, REAR, [tag(5, 0.4)]);
+  await expect(field.locator("[data-det-count]")).toHaveText("2", SETTLE);
+  // Each detection's camera by what it is: the replay by its label, the sensor by its name; neither by a topic.
+  const cams = field.locator("[data-detections-table] .det-cam");
+  await expect.poll(() => cams.allTextContents(), SETTLE).toEqual(expect.arrayContaining([REPLAY, FRONT]));
+  for (const text of await cams.allTextContents()) expect(text).not.toContain("topic:");
+
+  // Its video beside the 3D view says it is a replay; the sensor's says live.
+  await field.locator('[data-space="pov"]').click();
+  const pov = field.locator("[data-pov-panel]");
+  const source = pov.locator("[data-pov-cam]");
+  await expect(source.locator("option", { hasText: REPLAY })).toHaveCount(1, SETTLE);
+  await source.selectOption((await source.locator("option", { hasText: REPLAY }).getAttribute("value"))!);
+  await pov.locator('[data-pov-mode="split"]').click();
+  await expect(field.locator("[data-pov-kind]")).toHaveText(`REPLAY 2D · ${REPLAY}`);
+  await source.selectOption((await source.locator("option", { hasText: FRONT }).getAttribute("value"))!);
+  await expect(field.locator("[data-pov-kind]")).toHaveText(`LIVE 2D · ${FRONT}`);
 });
 
 test("with a tag pipeline on each camera, the detections list both's and a pipeline's page its own", async ({ app, bridge }) => {

@@ -103,6 +103,11 @@ pub struct StyxCamera {
     pub processed: bool,
     /// Its state (`streaming`, `stopped`, ...), as Styx says it.
     pub state: Option<String>,
+    /// What it is, in Styx's own words (its config's `label`, Styx 5a353b93): a replay camera says so here.
+    pub label: Option<String>,
+    /// Whether it plays back recorded frames rather than a sensor's: Styx lists `replay_frames` only for a
+    /// replay (Styx 5a353b93).
+    pub replay: bool,
 }
 
 impl StyxCamera {
@@ -127,6 +132,10 @@ impl StyxCamera {
                     preview_topic: text(camera, "preview_topic"),
                     processed: camera.get("isp").is_some_and(|isp| !isp.is_null()),
                     state: text(camera, "state"),
+                    label: text(camera, "label").filter(|label| !label.is_empty()),
+                    replay: camera
+                        .get("replay_frames")
+                        .is_some_and(|frames| !frames.is_null()),
                 })
             })
             .collect()
@@ -823,7 +832,7 @@ mod tests {
     fn styx_listing_gives_each_camera_its_preview_topic() {
         let text = r#"[
             {"id":"lemnos:cam0","resource":"styx.lemnos:cam0","state":"streaming","isp":"rotation=0","preview_topic":"styx.cam0.preview"},
-            {"id":"lemnos:cam1","resource":"styx.lemnos:cam1","state":"stopped","isp":null},
+            {"id":"lemnos:cam1","resource":"styx.lemnos:cam1","state":"stopped","isp":null,"label":"replay: simulated field drive, half speed","replay_frames":720},
             {"resource":"no id"}
         ]"#;
         let cameras = StyxCamera::listing(text);
@@ -836,6 +845,8 @@ mod tests {
                     preview_topic: Some("styx.cam0.preview".into()),
                     processed: true,
                     state: Some("streaming".into()),
+                    label: None,
+                    replay: false,
                 },
                 StyxCamera {
                     id: "lemnos:cam1".into(),
@@ -843,6 +854,8 @@ mod tests {
                     preview_topic: None,
                     processed: false,
                     state: Some("stopped".into()),
+                    label: Some("replay: simulated field drive, half speed".into()),
+                    replay: true,
                 },
             ]
         );
@@ -865,6 +878,8 @@ mod tests {
                 preview_topic: Some("styx.lemnos:cam0-sensor.preview".into()),
                 processed: true,
                 state: Some("streaming".into()),
+                label: None,
+                replay: false,
             }]
         );
     }

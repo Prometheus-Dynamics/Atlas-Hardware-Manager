@@ -616,6 +616,24 @@ impl SimNode {
             .ok_or_else(|| "no simulated Styx runs".to_owned())
     }
 
+    /// Gives a simulated Styx camera a label, as Styx's config `label = "..."` does, and makes it a replay of
+    /// `replay_frames` frames a pass when given; an empty label takes both off.
+    ///
+    /// # Errors
+    ///
+    /// If no simulated Styx runs.
+    pub fn set_styx_label(
+        &self,
+        camera: &str,
+        label: &str,
+        replay_frames: Option<u64>,
+    ) -> Result<(), String> {
+        lock(&self.styx)
+            .as_ref()
+            .map(|styx| styx.set_label(camera, label, replay_frames))
+            .ok_or_else(|| "no simulated Styx runs".to_owned())
+    }
+
     /// Stops the simulated Styx: its actions and topics go with its session.
     pub fn stop_styx(&self) {
         lock(&self.styx).take();

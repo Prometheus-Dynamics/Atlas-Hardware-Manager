@@ -40,6 +40,11 @@ use serde_json::{Value, json};
 /// `crates/out/service/src/claims.rs`), and the camera's `claimed_by` names it.
 pub type Claims = Arc<Mutex<BTreeMap<String, String>>>;
 
+/// Each camera's label, by id: Styx's `label = "..."` on a camera, given as `label` in its listing (Styx
+/// 5a353b93), as a board's replay camera says what it replays; and, for a replay, its frames per pass
+/// (`replay_frames`, listed only for a replay).
+pub type Labels = Arc<Mutex<BTreeMap<String, (String, Option<u64>)>>>;
+
 /// The program name the simulated Styx connects as (a board's is `styx-orion-bridge`).
 pub const PROGRAM: &str = "styx-orion-bridge";
 /// The node actions it registers.
@@ -526,12 +531,14 @@ fn invalid(why: impl std::fmt::Display) -> Refusal {
 struct Styx {
     cameras: Vec<Camera>,
     claims: Claims,
+    labels: Labels,
 }
 
 impl Styx {
     fn new(claims: Claims) -> Self {
         Self {
             claims,
+            labels: Labels::default(),
             // Preview topics named as Styx names them by default, `styx.<camera id>.preview` (Styx
             // crates/out/service/src/config.rs:581), as a real board publishes them (Raze #2 on
             // helios-raze dev.1129: `styx.lemnos:cam0-sensor.preview`).
@@ -566,8 +573,20 @@ impl Styx {
 
     fn listing(&self) -> Value {
         let mut listing: Vec<Value> = self.cameras.iter().map(Camera::summary).collect();
+        let labels = self
+            .labels
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         for camera in &mut listing {
-            camera["claimed_by"] = json!(self.claimed_by(camera["id"].as_str().unwrap_or("")));
+            let id = camera["id"].as_str().unwrap_or("").to_owned();
+            camera["claimed_by"] = json!(self.claimed_by(&id));
+            if let Some((label, replay_frames)) = labels.get(&id) {
+                camera["label"] = json!(label);
+                if let Some(frames) = replay_frames {
+                    camera["replay_frames"] = json!(frames);
+                }
+            }
         }
         Value::Array(listing)
     }
@@ -938,6 +957,7 @@ pub struct SimStyx {
     /// How many subscribers each camera's preview has, in the cameras' order, as of the last tick.
     subscribers: Arc<Mutex<Vec<u32>>>,
     fault: Arc<Mutex<Fault>>,
+    labels: Labels,
 }
 
 impl SimStyx {
@@ -956,10 +976,12 @@ impl SimStyx {
         let counts = Arc::clone(&subscribers);
         let fault = Arc::new(Mutex::new(Fault::None));
         let faults = Arc::clone(&fault);
+        let labels = Labels::default();
+        let named = Arc::clone(&labels);
         let thread = std::thread::Builder::new()
             .name("sim-styx".into())
             .spawn(
-                move || match Served::open(&socket, counts, faults, claims) {
+                move || match Served::open(&socket, counts, faults, claims, named) {
                     Ok(mut served) => {
                         let _ = ready_tx.send(Ok(()));
                         served.run(&flag);
@@ -978,7 +1000,22 @@ impl SimStyx {
             thread: Some(thread),
             subscribers,
             fault,
+            labels,
         })
+    }
+
+    /// Gives `camera` the label Styx lists for it (its config's `label = "..."`), and makes it a replay of
+    /// `replay_frames` frames a pass when given; an empty label takes both off.
+    pub fn set_label(&self, camera: &str, label: &str, replay_frames: Option<u64>) {
+        let mut labels = self
+            .labels
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if label.is_empty() {
+            labels.remove(camera);
+        } else {
+            labels.insert(camera.to_owned(), (label.to_owned(), replay_frames));
+        }
     }
 
     /// Makes the simulated Styx fail as [`Fault`] says, until told otherwise.
@@ -1030,6 +1067,7 @@ impl Served {
         subscribers: Arc<Mutex<Vec<u32>>>,
         fault: Arc<Mutex<Fault>>,
         claims: Claims,
+        labels: Labels,
     ) -> Result<Self, String> {
         let orion = Orion::connect(&Address::Local(socket.to_path_buf()), PROGRAM)
             .map_err(|e| e.to_string())?;
@@ -1058,7 +1096,8 @@ impl Served {
                 on_subscribe: OnSubscribe::Latest,
             })
             .map_err(|e| e.to_string())?;
-        let styx = Styx::new(claims);
+        let mut styx = Styx::new(claims);
+        styx.labels = labels;
         let mut previews = Vec::new();
         for camera in &styx.cameras {
             previews.push(

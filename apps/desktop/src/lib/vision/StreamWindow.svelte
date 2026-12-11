@@ -9,6 +9,7 @@
   import { IS_WEB_MODE } from "../api/mode";
   import { inventory, topic } from "../stores/app.svelte";
   import type { BoardCamera, BoardView } from "../board/types";
+  import { cameraTitle } from "../board/types";
   import {
     directMjpegUrl,
     filterRealCameras,
@@ -454,7 +455,7 @@
       <div class="sw-empty">
         <Icon name="camera" sm={false} />
         <div>
-          {camNotFound ? "Camera not found" : `Waiting for live stream from ${activeCamera?.name ?? parsed.boardId}…`}
+          {camNotFound ? "Camera not found" : `Waiting for live stream from ${activeCamera ? cameraTitle(activeCamera) : parsed.boardId}…`}
         </div>
       </div>
     {/if}
