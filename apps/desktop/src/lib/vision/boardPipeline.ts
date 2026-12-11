@@ -178,7 +178,9 @@ const ID_WORDS: Record<string, string> = {
 export function readableKind(id: string): string {
   const parts = id.split(":").pop()!.split(".");
   const rest = parts.length > 1 ? parts.slice(1) : parts;
-  const words = rest.join("_").split(/[_-]+/).filter(Boolean);
+  let words = rest.join("_").split(/[_-]+/).filter(Boolean);
+  // One word says too little on its own ("Build", "Grid"): its family first ("Pyramid Build", "Sampling Grid").
+  if (parts.length > 1 && words.length === 1) words = [...parts[0]!.split(/[_-]+/).filter(Boolean), ...words];
   return (
     words
       .map((w, at) => {

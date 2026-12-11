@@ -104,17 +104,30 @@ test("a card is titled as the canvas titles its node, never by the raw id", asyn
   await search(library, "helios.orion_imu_source");
   await expect(card.locator(".pal-card-top b")).toHaveText("Board IMU over Orion");
 
+  // A badge is the provider that declares the kind, in capitals: HeliOS's fusion sources are HELIOS, a camera
+  // source STYX, a detector EIDOS; nothing here is Daedalus's own.
+  await expect(card.locator("[data-badge]")).toHaveText("HELIOS", { useInnerText: true });
+  for (const [id, badge] of [["helios.nt4_limelight_source", "HELIOS"], ["styx.source", "STYX"], ["lemnos.imu", "LEMNOS"], ["eidos:detectors.apriltag_pose", "EIDOS"]] as const) {
+    await search(library, id);
+    await expect(card.first().locator("[data-badge]")).toHaveText(badge, { useInnerText: true });
+  }
+  const canvasBadges = await ws.locator("[data-graph-node] [data-badge]").evaluateAll((b) => b.map((e) => (e as HTMLElement).innerText));
+  expect(canvasBadges.length).toBeGreaterThan(0);
+  expect(canvasBadges.filter((b) => !["EIDOS", "STYX", "LEMNOS", "HELIOS"].includes(b))).toEqual([]);
+
   // A kind Atlas has no words for: its id as words, the same on its card and on the node it adds.
   await search(library, "eidos:mask.triangle_threshold");
   await expect(card.locator(".pal-card-top b")).toHaveText("Triangle Threshold");
   await card.click();
   await expect(head("Triangle Threshold")).toHaveCount(1);
 
-  // Acronyms in capitals, joining words in lower case.
+  // Acronyms in capitals, joining words in lower case; a one-word name with its family first.
   for (const [id, title] of [
     ["eidos:color.hls_to_rgb", "HLS to RGB"],
-    ["eidos:features.orb", "ORB"],
-    ["eidos:features.fast", "FAST"],
+    ["eidos:features.orb", "Features ORB"],
+    ["eidos:features.fast", "Features FAST"],
+    ["eidos:pyramid.build", "Pyramid Build"],
+    ["eidos:sampling.grid", "Sampling Grid"],
     ["eidos:io.decode_pgm", "Decode PGM"],
     ["eidos:draw.frame_overlay.additive", "Frame Overlay Additive"],
   ] as const) {
@@ -257,6 +270,8 @@ test("Apply keeps each node where it was put, the node selected, and shows the s
   // Once the board's report of the run is drawn (its settings the run cannot take live are shown as text), all
   // still holds.
   await expect(ws.locator('[data-param="low"] .param-ro')).toHaveCount(1, SETTLE);
+  // Shown, not offered, and the inspector says how to change it.
+  await expect(ws.locator("[data-readonly-hint]")).toHaveText("Edit the graph and Apply to change.");
   expect(await layout()).toEqual(before);
   await expect(ws.locator(".g-node.selected .g-node-head b")).toHaveText("Contrast Stretch");
   expect([await shown("low"), await shown("high")]).toEqual(["32", "223"]);

@@ -1712,9 +1712,12 @@
       const label = typeof item.label === "string" ? item.label.trim() : "";
       const name = String(item.label ?? item.title ?? item.name ?? "").trim() || readableKind(id);
       const rawSrc = String(item.source ?? item.provider ?? item.namespace ?? "").toLowerCase();
-      // A board names a source plugin by its library and "daedalus" (`lemnos-daedalus-source`): the library first.
+      // A board names a source plugin by its library and "daedalus" (`lemnos-daedalus-source`): the library first;
+      // HeliOS's fusion sources (`helios-fusion-source`) are HeliOS's.
       const source: NodeSource =
-        rawSrc.includes("styx") || id.toLowerCase().startsWith("styx.")
+        rawSrc.includes("helios") || id.toLowerCase().startsWith("helios.")
+          ? "Helios"
+          : rawSrc.includes("styx") || id.toLowerCase().startsWith("styx.")
           ? "Styx"
           : rawSrc.includes("lemnos") || id.toLowerCase().startsWith("lemnos.")
             ? "Lemnos"
@@ -2389,6 +2392,12 @@
   const atlasWords = (id: string) => EIDOS_CATALOG.find((c) => c.id === id || `eidos:${c.id}` === id);
   /** The board's own titles for kinds (the catalog's `label`, where it gives one). */
   const boardLabels = $derived(new Map(remoteCatalogNodes.flatMap((n) => (n.label ? [[n.id, n.label] as const] : []))));
+  /** The provider that declares a kind, from the board's catalog: a node's badge. None until the catalog has loaded,
+   *  never a guessed word. */
+  const boardSources = $derived(new Map(remoteCatalogNodes.map((n) => [n.id, n.source] as const)));
+  function badgeOf(id: string): NodeSource | undefined {
+    return boardSources.get(id) ?? boardSources.get(`eidos:${id}`);
+  }
   function kindTitle(id: string, label = ""): string {
     return boardLabels.get(id) || (atlasWords(id)?.name ?? (kindLabels[id] || label || readableKind(id)));
   }
@@ -4967,7 +4976,7 @@
                       >
                         <div class="pal-card-top">
                           <b class="ell">{item.name}</b>
-                          <span class="src-pill src-{item.source.toLowerCase()}">{item.source}</span>
+                          <span class="src-pill src-{item.source.toLowerCase()}" data-badge>{item.source}</span>
                         </div>
                         <div class="pal-desc">
                           {#each codeSpans(item.desc) as piece, at (at)}{#if piece.code}<code>{piece.text}</code>{:else}{piece.text}{/if}{/each}
@@ -5743,7 +5752,9 @@
                     class="g-node-head"
                     style="border-top:3px solid {showHeatmap && t ? heat.color : catCol}; {showHeatmap && t ? `background:${heat.bg};` : ''}"
                   >
-                    <span class="src-pill src-{node.source.toLowerCase()}">{node.source}</span>
+                    {#if badgeOf(node.catalogId)}
+                      <span class="src-pill src-{badgeOf(node.catalogId)!.toLowerCase()}" data-badge>{badgeOf(node.catalogId)}</span>
+                    {/if}
                     <b class="ell">{node.name}</b>
                     <span class="ms-pill mono">{t ? `${(t.avg / 1000).toFixed(2)}ms` : "—"}</span>
                   </div>
@@ -6185,7 +6196,9 @@
               <div class="insp-head">
                 <div style="flex:1;min-width:0">
                   <div style="display:flex;align-items:center;gap:5px;min-width:0;overflow:hidden">
-                    <span class="src-pill src-{selectedNode.source.toLowerCase()}" style="flex:none">{selectedNode.source}</span>
+                    {#if badgeOf(selectedNode.catalogId)}
+                      <span class="src-pill src-{badgeOf(selectedNode.catalogId)!.toLowerCase()}" style="flex:none" data-badge>{badgeOf(selectedNode.catalogId)}</span>
+                    {/if}
                     <span class="chip neu mono" style="min-width:0;flex:0 1 auto;overflow:hidden"><span class="ell">{selectedNode.category}</span></span>
                   </div>
                   <b class="ell" style="display:block;margin-top:4px">{selectedNode.name}</b>
@@ -6304,6 +6317,9 @@
                   {#each selectedNode.params.filter((p) => !["camera", "left_camera", "right_camera", "resource"].includes(p.key)) as param (param.key)}
                     {@render paramEditor(selectedNode, param)}
                   {/each}
+                  {#if selectedNode.params.some((p) => p.readonly)}
+                    <div class="faint" style="font-size:11px;padding:4px 0" data-readonly-hint>Edit the graph and Apply to change.</div>
+                  {/if}
                 {:else if !isSingleCamNode(selectedNode.catalogId) && !isStereoCamNode(selectedNode.catalogId) && !isDynamicLemnosNode(selectedNode.catalogId)}
                   <div class="faint" style="font-size:11px;padding:6px 0">
                     This node runs with automatic defaults and no manual parameters.
@@ -7759,6 +7775,11 @@
     background: var(--warn-bg);
     color: var(--warn-fg);
     border: 1px solid rgba(245, 158, 11, 0.42);
+  }
+  .src-helios {
+    background: rgba(20, 184, 166, 0.14);
+    color: var(--series-7);
+    border: 1px solid rgba(20, 184, 166, 0.4);
   }
 
   /* ── Advanced Graph Canvas & Floating Preview Window ── */

@@ -30,7 +30,7 @@ export const SOCKET_META: Record<SocketType, SocketMeta> = {
   Mesh:       { type: "Mesh",       shape: "hex",     color: "#14b8a6", label: "3D Map / Mesh" },
 };
 
-export type NodeSource = "Eidos" | "Styx" | "Daedalus" | "Lemnos";
+export type NodeSource = "Eidos" | "Styx" | "Daedalus" | "Lemnos" | "Helios";
 
 export type PaletteCategory =
   | "Camera & Input"

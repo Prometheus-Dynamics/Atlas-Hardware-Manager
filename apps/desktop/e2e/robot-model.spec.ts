@@ -264,6 +264,12 @@ test("the mount view opens at the marked board's face, ring lit and clear of the
   await expect(host).toHaveAttribute("data-bumpers", "blue:Front,Back,Left,Right", SETTLE);
   await form.getByRole("button", { name: "Red Alliance" }).click();
   await expect(host).toHaveAttribute("data-bumpers", "red:Front,Back,Left,Right", SETTLE);
+  // A team whose CAD bumpers are neither red nor blue keeps the CAD's own; an alliance paints them again.
+  await form.getByRole("button", { name: "As in CAD" }).click();
+  await expect(host).toHaveAttribute("data-bumpers", "cad:Front,Back,Left,Right", SETTLE);
+  await form.getByRole("button", { name: "Blue Alliance" }).click();
+  await expect(host).toHaveAttribute("data-bumpers", "blue:Front,Back,Left,Right", SETTLE);
+  await form.getByRole("button", { name: "Red Alliance" }).click();
 
   // A model whose CAD names no bumper: nothing here changes it, so nothing is offered.
   await bridge.call("robot_model.set", { path: ROBOT });

@@ -85,6 +85,8 @@
   const MOUNT_KEY = $derived(`atlas.calib.mount.v2:${boardId || "default"}`);
   type MountState = {
     bumperColor: "red" | "blue";
+    /** With the team's model drawn: its bumpers in the CAD's own colour, not the alliance's. */
+    bumperCad: boolean;
     chassisL: number;
     chassisW: number;
     bumperH: number;
@@ -100,6 +102,7 @@
   // Automatically synced with global team number preference / NT4 (no manual duplicate box!)
   const teamNumber = $derived(prefs.defaultTeam != null ? String(prefs.defaultTeam) : "");
   let bumperColor = $state<"red" | "blue">("red");
+  let bumperCad = $state(false);
   let chassisL = $state(0.76);
   let chassisW = $state(0.76);
   let bumperH = $state(0.13);
@@ -132,6 +135,7 @@
       if (raw) {
         const p = JSON.parse(raw) as Partial<MountState>;
         if (p.bumperColor === "red" || p.bumperColor === "blue") bumperColor = p.bumperColor;
+        bumperCad = p.bumperCad === true;
         if (typeof p.chassisL === "number") chassisL = p.chassisL;
         if (typeof p.chassisW === "number") chassisW = p.chassisW;
         if (typeof p.bumperH === "number") bumperH = p.bumperH;
@@ -151,7 +155,7 @@
   /** Stores the page's values. The mount is stored only when all of it is known, so a stored mount is never partial. */
   function persistMount() {
     const mount = knownMount();
-    const payload: Partial<MountState> = { bumperColor, chassisL, chassisW, bumperH, wheelbase, ...mount };
+    const payload: Partial<MountState> = { bumperColor, bumperCad, chassisL, chassisW, bumperH, wheelbase, ...mount };
     try {
       localStorage.setItem(MOUNT_KEY, JSON.stringify(payload));
       setRobotChassis({ chassisL, chassisW, bumperH, wheelbase, bumperColor });
@@ -2545,7 +2549,7 @@
         let chassisGen = 0;
         const rebuildChassis = () => {
           const model = robotModel;
-          const sig = `${model?.key ?? ""}:${teamNumber}:${bumperColor}:${chassisL.toFixed(3)}:${chassisW.toFixed(3)}:${bumperH.toFixed(3)}:${wheelbase.toFixed(3)}`;
+          const sig = `${model?.key ?? ""}:${teamNumber}:${bumperColor}:${bumperCad}:${chassisL.toFixed(3)}:${chassisW.toFixed(3)}:${bumperH.toFixed(3)}:${wheelbase.toFixed(3)}`;
           if (sig === lastSig) return;
           lastSig = sig;
           const gen = ++chassisGen;
@@ -2562,8 +2566,8 @@
               .then((mesh) => {
                 if (gone || gen !== chassisGen) return disposeStudioObject(mesh);
                 clear();
-                modelBumpers = paintModelBumpers(mesh, bumperColor);
-                bumpersPainted = bumperColor;
+                modelBumpers = paintModelBumpers(mesh, bumperCad ? null : bumperColor);
+                bumpersPainted = bumperCad ? "cad" : bumperColor;
                 robotGroup.add(mesh);
                 // The same forward heading arrow as on the built-in robot, just above the model's top: from near its
                 // back to a little past its middle, so its head is not over a camera at the front.
@@ -3078,8 +3082,11 @@
             <div class="nf" style="grid-column:1 / -1">
               <span class="faint">Alliance Bumpers</span>
               <div class="seg">
-                <button type="button" class:on={bumperColor === "red"} onclick={() => { bumperColor = "red"; userEdited(); }}>Red Alliance</button>
-                <button type="button" class:on={bumperColor === "blue"} onclick={() => { bumperColor = "blue"; userEdited(); }}>Blue Alliance</button>
+                <button type="button" class:on={!(robotModel && bumperCad) && bumperColor === "red"} onclick={() => { bumperColor = "red"; bumperCad = false; userEdited(); }}>Red Alliance</button>
+                <button type="button" class:on={!(robotModel && bumperCad) && bumperColor === "blue"} onclick={() => { bumperColor = "blue"; bumperCad = false; userEdited(); }}>Blue Alliance</button>
+                {#if robotModel}
+                  <button type="button" class:on={bumperCad} onclick={() => { bumperCad = true; userEdited(); }}>As in CAD</button>
+                {/if}
               </div>
             </div>
             {#if !robotModel}

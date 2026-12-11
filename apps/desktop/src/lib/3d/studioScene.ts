@@ -1188,7 +1188,7 @@ function nameWords(name: string): string[] {
 /** Paints a robot model's bumper parts (a part whose name or a parent's has the word "bumper") in the alliance's
  * colour, leaving the team number on them (a part named "digits", "number", "decal", ...) as it is. Returns the
  * names of the parts painted: none when the CAD names no bumper. */
-export function paintModelBumpers(model: THREE.Object3D, alliance: "red" | "blue"): string[] {
+export function paintModelBumpers(model: THREE.Object3D, alliance: "red" | "blue" | null): string[] {
   modelBumperMats ??= {
     red: markShared(
       new THREE.MeshStandardMaterial({ color: new THREE.Color().setRGB(186 / 255, 30 / 255, 34 / 255, THREE.SRGBColorSpace), roughness: 0.95, metalness: 0.02 }),
@@ -1197,7 +1197,8 @@ export function paintModelBumpers(model: THREE.Object3D, alliance: "red" | "blue
       new THREE.MeshStandardMaterial({ color: new THREE.Color().setRGB(30 / 255, 80 / 255, 214 / 255, THREE.SRGBColorSpace), roughness: 0.95, metalness: 0.02 }),
     ),
   };
-  const paint = alliance === "red" ? modelBumperMats.red : modelBumperMats.blue;
+  // `null`: the CAD's own bumper colour kept; the bumper parts are still named.
+  const paint = alliance === null ? null : alliance === "red" ? modelBumperMats.red : modelBumperMats.blue;
   const painted: string[] = [];
   model.traverse((node) => {
     const mesh = node as THREE.Mesh;
@@ -1208,8 +1209,10 @@ export function paintModelBumpers(model: THREE.Object3D, alliance: "red" | "blue
       if (words.some((w) => BUMPER_NUMBER_WORDS.includes(w))) number = true;
       if (words.some((w) => BUMPER_WORDS.includes(w))) {
         if (!number) {
-          mesh.material = paint;
-          mesh.renderOrder = 0;
+          if (paint) {
+            mesh.material = paint;
+            mesh.renderOrder = 0;
+          }
           painted.push(mesh.name || at.name);
         }
         return;
