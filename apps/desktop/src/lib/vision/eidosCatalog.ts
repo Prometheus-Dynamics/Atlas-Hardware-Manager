@@ -97,6 +97,8 @@ export type CatalogParam = {
   choice?: string;
   /** A number the board declares no range for: a number box, not a slider (`paramsFromConfig`). */
   unranged?: boolean;
+  /** The value must be odd (the board's `odd`): a kernel size, say. */
+  odd?: boolean;
   /** Optional free-text string value (e.g. MJPEG URL, NT4 table, Orion peer ID). */
   text?: string;
   placeholder?: string;
@@ -112,6 +114,8 @@ export type CatalogParam = {
 export type CatalogNode = {
   id: string;
   name: string;
+  /** The board's own title for the kind (`label`), when it gives one: the title wherever the kind is shown. */
+  label?: string;
   source: NodeSource;
   /** Atlas's group for it, or the board's own when Atlas has no words for it (`boardGroup`). */
   category: PaletteCategory | (string & {});

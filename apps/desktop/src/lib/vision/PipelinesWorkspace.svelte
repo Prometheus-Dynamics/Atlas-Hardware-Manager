@@ -48,7 +48,7 @@
     type PaletteCategory,
     type SocketType,
   } from "./eidosCatalog";
-  import { PATCH_APPLIES, besideNeighbours, boardGroup, codeSpans, documentValues, editedDocument, paramsFromEntry, patchArg, readableKind, runGraph, runIsDocument, runSettings, settingInputs } from "./boardPipeline";
+  import { PATCH_APPLIES, besideNeighbours, boardGroup, codeSpans, documentValues, editedDocument, fitSetting, paramsFromEntry, patchArg, readableKind, runGraph, runIsDocument, runSettings, settingInputs } from "./boardPipeline";
 
   let {
     boardId,
@@ -639,6 +639,7 @@
       ...(p.text !== undefined ? { text: p.text, placeholder: p.placeholder } : {}),
       ...(p.readonly ? { readonly: true } : {}),
       ...(p.unranged ? { unranged: true } : {}),
+      ...(p.odd ? { odd: true } : {}),
       // The board's type and default: what Apply needs to send a change as a typed constant (`constOf`).
       ...(p.boardType !== undefined ? { boardType: p.boardType, boardDefault: p.boardDefault } : {}),
     };
@@ -1708,6 +1709,7 @@
       if (!item || typeof item !== "object") continue;
       const id = String(item.id ?? item.operator ?? item.name ?? "").trim();
       if (!id) continue;
+      const label = typeof item.label === "string" ? item.label.trim() : "";
       const name = String(item.label ?? item.title ?? item.name ?? "").trim() || readableKind(id);
       const rawSrc = String(item.source ?? item.provider ?? item.namespace ?? "").toLowerCase();
       // A board names a source plugin by its library and "daedalus" (`lemnos-daedalus-source`): the library first.
@@ -1760,6 +1762,7 @@
       out.push({
         id,
         name,
+        ...(label ? { label } : {}),
         source,
         category,
         desc: String(item.desc ?? item.summary ?? item.description ?? ""),
@@ -2384,8 +2387,10 @@
   // own (`boardGroup`). ────
   let kindLabels = $state.raw<Record<string, string>>({});
   const atlasWords = (id: string) => EIDOS_CATALOG.find((c) => c.id === id || `eidos:${c.id}` === id);
+  /** The board's own titles for kinds (the catalog's `label`, where it gives one). */
+  const boardLabels = $derived(new Map(remoteCatalogNodes.flatMap((n) => (n.label ? [[n.id, n.label] as const] : []))));
   function kindTitle(id: string, label = ""): string {
-    return atlasWords(id)?.name ?? (kindLabels[id] || label || readableKind(id));
+    return boardLabels.get(id) || (atlasWords(id)?.name ?? (kindLabels[id] || label || readableKind(id)));
   }
   const allCatalog = $derived.by((): CatalogNode[] => {
     return remoteCatalogNodes
@@ -4389,6 +4394,7 @@
         aria-label={param.label}
         step={param.step}
         min={Number.isFinite(param.min) ? param.min : undefined}
+        max={Number.isFinite(param.max) ? param.max : undefined}
         value={param.value}
         onchange={(e) => {
           const input = e.currentTarget as HTMLInputElement;
@@ -4397,8 +4403,7 @@
             input.value = String(param.value);
             return;
           }
-          if (param.step >= 1) n = Math.round(n);
-          if (Number.isFinite(param.min)) n = Math.max(param.min, n);
+          n = fitSetting(param, n);
           input.value = String(n);
           param.value = n;
           schedulePipelinePatch(node, param, n, false);

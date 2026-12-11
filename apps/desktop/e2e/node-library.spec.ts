@@ -1,13 +1,59 @@
 // The node list as a board gives it, on the simulated board serving HeliOS's fixture (atlas-sim-node
 // `board-pipeline.json`, 244 nodes, 24 of them copies the planner inserts): every card is titled as the canvas titles
-// its node, from one source (Atlas's words for the id, else the label the board's runs give it, else the id read as
-// words, never the raw id, its acronyms in capitals); each kind is in one group for what it does (the board's catalog
-// gives none: Atlas's words by the id's part), never a catch-all and never two groups of one meaning; a description's
-// code marks are shown as code; a kind's optional inputs with a value of their own are its settings, a number the
-// board gives no range for typed in a number box, sent as typed constants; and a graph's card counts its nodes as its
-// canvas draws them.
+// its node, from one source (the board's own `label`, else Atlas's words for the id, else the label the board's runs
+// give it, else the id read as words, never the raw id, its acronyms in capitals); each kind is in one group for what
+// it does (the board's catalog gives none: Atlas's words by the id's part), never a catch-all and never two groups of
+// one meaning; a description's code marks are shown as code; a kind's optional inputs with a value of their own are
+// its settings: a slider over exactly the `min`..`max` the board declares, else a number box, odd where it says
+// `odd`, sent as typed constants; and a graph's card counts its nodes as its canvas draws them.
 import type { Locator, Page } from "@playwright/test";
 import { DEMO, SETTLE, demoSettled, expect, test } from "./bridge";
+import { fitSetting, paramsFromConfig } from "../src/lib/vision/boardPipeline";
+
+/** Sets a node setting as a user types it: a slider's value typed in its value box, or a number box. */
+async function setSetting(ws: Locator, key: string, value: string) {
+  const row = ws.locator(`[data-param="${key}"]`);
+  if ((await row.locator(".sc-val").count()) > 0) {
+    await row.locator(".sc-val").click();
+    await row.locator(".sc-edit").fill(value);
+    await row.locator(".sc-edit").press("Enter");
+    await expect(row.locator(".sc-val")).toHaveText(value);
+  } else {
+    await row.locator("input").fill(value);
+    await row.locator("input").press("Enter");
+    await expect(row.locator("input")).toHaveValue(value);
+  }
+}
+
+/** A setting's value as shown: a slider's value box, a number box, or a value shown and not offered. */
+async function settingShown(ws: Locator, key: string): Promise<string | undefined> {
+  const row = ws.locator(`[data-param="${key}"]`);
+  if ((await row.locator(".param-ro").count()) > 0) return (await row.locator(".param-ro").textContent())?.trim();
+  if ((await row.locator(".sc-val").count()) > 0) return (await row.locator(".sc-val").textContent())?.trim();
+  return row.locator("input").inputValue();
+}
+
+test("a setting's control is what the board declares: a slider over min..max, else a number box; odd kept odd", () => {
+  const [both, low, none, odd] = paramsFromConfig([
+    {
+      fields: [
+        { name: "both", type: "i64", default: 16, min: 0, max: 255, step: 1, odd: false },
+        { name: "low", type: "f64", default: 0.5, min: 0, max: null, step: null, odd: false },
+        { name: "none", type: "i64", default: 3, min: null, max: null, step: null, odd: false },
+        { name: "odd", type: "u32", default: 3, min: 0, max: 30, step: null, odd: true },
+      ],
+    },
+  ]);
+  expect(both).toMatchObject({ min: 0, max: 255, step: 1 });
+  expect(both!.unranged).toBeUndefined();
+  // Only a lower limit: a number box, held at or above it.
+  expect(low).toMatchObject({ unranged: true, min: 0, max: Number.POSITIVE_INFINITY });
+  expect(fitSetting(low!, -2)).toBe(0);
+  expect(none).toMatchObject({ unranged: true });
+  // Odd only: the slider runs 1..29 in steps of 2; a typed even value is made odd.
+  expect(odd).toMatchObject({ min: 1, max: 29, step: 2, odd: true });
+  expect([fitSetting(odd!, 4), fitSetting(odd!, 30), fitSetting(odd!, -5)]).toEqual([5, 29, 1]);
+});
 
 async function openNodes(app: Page, bridge: { call: (m: string, a: object) => Promise<unknown> }, run: boolean) {
   await demoSettled(app);
@@ -53,6 +99,10 @@ test("a card is titled as the canvas titles its node, never by the raw id", asyn
   await expect(head("AprilTag Pose")).toHaveCount(1);
   const shown = (await card.locator(".pal-card-top b").evaluate((b) => b.scrollWidth <= b.clientWidth)) as boolean;
   expect(shown, "the card's title is cut off").toBe(true);
+
+  // The board's own title for a kind, where it gives one, is its title.
+  await search(library, "helios.orion_imu_source");
+  await expect(card.locator(".pal-card-top b")).toHaveText("Board IMU over Orion");
 
   // A kind Atlas has no words for: its id as words, the same on its card and on the node it adds.
   await search(library, "eidos:mask.triangle_threshold");
@@ -122,20 +172,16 @@ test("Contrast Stretch's Low and High are settings, sent as typed constants", as
   await expect(node.locator(".g-port-row.in")).toHaveText([/^\s*frame\s*$/]);
   await expect(node.locator(".g-port-row.out")).toHaveText([/^\s*frame\s*$/]);
 
-  // The board gives Low and High no range: number boxes, any value typed, no slider over a made-up range.
-  const low = ws.locator('[data-param="low"]');
-  const high = ws.locator('[data-param="high"]');
-  await expect(low).toHaveAttribute("data-param-number", "");
-  await expect(high).toHaveAttribute("data-param-number", "");
-  await expect(ws.locator('[data-param="low"] .sc-val, [data-param="high"] .sc-val')).toHaveCount(0);
-  await expect(low.locator("input")).toHaveValue("16");
-  await expect(high.locator("input")).toHaveValue("235");
-  await low.locator("input").fill("24");
-  await low.locator("input").press("Enter");
-  await expect(low.locator("input")).toHaveValue("24");
-  await high.locator("input").fill("200");
-  await high.locator("input").press("Enter");
-  await expect(high.locator("input")).toHaveValue("200");
+  // The board declares Low and High 0..255: sliders over exactly that, at the defaults 16 and 235.
+  for (const [key, value] of [["low", "16"], ["high", "235"]] as const) {
+    const row = ws.locator(`[data-param="${key}"]`);
+    await expect(row.locator(".sc-range")).toHaveAttribute("min", "0");
+    await expect(row.locator(".sc-range")).toHaveAttribute("max", "255");
+    await expect(row.locator(".sc-bounds")).toHaveText(/^\s*0\s*255\s*$/);
+    expect(await settingShown(ws, key)).toBe(value);
+  }
+  await setSetting(ws, "low", "24");
+  await setSetting(ws, "high", "200");
 
   await ws.locator("[data-plan-apply]").click();
   await expect
@@ -179,12 +225,8 @@ test("Apply keeps each node where it was put, the node selected, and shows the s
   await app.mouse.up();
   await head.click();
   await expect(stretch).toHaveClass(/selected/);
-  for (const [key, value] of [["low", "32"], ["high", "223"]] as const) {
-    const input = ws.locator(`[data-param="${key}"] input`);
-    await input.fill(value);
-    await input.press("Enter");
-    await expect(input).toHaveValue(value);
-  }
+  await setSetting(ws, "low", "32");
+  await setSetting(ws, "high", "223");
   // Each node by its title, where it stands.
   const layout = async () =>
     (
@@ -209,10 +251,7 @@ test("Apply keeps each node where it was put, the node selected, and shows the s
   const stored = kept.document.graph.nodes.find((n) => n.id === "eidos:filter.contrast_stretch")!.consts!;
   expect([stored.low!.value, stored.high!.value]).toEqual([32, 223]);
   // A setting the running pipeline cannot take live is shown, not offered: its value as text.
-  const shown = async (key: string) => {
-    const row = ws.locator(`[data-param="${key}"]`);
-    return (await row.locator(".param-ro").count()) > 0 ? (await row.locator(".param-ro").textContent())?.trim() : await row.locator("input").inputValue();
-  };
+  const shown = (key: string) => settingShown(ws, key);
   await expect.poll(() => shown("low"), SETTLE).toBe(String(stored.low!.value));
   await expect.poll(() => shown("high"), SETTLE).toBe(String(stored.high!.value));
   // Once the board's report of the run is drawn (its settings the run cannot take live are shown as text), all

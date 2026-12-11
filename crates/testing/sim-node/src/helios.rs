@@ -147,7 +147,7 @@ pub const GRAPHS: [&str; 7] = [
 /// its run report gives its nodes ([`FIXTURE`]).
 pub const STEPS: [(&str, f64); 2] = [("Camera Input", 1200.0), ("AprilTag Pose", 800.0)];
 /// The board.pipeline answers of a host built as daedalusd builds one, with the plugins an image loads, kept as
-/// HeliOS wrote them (`board-pipeline.json`, helios-api `conformance::simulator_fixture` at HeliOS f56b2edc; its
+/// HeliOS wrote them (`board-pipeline.json`, helios-api `conformance::simulator_fixture` at HeliOS 9cbe8105; its
 /// `from` names each library's commit and that it was built on a PC, not a board): the catalog's pages, the list,
 /// and for each preset its document (`board.pipeline.graph`) and a run's report (`board.pipeline.heatmap` `run`).
 pub const FIXTURE: &str = include_str!("board-pipeline.json");

@@ -71,19 +71,35 @@ export function paramsFromConfig(config: unknown): CatalogParam[] {
         const options = choices.includes(choice) ? [...choices] : [choice, ...choices];
         out.push({ key, label, value: Math.max(0, options.indexOf(choice)), min: 0, max: options.length - 1, step: 1, options, choice, boardType: type, boardDefault: given });
       } else if (typeof given === "number" && /^(u|i)\d+$|^f\d+$/.test(type)) {
-        // A slider runs over the range the board declares (a run setting's, `SETTING_RANGES`); a number the board
-        // gives no range for is a number box (a range made up from the default, 0 to 4 times it, put a setting's
-        // real values out of reach: Contrast Stretch's High, 0 to 255, on a 0 to 940 slider).
-        const range = SETTING_RANGES[key];
+        // A slider runs over exactly the range the board declares: the port's `min` and `max` (HeliOS 9cbe8105),
+        // else a run setting's checked range (`SETTING_RANGES`). A number the board gives no range for is a number
+        // box, kept within what it does declare (a range made up from the default, 0 to 4 times it, put a setting's
+        // real values out of reach: Contrast Stretch's High, 0 to 255, on a 0 to 940 slider). `step` is the
+        // control's step, not a limit; `odd` keeps the value odd.
         const whole = type.startsWith("u") || type.startsWith("i");
+        const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+        const [low, high, hint] = [num(f.min), num(f.max), num(f.step)];
+        const odd = f.odd === true;
+        const declared = low !== null && high !== null && low <= high ? { min: low, max: high, step: hint ?? (whole ? 1 : 0.01) } : null;
+        const range = declared ?? SETTING_RANGES[key];
+        let min = range?.min ?? low ?? (type.startsWith("u") ? 0 : Number.NEGATIVE_INFINITY);
+        let max = range?.max ?? high ?? Number.POSITIVE_INFINITY;
+        let step = range?.step ?? hint ?? (whole ? 1 : 0.01);
+        if (odd) {
+          // Odd values only: a slider from the first odd value to the last, in steps of 2.
+          if (Number.isFinite(min)) min = Math.ceil(min) % 2 === 0 ? Math.ceil(min) + 1 : Math.ceil(min);
+          if (Number.isFinite(max)) max = Math.floor(max) % 2 === 0 ? Math.floor(max) - 1 : Math.floor(max);
+          step = 2;
+        }
         out.push({
           key,
           label,
           value: given,
-          min: range?.min ?? (type.startsWith("u") ? 0 : Number.NEGATIVE_INFINITY),
-          max: range?.max ?? Number.POSITIVE_INFINITY,
-          step: range?.step ?? (whole ? 1 : 0.01),
+          min,
+          max,
+          step,
           ...(range ? {} : { unranged: true }),
+          ...(odd ? { odd: true } : {}),
           boardType: type,
           boardDefault: given,
         });
@@ -103,6 +119,14 @@ export function settingInputs(inputs: unknown): Record<string, unknown>[] {
     (i): i is Record<string, unknown> =>
       !!i && typeof i === "object" && i.optional === true && i.default !== null && i.default !== undefined && typeof i.default !== "object",
   );
+}
+
+/** A typed value made one the setting takes: whole where its steps are, within what is declared, odd where it must be. */
+export function fitSetting(p: { min: number; max: number; step: number; odd?: boolean }, n: number): number {
+  let v = p.step >= 1 || p.odd ? Math.round(n) : n;
+  v = Math.min(p.max, Math.max(p.min, v));
+  if (p.odd && Math.abs(v % 2) !== 1) v = v + 1 <= p.max ? v + 1 : v - 1;
+  return v;
 }
 
 /** A catalog entry's settings: its config fields, then its optional inputs that have a default (`settingInputs`). */
