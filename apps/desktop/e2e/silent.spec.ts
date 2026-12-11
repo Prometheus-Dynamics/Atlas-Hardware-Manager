@@ -237,8 +237,11 @@ async function readings(page: Page, scope: string): Promise<string[]> {
   }, scope);
 }
 
-for (const kind of ["lists its devices, with no value", "is not read at all", "never answers"] as const) {
-  test(`no page shows a value when the board ${kind}`, async ({ page, bridge }) => {
+// The pages in five parts, each its own test: all of them in one, the 3D ones drawn in software on CI, took up to
+// 2.4 min of its 2.1 (CI runs 48748190895, 48755344984).
+const PARTS = 5;
+for (const kind of ["lists its devices, with no value", "is not read at all", "never answers"] as const) for (let part = 0; part < PARTS; part++) {
+  test(`no page shows a value when the board ${kind} (pages, part ${part + 1} of ${PARTS})`, async ({ page, bridge }) => {
     const broken: string[] = [];
     page.on("pageerror", (error) => broken.push(error.message));
     // The world is looked at once it has settled: a device found late would be missing from every page.
@@ -248,7 +251,7 @@ for (const kind of ["lists its devices, with no value", "is not read at all", "n
     await silence(page, kind);
 
     const found: string[] = [];
-    for (const screen of SCREENS) {
+    for (const screen of SCREENS.filter((_, at) => at % PARTS === part)) {
       await page.goto("about:blank");
       await page.goto(`${bridge.url}/${screen.hash}`);
       await expect(page.locator(".app").first()).toBeVisible(SETTLE);

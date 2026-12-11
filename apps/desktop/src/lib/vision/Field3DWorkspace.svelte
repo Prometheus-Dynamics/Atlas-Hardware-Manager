@@ -3310,8 +3310,9 @@
         // frame: where a frame takes a second (drawn in software), the index never got done.
         let cadSnapBuild: ReturnType<StructuralSnapIndex["beginBuild"]> | null = null;
         let robotSnapBuild: ReturnType<StructuralSnapIndex["beginBuild"]> | null = null;
-        const SNAP_BUILD_MS = 6;
-        const SNAP_BUILD_GAP_MS = 10;
+        // Three quarters of the time while it lasts (a quarter took CI, drawing in software, over a minute).
+        const SNAP_BUILD_MS = 12;
+        const SNAP_BUILD_GAP_MS = 4;
         let snapBuildTimer = 0;
         const ensureSnapIndices = () => {
           const activeCad =
