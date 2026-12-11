@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { watchGlContext } from "../vision/glContext";
   import { loadThree, loadOrbitControls, loadStudioScene } from "../3d/load";
   // Real 3D WebGL IMU Orientation Viewer:
   // - Loads the CAD `raze-case.glb` + optical lens assembly via Three.js (`RoomEnvironment`, PBR,
@@ -55,11 +56,16 @@
 
   let webglFailed = $state(false);
   let hasLiveSignal = $state(false);
+  /** The view has drawn a reading: from then on it stays, its one WebGL context kept, and a quiet stream shows it
+   *  stale (the last pose, dimmed) instead of taking the view away and making a new context when samples return. */
+  let everLive = $state(false);
+  const shown = $derived(hasImu || hasLiveSignal || everLive);
+  const quiet = $derived(everLive && !hasLiveSignal);
   let rateHz = $state(0);
   let sourceKind = $state<"fused" | "euler" | "mahony" | "tilt" | "standby">("standby");
   /** The board gives a heading (a quaternion or Euler angles); gravity and gyro alone give none. */
   let headingKnown = false;
-  /** When the newest frame arrived (`performance.now()`, ms), counted even when it repeats the last sample. */
+  /** When the newest sample arrived (`performance.now()`, ms): a frame repeating the last sample does not count. */
   let frameArrivedAt = 0;
   const LIVE_WINDOW_MS = 2000;
 
@@ -128,7 +134,6 @@
 
   function ingestImu(imu: FastTelemetry["imu"], tsMs: number) {
     let next: Quat | null = null;
-    frameArrivedAt = performance.now();
     headingKnown = imu.quat !== null || imu.euler !== null;
     if (imu.quat) {
       // Priority 1: Lemnos `orientation/1` fused quaternion (IMU frame -> world z-up).
@@ -171,8 +176,9 @@
 
     // Deduplicate repeated snapshots from 30 Hz fast-polling when the board itself publishes at 4 Hz:
     // resetting lastSamplePerfMs on an unchanged quaternion causes sawtooth snap-back jitter!
+    // The first sample is new; after it, only a different one (a repeat after a quiet spell is the same reading).
     const changed =
-      !hasLiveSignal ||
+      samplesIn === 0 ||
       Math.abs(next[0] - rawQuat[0]) > 1e-5 ||
       Math.abs(next[1] - rawQuat[1]) > 1e-5 ||
       Math.abs(next[2] - rawQuat[2]) > 1e-5 ||
@@ -192,7 +198,11 @@
     samplesIn += 1;
     const perfNow = performance.now();
     lastSamplePerfMs = perfNow;
+    // Live while new samples come: Atlas sends the board's last reading again while its IMU is quiet (every 250 ms,
+    // the same values), and that is not a reading now. A real IMU's noise changes every sample.
+    frameArrivedAt = perfNow;
     hasLiveSignal = true;
+    everLive = true;
     const prevArrival = arrivalTimes[arrivalTimes.length - 1];
     if (prevArrival === undefined || perfNow - prevArrival >= 5) {
       arrivalTimes.push(perfNow);
@@ -493,7 +503,9 @@
         const prevRenderedQuat = new THREE.Quaternion(Number.NaN, 0, 0, 0);
         const prevCamPos = new THREE.Vector3();
 
-        const wantRun = () => !gone && !freed && active && inView && !document.hidden;
+        // Nothing is drawn while the context is lost; once it is back, the view draws again (`glContext.ts`).
+        let glLost = false;
+        const wantRun = () => !gone && !freed && !glLost && active && inView && !document.hidden;
         function stepLoop(now: number) {
           raf = 0;
           if (!wantRun()) return;
@@ -645,9 +657,21 @@
         });
         io.observe(hostEl);
         document.addEventListener("visibilitychange", syncRun);
+        const unwatchGl = watchGlContext(renderer.domElement, hostEl, {
+          lost: () => {
+            glLost = true;
+            syncRun();
+          },
+          restored: () => {
+            glLost = false;
+            dirty = true;
+            syncRun();
+          },
+        });
         syncRun();
 
         teardown.push(() => {
+          unwatchGl();
           cancelAnimationFrame(raf);
           raf = 0;
           ro.disconnect();
@@ -746,24 +770,32 @@
   </div>
 
   <div class="imu-stage">
-    {#if hasImu || hasLiveSignal}
+    {#if shown}
       {#if webglFailed}
-        <canvas bind:this={fallbackCanvas} width="320" height="260" class="fallback-canvas" class:unseen={!hasLiveSignal}></canvas>
+        <canvas
+          bind:this={fallbackCanvas}
+          width="320"
+          height="260"
+          class="fallback-canvas"
+          class:unseen={!hasLiveSignal && !everLive}
+          class:stale={quiet}
+          data-stale={quiet}
+        ></canvas>
       {:else}
-        <div class="three-host" class:unseen={!hasLiveSignal} bind:this={hostEl}></div>
+        <div class="three-host" class:unseen={!hasLiveSignal && !everLive} class:stale={quiet} data-stale={quiet} bind:this={hostEl}></div>
       {/if}
     {/if}
-    {#if !hasLiveSignal}
+    {#if !hasLiveSignal && !everLive}
       <div class="imu-unavailable" data-imu-unavailable>
         <div class="imu-unavail-title">No IMU reading</div>
       </div>
     {/if}
-    {#if hasImu || hasLiveSignal}
+    {#if shown}
       <div class="imu-hint faint">Drag to orbit · Scroll to zoom · Double-click to reset</div>
     {/if}
   </div>
 
-  {#if hasImu || hasLiveSignal}
+  {#if shown}
     <div class="imu-readouts mono">
       <div><span class="faint">Roll</span><b bind:this={rollEl}>—</b></div>
       <div><span class="faint">Pitch</span><b bind:this={pitchEl}>—</b></div>
@@ -832,6 +864,10 @@
   }
   .unseen {
     visibility: hidden;
+  }
+  /* The stream has gone quiet: the last pose stays, dimmed as the board page dims a stale link. */
+  .stale {
+    opacity: 0.72;
   }
   .imu-unavail-title {
     font-weight: 600;

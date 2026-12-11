@@ -1425,6 +1425,9 @@ pub struct Control {
     switched_off: Arc<Mutex<BTreeSet<String>>>,
     /// A steady roll sweep the `imu` device reads in place of its sway (see [`Control::imu_sweep`]).
     sweep: Arc<Mutex<Option<ImuSweep>>>,
+    /// While set, the motion devices (the `imu` and the motion unit: those with acceleration or rate axes) publish
+    /// no sample: a motion stream gone quiet (see [`Control::imu_quiet`]).
+    quiet: Arc<AtomicBool>,
 }
 
 /// A steady roll of the `imu` device about its x axis at `deg_per_s`, from level at `from`, read `hz` times a
@@ -1524,6 +1527,11 @@ impl Control {
         if let Ok(mut held) = self.sweep.lock() {
             *held = sweep;
         }
+    }
+
+    /// Stops the motion devices' samples (`true`), as a board whose motion stream pauses, or starts them again.
+    pub fn imu_quiet(&self, quiet: bool) {
+        self.quiet.store(quiet, Ordering::SeqCst);
     }
 
     fn sweep(&self) -> Option<ImuSweep> {
@@ -1691,8 +1699,17 @@ impl Devices {
             .control
             .sweep()
             .map(|s| s.fields(std::time::Instant::now()));
+        let quiet = self.control.quiet.load(Ordering::SeqCst);
         for listed in &mut self.listed {
             let spec = self.models[listed.model].spec;
+            if quiet
+                && spec
+                    .items
+                    .iter()
+                    .any(|item| matches!(item.group, Some("accel" | "gyro")))
+            {
+                continue;
+            }
             // The values topic numbers its fields in the order the items that publish one give them.
             let published = spec.items.iter().filter(|item| item.field.is_some());
             let mut count = 0u16;

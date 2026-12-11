@@ -10,6 +10,7 @@
   //   3. `3D Point Cloud`: calm non-exaggerated scaling (2.0 px default), soft 95th-percentile outlier
   //      clamping, subtle floor grid + metric distance rings (0.5 m, 1 m, 2 m, 3 m), sensor frustum,
   //      multi-frame accumulation ring buffer (Live / 10f / 25f / 60f), SLAM landmarks/keyframes, & .PLY export.
+  import { watchGlContext } from "./glContext";
   import { onMount } from "svelte";
   import { loadThree, loadOrbitControls, loadStudioScene } from "../3d/load";
   import { call } from "../api/client";
@@ -1868,7 +1869,9 @@
         const prevCamPos = new THREE.Vector3();
         const prevTarget = new THREE.Vector3();
 
-        const wantRun = () => !gone && active && inView && !document.hidden && viewMode !== "overlay";
+        // Nothing is drawn while the context is lost; once it is back, the view draws again (`glContext.ts`).
+        let glLost = false;
+        const wantRun = () => !gone && !glLost && active && inView && !document.hidden && viewMode !== "overlay";
         const schedule = () => {
           if (!raf && wantRun()) {
             raf = requestAnimationFrame(loop);
@@ -2068,9 +2071,20 @@
         });
         io.observe(hostEl);
         document.addEventListener("visibilitychange", syncRun);
+        const unwatchGl = watchGlContext(renderer.domElement, hostEl, {
+          lost: () => {
+            glLost = true;
+            syncRun();
+          },
+          restored: () => {
+            glLost = false;
+            syncRun();
+          },
+        });
         syncRun();
 
         teardown = () => {
+          unwatchGl();
           cancelAnimationFrame(raf);
           raf = 0;
           ro.disconnect();

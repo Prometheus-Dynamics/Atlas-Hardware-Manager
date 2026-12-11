@@ -5,6 +5,7 @@
   // a first mount from the part that the person can turn, move, flip or snap to a face they click. A camera's
   // mount can be set on the board's camera (board.camera.mount.set, the rig's own path), and the robot is kept
   // with its cameras (robot_model.import_keep) and drawn wherever Atlas draws the robot.
+  import { watchGlContext } from "./glContext";
   import { onDestroy } from "svelte";
   import Icon from "../ui/Icon.svelte";
   import { call } from "../api/client";
@@ -259,9 +260,18 @@
         resize();
         controls.addEventListener("change", () => (needs = true));
         let raf = 0;
+        // Nothing is drawn while the context is lost; once it is back, the view draws again (`glContext.ts`).
+        let glLost = false;
+        const unwatchGl = watchGlContext(renderer.domElement, host, {
+          lost: () => (glLost = true),
+          restored: () => {
+            glLost = false;
+            needs = true;
+          },
+        });
         const loop = () => {
           raf = requestAnimationFrame(loop);
-          if (!needs) return;
+          if (!needs || glLost) return;
           needs = false;
           renderer.render(scene, cam);
         };
@@ -344,6 +354,7 @@
             needs = true;
           },
           dispose: () => {
+            unwatchGl();
             cancelAnimationFrame(raf);
             ro.disconnect();
             renderer.domElement.removeEventListener("pointerdown", onDown);

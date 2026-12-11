@@ -1695,6 +1695,10 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 tags: Option<String>,
                 /// The first tag's id and how far ahead of the camera it is, in metres: `[20, 2.3]`.
                 tag_at: Option<(u64, f64)>,
+                /// Stops the board's motion samples (`true`: its `imu` and motion unit), as a motion stream that pauses,
+                /// or starts them again
+                /// (atlas-sim-node `readings::Control::imu_quiet`).
+                imu_quiet: Option<bool>,
                 /// What one camera sees: `{camera, tags: [{id, translation, quat}]}`, or `tags` null for a camera that
                 /// gives no results.
                 camera_tags: Option<CameraTags>,
@@ -1841,6 +1845,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                         hook.tag_at
                             .map_or(Ok(()), |(id, ahead)| node.set_tag_at(id, ahead))
                     });
+                    if let Some(quiet) = hook.imu_quiet {
+                        node.imu_quiet(quiet);
+                    }
                     let helios = helios.and_then(|()| {
                         hook.camera_tags.map_or(Ok(()), |seen| {
                             let tags = seen.tags.map(|tags| {

@@ -818,6 +818,11 @@ impl SimNode {
         self.shared.devices.imu_sweep(sweep);
     }
 
+    /// Stops the motion devices' samples (`true`), as a board whose motion stream pauses, or starts them again.
+    pub fn imu_quiet(&self, quiet: bool) {
+        self.shared.devices.imu_quiet(quiet);
+    }
+
     /// Enables an opt-in simulated device (`"stats"`, `"cam0"`). Listed on the next tick.
     pub fn enable_device(&self, device: &str) {
         self.shared.devices.enable(device);

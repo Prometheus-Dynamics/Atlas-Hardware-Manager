@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { watchGlContext } from "./glContext";
   import { loadThree, loadOrbitControls, loadTransformControls, loadGltfLoader, loadStudioScene } from "../3d/load";
   // 60 FPS WebGL 3D Localization & Spatial Map Workspace:
   // - Standardized Studio PBR lighting & robot mesh via `studioScene.ts`
@@ -4021,7 +4022,9 @@
         let lastShowTrajLayer = showTrajLayer;
         let lastGizmoMode: GizmoMode = gizmoMode;
 
-        const wantRun = () => !gone && active && inView && !document.hidden;
+        // Nothing is drawn while the context is lost; once it is back, the view draws again (`glContext.ts`).
+        let glLost = false;
+        const wantRun = () => !gone && !glLost && active && inView && !document.hidden;
 
         function loop(now: number) {
           raf = 0;
@@ -4666,9 +4669,20 @@
         });
         io.observe(hostEl);
         document.addEventListener("visibilitychange", syncRun);
+        const unwatchGl = watchGlContext(renderer.domElement, hostEl, {
+          lost: () => {
+            glLost = true;
+            syncRun();
+          },
+          restored: () => {
+            glLost = false;
+            syncRun();
+          },
+        });
         syncRun();
 
         teardown = () => {
+          unwatchGl();
           cancelAnimationFrame(raf);
           raf = 0;
           scheduleLoop = () => {};

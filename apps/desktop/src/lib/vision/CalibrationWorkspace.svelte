@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { watchGlContext } from "./glContext";
   import { loadThree, loadOrbitControls, loadTransformControls, loadStudioScene } from "../3d/load";
   // Precision Calibration & 3D Robot Mount Studio:
   // 1. 3D Robot Mount Studio: Real FRC Swerve Robot Chassis (aluminum frame, bellypan, 4 swerve modules,
@@ -1874,6 +1875,7 @@
         controls.target.set(0, -0.02, 0.72);
 
         let needsRender = true;
+        let glLost = false;
         let shadowDirty = true;
         let isOrbiting = false;
         let dampingActive = false;
@@ -2101,7 +2103,7 @@
             shadowDirty = true;
           }
           rebuildPoseScene();
-          if (needsRender || isOrbiting || dampingActive) {
+          if (!glLost && (needsRender || isOrbiting || dampingActive)) {
             needsRender = false;
             prevCamPos.copy(camera.position);
             prevTarget.copy(controls.target);
@@ -2118,9 +2120,18 @@
           }
           raf = requestAnimationFrame(loop);
         };
+        // Nothing is drawn while the context is lost; once it is back, the view draws again (`glContext.ts`).
+        const unwatchGl = watchGlContext(renderer.domElement, poseHostEl, {
+          lost: () => (glLost = true),
+          restored: () => {
+            glLost = false;
+            needsRender = true;
+          },
+        });
         raf = requestAnimationFrame(loop);
 
         teardown = () => {
+          unwatchGl();
           cancelAnimationFrame(raf);
           ro.disconnect();
           controls.dispose();
@@ -2490,6 +2501,7 @@
         controls.target.set(0, 0.22, 0);
 
         let needsRender = true;
+        let glLost = false;
         let shadowDirty = true;
         let isOrbiting = false;
         let dampingActive = false;
@@ -2777,7 +2789,7 @@
             lastStandIns = standInKey;
             rebuildStandIns(standInKey);
           }
-          if (needsRender || isGizmoDragging || isOrbiting || dampingActive) {
+          if (!glLost && (needsRender || isGizmoDragging || isOrbiting || dampingActive)) {
             needsRender = false;
             prevCamPos.copy(camera.position);
             prevTarget.copy(controls.target);
@@ -2794,9 +2806,18 @@
           }
           raf = requestAnimationFrame(loop);
         };
+        // Nothing is drawn while the context is lost; once it is back, the view draws again (`glContext.ts`).
+        const unwatchGl = watchGlContext(renderer.domElement, hostEl, {
+          lost: () => (glLost = true),
+          restored: () => {
+            glLost = false;
+            needsRender = true;
+          },
+        });
         raf = requestAnimationFrame(loop);
 
         teardown = () => {
+          unwatchGl();
           cancelAnimationFrame(raf);
           setGizmoModeFn = null;
           ro.disconnect();
