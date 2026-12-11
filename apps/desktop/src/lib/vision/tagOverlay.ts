@@ -162,3 +162,43 @@ export function parseDetectionsResponse(raw: unknown): { items: LiveDetection[];
     fh: Number.isFinite(fh) && fh > 0 ? fh : undefined,
   };
 }
+
+/** Where each tag's label pill stands on the picture, by tag id: above its box, clamped into the picture, and moved
+ *  clear of the pills placed before it (left to right) so that no label hides another. A pill that meets one is
+ *  stacked above it, or below it where the top of the picture leaves no room. `k` is the overlay's scale. */
+export function placeTagLabels(
+  tags: readonly { id: number; box: { x: number; y: number; w: number; h: number }; text: string }[],
+  vw: number,
+  vh: number,
+  k: number,
+): Map<number, { x: number; y: number; w: number; h: number }> {
+  const gap = 2 * k;
+  const edge = 4 * k;
+  const placed: { id: number; x: number; y: number; w: number; h: number }[] = [];
+  const meets = (a: { x: number; y: number; w: number; h: number }, b: typeof a) =>
+    a.x < b.x + b.w + gap && b.x < a.x + a.w + gap && a.y < b.y + b.h + gap && b.y < a.y + a.h + gap;
+  for (const tag of [...tags].sort((a, b) => a.box.x - b.box.x || a.box.y - b.box.y)) {
+    const w = Math.max(66, tag.text.length * 9.2 + 16) * k;
+    const h = 22 * k;
+    const pill = {
+      id: tag.id,
+      x: Math.max(edge, Math.min(vw - w - edge, tag.box.x)),
+      y: Math.max(edge, tag.box.y - 26 * k),
+      w,
+      h,
+    };
+    let down = false;
+    for (let tries = 0; tries <= placed.length * 2; tries += 1) {
+      const hit = placed.find((other) => meets(pill, other));
+      if (!hit) break;
+      if (!down && hit.y - h - gap >= edge) {
+        pill.y = hit.y - h - gap;
+      } else {
+        down = true;
+        pill.y = Math.min(vh - h - edge, hit.y + hit.h + gap);
+      }
+    }
+    placed.push(pill);
+  }
+  return new Map(placed.map(({ id, ...at }) => [id, at]));
+}

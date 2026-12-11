@@ -1,7 +1,7 @@
 <script lang="ts">
   // The AprilTag boxes on a camera's picture (`tagOverlay.ts`): each tag's box or corners, and a pill above it with its
   // label and distance. Only subtle geometric marks on the video, never a card.
-  import type { LiveDetection } from "./tagOverlay";
+  import { placeTagLabels, type LiveDetection } from "./tagOverlay";
 
   let {
     detections,
@@ -12,6 +12,17 @@
   const vw = $derived(frame.w);
   const vh = $derived(frame.h);
   const k = $derived(vw / (compact ? 380 : 640));
+  const textOf = (det: LiveDetection) =>
+    det.distM !== null && det.distM > 0 ? `${det.label} · ${det.distM.toFixed(2)}m` : det.label;
+  // Each label clear of the others: two tags side by side never hide each other's label.
+  const pills = $derived(
+    placeTagLabels(
+      detections.flatMap((det) => (det.box ? [{ id: det.id, box: det.box, text: textOf(det) }] : [])),
+      vw,
+      vh,
+      k,
+    ),
+  );
 </script>
 
 <svg class="annot-svg" viewBox="0 0 {vw} {vh}" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
@@ -19,11 +30,12 @@
     {#if det.box}
       {@const box = det.box}
       {@const col = det.family ? "#10b981" : "#f59e0b"}
-      {@const tagText = det.distM !== null && det.distM > 0 ? `${det.label} · ${det.distM.toFixed(2)}m` : det.label}
-      {@const pillW = Math.max(66, tagText.length * 9.2 + 16) * k}
-      {@const pillH = 22 * k}
-      {@const pillY = Math.max(4 * k, box.y - 26 * k)}
-      {@const pillX = Math.max(4 * k, Math.min(vw - pillW - 4 * k, box.x))}
+      {@const tagText = textOf(det)}
+      {@const pill = pills.get(det.id)!}
+      {@const pillW = pill.w}
+      {@const pillH = pill.h}
+      {@const pillY = pill.y}
+      {@const pillX = pill.x}
       {@const line = (compact ? 3.2 : 2.4) * k}
       <g data-detection={det.family ? "tag" : "other"}>
         {#if det.corners && det.corners.length >= 4}
@@ -50,6 +62,7 @@
         {/if}
 
         <rect
+          data-tag-label={det.id}
           x={pillX}
           y={pillY}
           width={pillW}

@@ -57,7 +57,7 @@ use serde_json::{Value, json};
 /// The program name it connects as (a board's is `helios-api`).
 pub const PROGRAM: &str = "helios-api";
 /// The calls it offers.
-pub const CALLS: [&str; 61] = [
+pub const CALLS: [&str; 62] = [
     "board.journal",
     "board.journal.units",
     "board.software.restart",
@@ -74,6 +74,7 @@ pub const CALLS: [&str; 61] = [
     "board.pipeline.mesh",
     "board.pipeline.stop",
     "board.pipeline.patch",
+    "board.pipeline.deploy",
     "calibration.start",
     "calibration.frames",
     "calibration.capture",
@@ -348,6 +349,8 @@ struct Journal {
     catalog: Vec<Value>,
     /// Concurrently running pipelines, as helios-api keeps them (`active` is the newest/primary).
     active_runs: Vec<Active>,
+    /// The user's own graphs the board keeps (`board.pipeline.deploy`), by name: their documents.
+    stored: Vec<(String, Value)>,
     /// The last run id given.
     runs: u64,
     /// The calibration session and the calibrations saved.
@@ -747,6 +750,7 @@ impl Journal {
             hostname: None,
             catalog: Vec::new(),
             active_runs: Vec::new(),
+            stored: Vec::new(),
             tags: Tags::Fixed(1),
             in_view: InView::default(),
             leds: crate::led::Leds::default(),
@@ -768,6 +772,45 @@ impl Journal {
     }
 
     /// `board.pipeline.activate`: runs pipeline `name` (helios-api's defaults for the rest).
+    /// `board.pipeline.deploy {graph_json, name, activate}`: keeps a graph document of the user's own under `name`, as
+    /// daedalusd's `put_graph` does: a `daedalus.graph` document with a `graph` of `nodes` and `edges`, else refused
+    /// with nothing kept. Running a graph of the user's own is not simulated: `activate` is refused, after keeping it.
+    fn deploy(&mut self, args: &Value) -> Result<Value, String> {
+        if !self.daedalus() {
+            return Err(NO_PIPELINES.to_owned());
+        }
+        let name = args
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .ok_or("put_graph failed: a graph is stored under a name")?
+            .to_owned();
+        let document: Value = args
+            .get("graph_json")
+            .and_then(Value::as_str)
+            .ok_or("put_graph failed: graph_json is the document as a JSON string")
+            .and_then(|text| {
+                serde_json::from_str(text).map_err(|_| "put_graph failed: graph_json is not JSON")
+            })?;
+        if document["format"] != "daedalus.graph"
+            || !document["graph"]["nodes"].is_array()
+            || !document["graph"]["edges"].is_array()
+        {
+            return Err(format!(
+                "put_graph failed: graph `{name}` was not stored: not a daedalus.graph document"
+            ));
+        }
+        self.stored.retain(|(kept, _)| *kept != name);
+        self.stored.push((name.clone(), document));
+        if args.get("activate").and_then(Value::as_bool) == Some(true) {
+            return Err(format!(
+                "daedalusd start failed: `{name}` was stored; the simulated board runs only its presets"
+            ));
+        }
+        Ok(json!({ "ok": true, "graph": name, "run_id": Value::Null }))
+    }
+
     fn activate(&mut self, args: &Value) -> Result<Value, String> {
         if !self.daedalus() {
             return Err(NO_PIPELINES.to_owned());
@@ -1350,17 +1393,29 @@ impl Journal {
             }
             // A board with a catalog runs daedalusd: its stored pipelines and the running one.
             "board.pipeline.list" if self.daedalus() => {
-                let pipelines: Vec<Value> = GRAPHS
-                    .iter()
+                // `nodes`: the node count of the document the board keeps for a graph of the user's own (host
+                // bridge included); null for a preset, whose document the board makes when it runs (HeliOS
+                // 2026-12-11).
+                let running = |name: &str| self.active_runs.iter().any(|run| run.graph == name);
+                let presets = GRAPHS.iter().map(|graph| {
+                    json!({ "name": graph, "preset": graph, "running": running(graph), "nodes": Value::Null })
+                });
+                let own = self.stored.iter().map(|(name, document)| {
+                    let nodes = document["graph"]["nodes"].as_array().map_or(0, Vec::len);
+                    json!({ "name": name, "preset": Value::Null, "running": running(name), "nodes": nodes })
+                });
+                let pipelines: Vec<Value> = presets
+                    .chain(own)
                     .enumerate()
-                    .map(|(at, graph)| {
-                        let running = self.active_runs.iter().any(|run| run.graph == *graph);
-                        json!({ "id": at + 1, "name": graph, "preset": graph, "running": running })
+                    .map(|(at, mut entry)| {
+                        entry["id"] = json!(at + 1);
+                        entry
                     })
                     .collect();
+                let graphs: Vec<Value> = pipelines.iter().map(|p| p["name"].clone()).collect();
                 let mut out = json!({
                     "available": true,
-                    "graphs": GRAPHS,
+                    "graphs": graphs,
                     "pipelines": pipelines,
                     "runs": self.active_runs.iter().map(Active::json).collect::<Vec<_>>(),
                     "active": self.active_runs.last().map(Active::json),
@@ -1378,6 +1433,7 @@ impl Journal {
             })),
             "board.pipeline.catalog" => Ok(self.catalog_page(&args)),
             "board.pipeline.activate" => self.activate(&args),
+            "board.pipeline.deploy" => self.deploy(&args),
             "board.pipeline.heatmap" => Ok(self.heatmap(&args)),
             "board.pipeline.patch" => self.patch(&args),
             "board.pipeline.detections" => Ok(self.detections()),
@@ -2346,6 +2402,40 @@ mod tests {
 
     /// A patch holds what it is given as a board does, reports it back, and starts the run again; a value out of
     /// its range leaves the old one, and its preset's plan is what the heatmap reports.
+    #[test]
+    fn a_deployed_graph_is_kept_and_listed_with_its_node_count() {
+        let mut journal = Journal::new();
+        journal.catalog = catalog_nodes(1);
+        let deploy = |journal: &mut Journal, document: &Value| {
+            journal.answer(
+                "board.pipeline.deploy",
+                json!({ "name": "my-tags", "graph_json": document.to_string() })
+                    .to_string()
+                    .as_bytes(),
+            )
+        };
+        let refused = deploy(&mut journal, &json!({ "format": "other" })).unwrap_err();
+        assert!(refused.contains("was not stored"), "{refused}");
+        let document = json!({
+            "format": "daedalus.graph",
+            "graph": { "nodes": [{ "id": "host" }, { "id": "styx.source" }], "edges": [] },
+        });
+        assert_eq!(deploy(&mut journal, &document).unwrap()["graph"], "my-tags");
+        let list = journal.answer("board.pipeline.list", b"{}").unwrap();
+        let entry = |name: &str| {
+            list["pipelines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["name"] == name)
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(entry("my-tags")["nodes"], 2);
+        assert_eq!(entry("my-tags")["preset"], Value::Null);
+        assert_eq!(entry("apriltag-live")["nodes"], Value::Null);
+    }
+
     #[test]
     fn a_patch_is_held_and_reported_back() {
         let mut journal = Journal::new();

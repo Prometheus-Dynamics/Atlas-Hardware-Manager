@@ -118,3 +118,69 @@ test("an edited plan of a running preset shows no flow on what the board is not 
   await expect(ws.locator("[data-edge]")).toHaveCount(6);
   await expect(ws.locator("[data-plan-edited]")).toHaveCount(0);
 });
+
+// A node count the page does not know is not printed: a stored pipeline's card shows the count of the document the
+// board keeps (`board.pipeline.list` `pipelines[].nodes`), a preset the board makes its document for only when it
+// runs shows none, a running one shows its run's plan, and the node list's tab shows the board's count.
+test("a pipeline's card shows a node count only when the board gives it", async ({ app, bridge }) => {
+  await demoSettled(app);
+  const id = DEMO.running.id;
+  await bridge.call("sim.node", { helios_catalog: 3, styx: true });
+  await expect
+    .poll(async () => ((await bridge.call("board.helios.offers", { id })) as { calls: string[] }).calls, SETTLE)
+    .toContain("board.pipeline.deploy");
+  // A graph of the user's own: a host bridge, a camera and one detector, as daedalusd keeps one.
+  const document = {
+    format: "daedalus.graph",
+    schema_version: 1,
+    metadata: {},
+    graph: {
+      nodes: [
+        { id: "host", kind: "host_bridge", port_types: { apriltag_json: "string" } },
+        { id: "styx.source", label: "Camera Input", consts: { latest: { type: "bool", value: true } } },
+        { id: "eidos:detectors.apriltag_pose", label: "AprilTag Pose" },
+      ],
+      edges: [{ from: { node: 1, port: "frame" }, to: { node: 2, port: "frame" }, policy: { kind: "latest_only" } }],
+    },
+  };
+  await bridge.call("board.pipeline.deploy", { id, name: "my-tags", graph_json: JSON.stringify(document), activate: false });
+
+  await app.locator("aside.side").getByText(DEMO.running.name, { exact: true }).click();
+  await app.locator('[data-ws="pipelines"]').click();
+  const ws = app.locator('[data-workspace="pipelines"]');
+  const card = (name: string) =>
+    ws.locator(".pipe-list .pipe-wrap").filter({ has: app.locator(".pipe-name").getByText(name, { exact: true }) });
+  await expect(card("my-tags").locator("[data-pipe-nodes]")).toHaveText("3 nodes", SETTLE);
+  await expect(card("mapping-3d-live")).toBeVisible();
+  await expect(card("mapping-3d-live").locator("[data-pipe-nodes]")).toHaveCount(0);
+  await expect(ws.locator(".pipe-list")).not.toContainText("0 nodes");
+
+  // Running, a preset shows the count of its run's plan.
+  const row = card("apriltag-live");
+  await row.locator(".pipe-item").click();
+  await row.getByRole("button", { name: "Activate" }).click();
+  await expect(row.locator("[data-pipe-nodes]")).toHaveText("4 nodes", SETTLE);
+  await ws.locator('[data-pipe-mode="graph"]').click();
+  await expect(ws.locator("[data-node-count]")).toHaveText("3");
+});
+
+// Two tags side by side: each label is clear of the other, so neither one's distance is hidden.
+test("the labels of two tags side by side do not cover each other", async ({ app, bridge }) => {
+  const { ws } = await runApriltag(app, bridge);
+  await bridge.call("sim.node", {
+    camera_tags: {
+      camera: "lemnos:cam0",
+      tags: [
+        { id: 3, translation: [-0.06, 0, 2.87] },
+        { id: 4, translation: [0.06, 0, 2.87] },
+      ],
+    },
+  });
+  const label = (tag: number) => ws.locator("svg.annot-svg text", { hasText: new RegExp(`^\\s*#${tag} ·`) }).first();
+  await expect(label(3)).toBeVisible(SETTLE);
+  await expect(label(4)).toBeVisible(SETTLE);
+  const a = (await label(3).boundingBox())!;
+  const b = (await label(4).boundingBox())!;
+  const overlap = a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+  expect(overlap, `#3 at ${JSON.stringify(a)}, #4 at ${JSON.stringify(b)}`).toBe(false);
+});

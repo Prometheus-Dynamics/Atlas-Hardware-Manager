@@ -1066,6 +1066,15 @@
   let remoteCatalogNodes = $state<CatalogNode[]>([]);
   /** Each listed pipeline's preset (`pipeline.preset`), null for a graph of the user's own. */
   let presetOf = $state<Record<string, string | null>>({});
+  /** Each stored pipeline's node count as the board gives it (`pipelines[].nodes`: the document it keeps for a graph
+   *  of the user's own, host bridge included; null for a preset, whose document is made when it runs). */
+  let boardNodeCount = $state<Record<string, number | null>>({});
+  /** A pipeline's node count when it is known: the board's, else the plan the page holds; null when not known. */
+  function nodeCount(pipe: PipelineDef): number | null {
+    const given = boardNodeCount[pipe.id];
+    if (typeof given === "number") return given;
+    return pipe.nodes.length > 0 ? pipe.nodes.length : null;
+  }
   /** Each running pipeline's settings as the board last reported them (`runSettings`). */
   const runSettingsOf: Record<string, Record<string, unknown>> = {};
   /** Each pipeline's plan as the board last reported its run (`adoptRunGraph`): what Reset goes back to, and the
@@ -1689,6 +1698,11 @@
           parsed.pipelines
             .filter((p: any) => typeof p?.name === "string")
             .map((p: any) => [p.name, typeof p.preset === "string" ? p.preset : null]),
+        );
+        boardNodeCount = Object.fromEntries(
+          parsed.pipelines
+            .filter((p: any) => typeof p?.name === "string")
+            .map((p: any) => [p.name, Number.isInteger(p.nodes) && p.nodes >= 0 ? p.nodes : null]),
         );
       }
       const list = graphs.length > 0 ? graphs : named;
@@ -4502,7 +4516,9 @@
         >
           <Icon name="grid" />
           <span>Nodes</span>
-          <span class="d-cnt mono">{allCatalog.length}</span>
+          {#if allCatalog.length > 0}
+            <span class="d-cnt mono" data-node-count>{allCatalog.length}</span>
+          {/if}
         </button>
       </div>
 
@@ -4564,7 +4580,9 @@
                       <span class="pipe-name ell">{pipe.name}</span>
                     </div>
                     <div class="pipe-sub-row mono">
-                      <span class="faint">{pipe.nodes.length} nodes</span>
+                      {#if nodeCount(pipe) !== null}
+                        <span class="faint" data-pipe-nodes>{nodeCount(pipe)} nodes</span>
+                      {/if}
                       <span class="cam-tag">{pipe.cameraIds.join(", ")}</span>
                       {#if pipePending[pipe.id]}
                         <span class="state-pill pending" data-pipe-pending={pipePending[pipe.id]}>
@@ -6358,7 +6376,13 @@
                 <div style="min-width:0;flex:1;text-align:left">
                   <b>{pipe.name}</b>
                   <div class="faint mono" style="font-size:10.5px">
-                    {pipe.nodes.length} nodes · {pipe.edges.length} wires · {pipe.cameraIds.join(", ")}
+                    {[
+                      nodeCount(pipe) !== null ? `${nodeCount(pipe)} nodes` : "",
+                      pipe.edges.length > 0 ? `${pipe.edges.length} wires` : "",
+                      pipe.cameraIds.join(", "),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </div>
                 </div>
                 {#if runningPipeIds.includes(pipe.id)}
