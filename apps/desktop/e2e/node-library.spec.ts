@@ -33,13 +33,16 @@ async function settingShown(ws: Locator, key: string): Promise<string | undefine
   return row.locator("input").inputValue();
 }
 
-test("a slider is drawn only where it can set the value: a thousand positions at most, the default inside", () => {
+test("a slider is drawn only where it can set the value: a thousand positions at most, the default one of them", () => {
   expect(sliderCanSet(0, 1000, 1, 500), "0 to 1000 in steps of 1, 500 by default").toBe(true);
   expect(sliderCanSet(0, 255, 1, 16), "Contrast Low").toBe(true);
   expect(sliderCanSet(0, 255, 1, 235), "Contrast High").toBe(true);
+  expect(sliderCanSet(0, 255, 1, 0), "a colour-mask bound at 0").toBe(true);
+  expect(sliderCanSet(0, 255, 1, 255), "a colour-mask bound at 255").toBe(true);
+  expect(sliderCanSet(0, 1, 0.001, 1), "a saturation bound at 1, in steps of 0.001").toBe(true);
   expect(sliderCanSet(0.000001, 1000, 0.0001, 0.1651), "Tag size").toBe(false);
   expect(sliderCanSet(0, 1000, 0.01, 2), "no step: the shown precision, 100,000 positions").toBe(false);
-  expect(sliderCanSet(0, 1e12, 1e9, 0), "a default at the end of its travel").toBe(false);
+  expect(sliderCanSet(0.000001, 1e6, 1000, 1), "reprojection fx: its default 1 is no position").toBe(false);
   const [size] = paramsFromConfig([{ fields: [{ name: "tag_size_m", type: "f64", default: 0.1651, min: 0.000001, max: 1000, step: 0.0001 }] }]);
   expect(size).toMatchObject({ unranged: true, min: 0.000001, max: 1000 });
   expect(fitSetting(size!, 5000)).toBe(1000);

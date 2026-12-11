@@ -50,15 +50,17 @@ export const SETTING_CHOICES: Record<string, readonly string[]> = {
 };
 
 /** Whether a slider over `min`..`max` can set a value (the coordinator's rule, 2026-12-11): no more than about a
- *  thousand positions at its step (with no step, at the precision the value is shown at), and the default inside the
- *  travel, not in its outer two percent. A declared range that is a validity bound (Tag size 0 to 1000 m, 0.1651 by
- *  default: three metres a pixel, the knob pinned at the left) is a number box with its limits instead. */
+ *  thousand positions at its step (with no step, at the precision the value is shown at), and the default one of
+ *  those positions (`min` plus a whole number of steps, within rounding), since a slider that cannot be put back on
+ *  its default is broken. A declared range that is a validity bound (Tag size 0 to 1000 m in steps of 0.0001: three
+ *  metres a pixel, the knob pinned at the left) is a number box with its limits instead. */
 export function sliderCanSet(min: number, max: number, step: number, given: unknown): boolean {
   if (!Number.isFinite(min) || !Number.isFinite(max) || !(max > min) || !(step > 0)) return false;
   if ((max - min) / step > 1000) return false;
   if (typeof given !== "number" || !Number.isFinite(given)) return true;
-  const at = (given - min) / (max - min);
-  return at >= 0.02 && at <= 0.98;
+  if (given < min - step * 1e-6 || given > max + step * 1e-6) return false;
+  const steps = (given - min) / step;
+  return Math.abs(steps - Math.round(steps)) <= 1e-6;
 }
 
 const words = (name: string) => name.replace(/[_-]+/g, " ").replace(/^\w/, (c) => c.toUpperCase());
