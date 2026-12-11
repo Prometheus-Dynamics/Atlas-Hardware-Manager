@@ -109,6 +109,8 @@ struct Control {
     panic: Mutex<Option<String>>,
     /// How long to say nothing, then start again.
     quiet: Mutex<Option<Duration>>,
+    /// Ends a quiet spell now.
+    speak: AtomicBool,
     /// How many times `board.locate` was asked.
     located: AtomicU32,
     /// The most lines one `board.journal` read asked for; `u64::MAX` once a read named no `lines` (the whole
@@ -230,6 +232,11 @@ impl SimMcu {
             .quiet
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(time);
+    }
+
+    /// Ends a quiet spell now: the board starts again and says hello.
+    pub fn speak(&self) {
+        self.control.speak.store(true, Ordering::Relaxed);
     }
 
     /// How many times the board was asked to show where it is.
@@ -454,7 +461,11 @@ impl Board {
                 .take();
             if let Some(time) = quiet {
                 let until = Instant::now() + time;
-                while Instant::now() < until && !control.stop.load(Ordering::Relaxed) {
+                control.speak.store(false, Ordering::Relaxed);
+                while Instant::now() < until
+                    && !control.stop.load(Ordering::Relaxed)
+                    && !control.speak.swap(false, Ordering::Relaxed)
+                {
                     let _ = port.read(&mut rx);
                     std::thread::sleep(Duration::from_millis(20));
                 }

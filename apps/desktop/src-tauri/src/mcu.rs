@@ -898,8 +898,9 @@ mod tests {
             now.iter()
                 .any(|port| port.path == board && port.state == "serving")
         });
-        // A reset: the port goes, and comes back while the board boots without a word for 8 s.
-        mcu.quiet(Duration::from_secs(8));
+        // A reset: the port goes, and comes back while the board boots without a word until it is seen left alone
+        // (on a timed quiet spell a loaded computer missed that, and found it served again: gate, 2026-12-11).
+        mcu.quiet(Duration::from_secs(600));
         unplugged.store(true, Ordering::Relaxed);
         until("its port gone", &ports, |now| {
             now.iter().all(|port| port.path != board)
@@ -913,6 +914,7 @@ mod tests {
                         || port.why.as_deref() == Some("asked to listen again"))
             })
         });
+        mcu.speak();
         until("served again once it says hello", &ports, |now| {
             now.iter()
                 .any(|port| port.path == board && port.state == "serving")

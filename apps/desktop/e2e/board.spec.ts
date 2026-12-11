@@ -94,7 +94,9 @@ test("Hardware workspace displays unified interactive Canvas charts, controls, a
   await expect(app.locator("[data-panel-hardware] [data-imu-viewer]")).toContainText("Pitch");
 });
 
-test("Workbench bar switches cleanly across Cameras & Pipelines, Results, Calibration, and System sub-tabs", async ({ app, bridge }) => {
+// The workbench bar's tabs, one test each: together, two 3D views drawn in software took CI's whole 120 s (run
+// 48748190895, 2.1 min against 1.3 min the run before, the same build faster here).
+test("the workbench bar opens Cameras & Pipelines in its Simple view, with the node library", async ({ app, bridge }) => {
   await openBoard(app, bridge);
   await app.locator('[data-ws="pipelines"]').click();
   await expect(app.locator('[data-workspace="pipelines"]')).toBeVisible(SETTLE);
@@ -107,7 +109,10 @@ test("Workbench bar switches cleanly across Cameras & Pipelines, Results, Calibr
   await expect(app.locator('[data-node-library]')).toContainText("Lemnos IMU");
   await app.locator('[data-node-library]').getByRole("button", { name: /Pose & Geometry/i }).click();
   await expect(app.locator('[data-node-library]')).toContainText("IMU Pose Fusion");
+});
 
+test("the workbench bar opens Results: an idle field, its layers, 3D Depth and Detections", async ({ app, bridge }) => {
+  await openBoard(app, bridge);
   await app.locator('[data-ws="results"]').click();
   await expect(app.locator('[data-workspace="results"]')).toBeVisible(SETTLE);
   await app.locator('[data-results-mode="field"]').click();
@@ -136,14 +141,20 @@ test("Workbench bar switches cleanly across Cameras & Pipelines, Results, Calibr
   await expect(app.locator('[data-workspace="depth3d"]')).toBeVisible(SETTLE);
   await app.locator('[data-results-mode="detections"]').click();
   await expect(app.locator('[data-workspace="results"]')).toContainText(/Detections|Standby|No/i);
+});
 
+test("the workbench bar opens Calibration and its print dialog", async ({ app, bridge }) => {
+  await openBoard(app, bridge);
   await app.locator('[data-ws="calibration"]').click();
   await expect(app.locator('[data-workspace="calibration"]')).toBeVisible(SETTLE);
   await app.locator('[data-workspace="calibration"]').getByRole("tab", { name: /Capture/i }).click();
   await app.locator('[data-workspace="calibration"]').getByRole("button", { name: /Print \/ Board/i }).click();
   await expect(app.getByRole("dialog", { name: /Print calibration target/i })).toContainText("Print 100%");
   await app.getByRole("dialog", { name: /Print calibration target/i }).getByRole("button", { name: /Close/i }).click();
+});
 
+test("the workbench bar opens each System tab, then Overview, and LED Studio from the side bar", async ({ app, bridge }) => {
+  await openBoard(app, bridge);
   await app.locator('[data-ws="system"]').click();
   await app.locator('[data-ws="hardware"]').click();
   await expect(app.locator("[data-panel-hardware] [data-imu-viewer]")).toBeVisible(SETTLE);
