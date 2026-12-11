@@ -86,10 +86,10 @@ export const NODE_PAGES: DocPage[] = [
     <thead><tr><th>Preset ID</th><th>Camera Setup</th><th>Primary Outputs</th><th>Typical Frame Budget</th></tr></thead>
     <tbody>
       <tr><td><code>apriltag-live</code></td><td>Single global-shutter camera (Raze or UVC)</td><td>Multi-tag 6-DOF robot pose + IMU fusion + tag overlays</td><td><code>~2.8 – 4.5 ms</code> (100 FPS capable)</td></tr>
-      <tr><td><code>mono-depth-live</code></td><td>Single moving camera + Lemnos IMU</td><td>Keyframe dense monocular depth map + 3D point cloud</td><td><code>~6.0 – 9.5 ms</code></td></tr>
+      <tr><td><code>mono-depth-live</code></td><td>Single moving camera</td><td>Feature map + dense depth; depth is accurate near the centre on a wide lens; the picture is not rectified yet</td><td>not measured yet</td></tr>
       <tr><td><code>mapping-3d-live</code></td><td>Single camera + IMU / AprilTag anchors</td><td>Live sparse + dense 3D environment reconstruction map</td><td><code>~8.0 – 12.0 ms</code></td></tr>
-      <tr><td><code>stereo-depth-live</code></td><td>Dual or side-by-side stereo camera pair</td><td>Metric SGBM disparity depth map + obstacle point cloud</td><td><code>~5.5 – 8.5 ms</code></td></tr>
-      <tr><td><code>stereo-mapping-3d-live</code></td><td>Stereo camera pair + Lemnos IMU</td><td>Real-time metric 3D voxel/point map in Field &amp; Robot Space</td><td><code>~9.0 – 14.0 ms</code></td></tr>
+      <tr><td><code>stereo-depth-live</code></td><td>Side-by-side stereo camera pair</td><td>Depth map + point cloud; accurate near the centre on a wide lens; the picture is not rectified yet</td><td>not measured yet</td></tr>
+      <tr><td><code>stereo-mapping-3d-live</code></td><td>Side-by-side stereo camera pair</td><td>Feature map + stereo depth, in the camera's starting frame; depth is accurate near the centre on a wide lens; the picture is not rectified yet</td><td>not measured yet</td></tr>
     </tbody>
   </table>
 </div>`,
@@ -656,7 +656,7 @@ if piece_locked.refresh().as_bool(False):
         ],
         visual: {
           id: "stereoSlam",
-          caption: "Figure 12 — Side-by-side stereo splitting, epipolar rectification, SGBM metric disparity, and 3D map fusion.",
+          caption: "Figure 12 — Side-by-side stereo splitting and SGBM disparity on the picture as it comes (not rectified yet), and the 3D map.",
         },
       },
       {

@@ -565,7 +565,7 @@
     {
       id: "stereo-mapping-3d-live",
       name: "Stereo 3D Reconstruction",
-      desc: "Synchronized stereo pair dense depth cloud + live 3D map reconstruction (`stereo-mapping-3d-live`) with IMU fusion.",
+      desc: "A feature map with stereo depth from a side-by-side pair (`stereo-mapping-3d-live`); depth is accurate near the centre on a wide lens; the picture is not rectified yet.",
       icon: "cube",
       color: "#06b6d4",
       nodesCount: 5,
@@ -574,7 +574,7 @@
     {
       id: "stereo-depth-live",
       name: "Stereo Depth Cloud",
-      desc: "Metric stereo disparity depth cloud (`stereo-depth-live`) rendered live in Robot & Field Space.",
+      desc: "Depth from a side-by-side stereo pair (`stereo-depth-live`): accurate near the centre on a wide lens; the picture is not rectified yet.",
       icon: "layers",
       color: "#0284c7",
       nodesCount: 3,
@@ -583,7 +583,7 @@
     {
       id: "mono-depth-live",
       name: "Mono Depth Cloud",
-      desc: "Single-camera monocular keyframe depth cloud (`mono-depth-live`) with live IMU fusion.",
+      desc: "A feature map and its dense depth from one camera (`mono-depth-live`); depth is accurate near the centre on a wide lens; the picture is not rectified yet.",
       icon: "locate",
       color: "#0ea5e9",
       nodesCount: 4,

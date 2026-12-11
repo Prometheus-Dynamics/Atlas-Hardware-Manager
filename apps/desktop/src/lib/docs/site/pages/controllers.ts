@@ -647,18 +647,19 @@ class VisionSubsystem {
 </div>
 <ol class="pd-steps">
   <li>Open <strong>Board → Cameras</strong>, select the discovered USB stereo camera, and pick the double-width SBS resolution, pixel format (<code>MJPG</code> on USB 2.0, <code>YUYV</code> on USB 3.0), and manual exposure (<code>≤ 3.0 ms</code>).</li>
-  <li>Open <strong>Board → Pipelines</strong> and deploy either <code>stereo-depth-live</code> (metric disparity + obstacle grid) or <code>stereo-mapping-3d-live</code> (<code>eidos:stereo.split_sbs</code> → <code>eidos:depth.stereo</code> → fused Robot &amp; Field Space 3D point clouds).</li>
+  <li>Open <strong>Board → Pipelines</strong> and deploy either <code>stereo-depth-live</code> (depth from the pair) or <code>stereo-mapping-3d-live</code> (<code>eidos:stereo.split_sbs</code> → <code>eidos:depth.stereo</code>, with a feature map). Depth is accurate near the centre on a wide lens; the picture is not rectified yet.</li>
   <li>Switch to <strong>Localization → Robot Space</strong> to inspect live metric depth point clouds, valid disparity percentage, and point-cloud bounds in real time.</li>
 </ol>`,
         visual: {
           id: "stereoSlam",
-          caption: "Figure 7 — Side-by-side stereo splitting through rectification and BM/SGBM disparity into Robot & Field Space 3D maps.",
+          caption: "Figure 7 — Side-by-side stereo splitting and BM/SGBM disparity on the picture as it comes (not rectified yet) into 3D points.",
         },
       },
       {
         id: "usb-stereo-calibration",
-        heading: "Stereo Rectification, Depth Accuracy & Pipeline Tuning",
+        heading: "Stereo Depth Accuracy & Pipeline Tuning",
         html: `
+<p>The board computes depth on the picture as it comes, so depth is accurate near the centre on a wide lens; the picture is not rectified yet.</p>
 <p>Accurate metric stereo depth depends on calibrated stereo extrinsics (left-to-right rotation <code>R</code> and baseline translation <code>B</code>) so epipolar lines align within <strong>&lt; 0.5 px</strong> vertically. Depth error scales quadratically with range:</p>
 <p><code>σ_Z = (Z² / (f · B)) · σ_d</code> — where <code>Z</code> is target distance (m), <code>f</code> is focal length (px), <code>B</code> is stereo baseline (m), and <code>σ_d</code> is sub-pixel disparity noise (~0.15–0.25 px).</p>
 <ul>
@@ -682,9 +683,7 @@ class VisionSubsystem {
     "exposure_us": 2500
   },
   "eidos:stereo.split_sbs": {
-    "layout": "left_right",
-    "rectify": true,
-    "calibration_path": "/data/calibrations/stereo-front.json"
+    "swap_eyes": false
   },
   "eidos:depth.stereo": {
     "algorithm": "sgbm",

@@ -562,3 +562,26 @@ test("a mapping run's deltas add to the map drawn: the whole map and its path st
   }
   await expect(panel).not.toContainText("No live 3D map");
 });
+
+// What a depth run can be trusted for is said where depth is offered: the board computes it on the picture as it
+// comes, so depth is accurate near the centre on a wide lens and the picture is not rectified yet. No IMU is claimed
+// for a depth preset whose plan has none.
+test("depth is offered with what it can be trusted for: near the centre on a wide lens, the picture not rectified", async ({ app }) => {
+  await demoSettled(app);
+  await app.locator("aside.side").getByText(DEMO.running.name).click();
+  await app.locator('[data-ws="results"]').click();
+  await app.locator('[data-results-mode="depth"]').click();
+  const ws = app.locator('[data-workspace="depth3d"]');
+  const said = "accurate near the centre on a wide lens; the picture is not rectified yet";
+  await expect(ws.locator(".overlay-empty")).toContainText(said);
+  await app.locator('[data-ws="pipelines"]').click();
+  const pipes = app.locator('[data-workspace="pipelines"]');
+  // The templates of the New Pipeline window.
+  await pipes.locator("[data-new-pipeline]").click();
+  await expect(app.locator(".tpl-desc").first()).toBeVisible(SETTLE);
+  for (const id of ["stereo-depth-live", "mono-depth-live", "stereo-mapping-3d-live"]) {
+    const text = await app.locator(".tpl-desc").filter({ hasText: id }).first().textContent();
+    expect(text, id).toContain(said);
+    expect(text, id).not.toMatch(/IMU/);
+  }
+});

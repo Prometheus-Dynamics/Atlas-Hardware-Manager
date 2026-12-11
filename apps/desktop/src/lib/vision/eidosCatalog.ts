@@ -266,7 +266,7 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     name: "Stereo Depth & 3D Map",
     source: "Eidos",
     category: "Pose & Geometry",
-    desc: "Computes dense metric stereo disparity depth clouds & 3D reconstruction maps (`stereo-depth-live` / `stereo-mapping-3d-live`).",
+    desc: "Depth from a side-by-side stereo pair (`stereo-depth-live` / `stereo-mapping-3d-live`): accurate near the centre on a wide lens; the picture is not rectified yet.",
     inputs: [
       { name: "left", type: "Frame" },
       { name: "right", type: "Frame" },

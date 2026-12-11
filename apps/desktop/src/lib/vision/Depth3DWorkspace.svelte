@@ -102,9 +102,10 @@
     | "mapping-3d-live";
 
   const PRESETS: readonly { id: DepthPresetId; label: string; hint: string }[] = [
-    { id: "stereo-depth-live", label: "Stereo Depth", hint: "Metric stereo SGBM depth overlay & cloud" },
-    { id: "stereo-mapping-3d-live", label: "Stereo 3D Map", hint: "Feature-only: no tag detector and no field layout, so the map is in the camera's starting frame." },
-    { id: "mono-depth-live", label: "Mono Depth", hint: "Feature-only: no tag detector and no field layout, so the map is in the camera's starting frame." },
+    // Depth is computed on the camera's picture as it comes (HeliOS): accurate near the centre on a wide lens; the picture is not rectified yet.
+    { id: "stereo-depth-live", label: "Stereo Depth", hint: "Depth from a stereo pair: accurate near the centre on a wide lens; the picture is not rectified yet." },
+    { id: "stereo-mapping-3d-live", label: "Stereo 3D Map", hint: "Features and stereo depth, no tags or field layout, so the map is in the camera's starting frame. Depth is accurate near the centre on a wide lens; the picture is not rectified yet." },
+    { id: "mono-depth-live", label: "Mono Depth", hint: "Features from one camera, no tags or field layout, so the map is in the camera's starting frame. Depth is accurate near the centre on a wide lens; the picture is not rectified yet." },
     { id: "mapping-3d-live", label: "3D Mapping", hint: "The field-frame map: tags and the field layout place it on the field." },
   ];
 
@@ -2264,7 +2265,7 @@
                 <b>Depth Overlay Ready</b>
               </div>
               <div class="faint" style="font-size:12px;max-width:340px;text-align:center">
-                Activate <span class="mono">Stereo Depth</span> or <span class="mono">Mono Depth</span> above on {boardName} to mesh a live semi-transparent metric depth heatmap over the camera feed (runs alongside any active AprilTag or AI pipeline).
+                Activate <span class="mono">Stereo Depth</span> or <span class="mono">Mono Depth</span> above on {boardName} to show its depth over the camera picture (runs alongside an AprilTag or AI pipeline). Depth is accurate near the centre on a wide lens; the picture is not rectified yet.
               </div>
               {#if onNavigate}
                 <div class="standby-acts">
@@ -2466,7 +2467,7 @@
                 <b>3D Point Cloud Standby</b>
               </div>
               <div class="faint">
-                Select a stereo or monocular preset above on {boardName} to stream live 3D points and SLAM landmarks. Distance rings mark 0.5 m, 1 m, 2 m, and 3 m.
+                Select a stereo or monocular preset above on {boardName} to stream its 3D points and map landmarks. Distance rings mark 0.5 m, 1 m, 2 m, and 3 m. Depth is accurate near the centre on a wide lens; the picture is not rectified yet.
               </div>
             </div>
           {/if}
