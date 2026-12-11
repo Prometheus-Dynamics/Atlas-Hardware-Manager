@@ -163,6 +163,7 @@ test("the field view draws again after its WebGL context is lost, untouched", as
   await expect(canvas).toBeVisible(SETTLE);
   await app.waitForTimeout(1500);
   await watchGl(app);
+  const first = await canvas.elementHandle();
   // Taking the view's context to lose it (getContext gives the one it has) is not one more.
   await canvas.evaluate((c) => {
     (c as HTMLCanvasElement & { __gl?: boolean }).__gl = true;
@@ -179,7 +180,12 @@ test("the field view draws again after its WebGL context is lost, untouched", as
   await expect.poll(() => draws(canvas), { message: "draws after the context is back", timeout: 3000 }).toBeGreaterThan(lost);
   expect(lostState, "the view knew its context was lost").toBe("lost");
   await expect(host).toHaveAttribute("data-gl", "live");
-  expect(await made(app), "no new context: the same one is restored").toBe(0);
+  // No new context: the same one is restored. A new one would need a new canvas (getContext on a canvas gives the one
+  // it has), so the view still holds its first canvas and no other. Counted on the field view, not the page: the
+  // board's Overview, kept mounted behind Results, makes its motion view's context once the board's first read says
+  // it has one, which a slow runner put after this test began counting (413b2d98's CI; 3.6 s into the test here).
+  expect(await host.locator("canvas").count(), "the field view's canvases").toBe(1);
+  expect(await first!.evaluate((c, h) => c.isConnected && h.querySelector("canvas") === c, await host.elementHandle()), "no new context: the same one is restored").toBe(true);
 
   // Kept alive behind the depth view, it draws nothing.
   const kept = await canvas.elementHandle();
