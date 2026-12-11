@@ -24,8 +24,10 @@
 //!   the first page), `count` the nodes on the page, `next` the id to ask after, null on the last page. It
 //!   pages by [`CATALOG_PER_PAGE`] nodes where helios-api pages by 32 KiB, so a short list spans pages. With a
 //!   catalog it runs daedalusd: `.list` gives its stored pipelines ([`GRAPHS`]) and the running one; `.activate`
-//!   and `.stop` start and stop one; `.heatmap` and `.detections` give the running one's step timings ([`STEPS`])
-//!   and its one tag ([`TAG_ID`]), all in helios/api/board.toml's shapes.
+//!   and `.stop` start and stop one; `.patch` holds a run's settings and reports them back, refusing one out of
+//!   range in helios-api's words, with no effect on what the run finds; `.heatmap` gives the running one's step
+//!   timings ([`STEPS`]) and its run's plan as a real board reports it (`pipelines.json`); `.detections` its one tag
+//!   ([`TAG_ID`]), all in helios/api/board.toml's shapes.
 //!
 //! - `calibration.*`: one session at a time, in helios-api's shapes and words as Raze #2 gave them (HeliOS dev.1142,
 //!   2026-12-05), see [`crate::calibration`]. By default the simulated camera sees no target, so every frame says
@@ -55,7 +57,7 @@ use serde_json::{Value, json};
 /// The program name it connects as (a board's is `helios-api`).
 pub const PROGRAM: &str = "helios-api";
 /// The calls it offers.
-pub const CALLS: [&str; 60] = [
+pub const CALLS: [&str; 61] = [
     "board.journal",
     "board.journal.units",
     "board.software.restart",
@@ -71,6 +73,7 @@ pub const CALLS: [&str; 60] = [
     "board.pipeline.detections",
     "board.pipeline.mesh",
     "board.pipeline.stop",
+    "board.pipeline.patch",
     "calibration.start",
     "calibration.frames",
     "calibration.capture",
@@ -126,10 +129,34 @@ pub const CALIBRATION_SIZE: (u32, u32) = crate::calibration::SIZE;
 pub const NO_PIPELINES: &str = "daedalusd is not running on the simulated board";
 /// The network name the simulated board has from its image.
 pub const IMAGE_HOSTNAME: &str = "sim-board";
-/// The pipelines a simulated daedalusd has stored, by name (Daedalus lists stored graphs by name).
-pub const GRAPHS: [&str; 2] = ["sim-apriltag", "sim-color"];
-/// The steps of an active simulated pipeline and their average time, in µs: its heatmap's rows.
-pub const STEPS: [(&str, f64); 2] = [("styx.camera", 1200.0), ("eidos.apriltag", 800.0)];
+/// The pipelines a simulated daedalusd has stored, by name: the ones HeliOS builds, which every board lists, in its
+/// order (helios-api `pipeline_bridge.rs` `PRESETS` at d55819d5; Raze #2 lists the same, by name only).
+pub const GRAPHS: [&str; 7] = [
+    "apriltag-live",
+    "mapping-3d-live",
+    "mono-depth-live",
+    "stereo-depth-live",
+    "stereo-mapping-3d-live",
+    "ml-detect-live",
+    "ml-classify-live",
+];
+/// The steps of an active simulated tag pipeline and their average time, in µs: its heatmap's rows, by the names
+/// its plan gives its nodes ([`plan`]).
+pub const STEPS: [(&str, f64); 2] = [("Camera Input", 1200.0), ("AprilTag Pose", 800.0)];
+/// What a real board serves of its pipelines' insides (`pipelines.json`, read from Raze #2 on 2026-12-11): the
+/// catalog entries of the nodes its presets use, and the plan of each preset it was seen running, as
+/// `board.pipeline.heatmap` gives it in `run` (its nodes' kinds and names, its wires).
+const PIPELINES: &str = include_str!("pipelines.json");
+
+fn pipelines() -> &'static Value {
+    static PARSED: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    PARSED.get_or_init(|| serde_json::from_str(PIPELINES).unwrap_or(Value::Null))
+}
+
+/// The plan of preset `graph` as a real board reports its run, or null for a preset no board was seen running.
+fn plan(graph: &str) -> Value {
+    pipelines()["plans"][graph].clone()
+}
 /// The tag an active simulated pipeline sees.
 pub const TAG_ID: u64 = 7;
 /// The first simulated tag and how far ahead of the camera it is, in metres, unless told otherwise.
@@ -342,6 +369,8 @@ struct Active {
     tracked: bool,
     pyramid_level: u64,
     tag_size_m: f64,
+    /// The run's other settings, held as a board holds them ([`Settings`]).
+    settings: Settings,
     /// The stream of the camera it runs on.
     camera: String,
     /// The capture time of the newest frame when it started: a mapping run's map grows from it.
@@ -368,7 +397,163 @@ impl Active {
             "pyramid_level": self.pyramid_level,
             "tag_size_m": self.tag_size_m,
             "socket": Value::Null,
+            "model_path": self.settings.model_path,
+            "labels_path": self.settings.labels_path,
+            "confidence": self.settings.confidence,
+            "top_k": self.settings.top_k,
+            "accelerator": self.settings.accelerator,
         })
+    }
+}
+
+/// A run's settings beyond the tag ones, as helios-api's `Settings` holds them (`pipeline_store.rs` at d55819d5): a
+/// run reports them whether or not its preset uses them.
+#[derive(Clone, Debug, PartialEq)]
+struct Settings {
+    model_path: Option<String>,
+    labels_path: Option<String>,
+    confidence: f64,
+    top_k: u64,
+    accelerator: String,
+    layout: String,
+    swap_eyes: bool,
+}
+
+impl Default for Settings {
+    /// helios/api/board.toml's defaults for `board.pipeline.activate`.
+    fn default() -> Self {
+        Self {
+            model_path: None,
+            labels_path: None,
+            confidence: 0.25,
+            top_k: 5,
+            accelerator: "auto".into(),
+            layout: "field".into(),
+            swap_eyes: true,
+        }
+    }
+}
+
+/// The family name a board keeps for `raw` (helios-api `normalize_family`): `tag36h11` and `36h11` are
+/// `apriltag_36h11`, and so on; another name stays as given.
+fn normalize_family(raw: &str) -> String {
+    let s = raw.trim().to_ascii_lowercase();
+    let named = match s.as_str() {
+        "36h11" | "tag36h11" | "apriltag36h11" | "apriltag_36h11" => "apriltag_36h11",
+        "16h5" | "tag16h5" | "apriltag16h5" | "apriltag_16h5" => "apriltag_16h5",
+        "25h9" | "tag25h9" | "apriltag25h9" | "apriltag_25h9" => "apriltag_25h9",
+        "36h10" | "tag36h10" | "apriltag36h10" | "apriltag_36h10" => "apriltag_36h10",
+        "4x4_50" | "aruco4x4" | "aruco_4x4_50" => "aruco_4x4_50",
+        "5x5_50" | "aruco5x5" | "aruco_5x5_50" => "aruco_5x5_50",
+        "6x6_50" | "aruco6x6" | "aruco_6x6_50" => "aruco_6x6_50",
+        _ => return s,
+    };
+    named.to_owned()
+}
+
+/// Refuses a setting in `args` out of its range or of the wrong kind, in helios-api's words (HeliOS dev 2026-12-11,
+/// after d55819d5: `activate`, `patch` and `deploy` refuse before anything runs): "`<key>` is <range>, not <value>".
+/// An empty text or null names nothing.
+fn check_settings(args: &Value) -> Result<(), String> {
+    let refuse =
+        |key: &str, range: &str, value: &Value| Err(format!("`{key}` is {range}, not {value}"));
+    let given = |key: &str| {
+        args.get(key)
+            .filter(|v| !v.is_null() && v.as_str() != Some(""))
+    };
+    if let Some(v) = given("pyramid_level")
+        && !v.as_u64().is_some_and(|n| n <= 3)
+    {
+        return refuse("pyramid_level", "a whole number from 0 to 3", v);
+    }
+    if let Some(v) = given("top_k")
+        && !v.as_u64().is_some_and(|n| (1..=50).contains(&n))
+    {
+        return refuse("top_k", "a whole number from 1 to 50", v);
+    }
+    if let Some(v) = given("confidence")
+        && !v.as_f64().is_some_and(|c| c > 0.0 && c < 1.0)
+    {
+        return refuse("confidence", "a number over 0 and under 1", v);
+    }
+    if let Some(v) = given("tag_size_m")
+        && !v.as_f64().is_some_and(|s| s.is_finite() && s > 0.0)
+    {
+        return refuse("tag_size_m", "a size in metres over 0", v);
+    }
+    if let Some(v) = given("layout")
+        && !v.as_str().is_some_and(|l| ["field", "none"].contains(&l))
+    {
+        return refuse("layout", "one of field, none", v);
+    }
+    if let Some(v) = given("accelerator")
+        && !v
+            .as_str()
+            .is_some_and(|a| ["auto", "cpu", "npu"].contains(&a))
+    {
+        return refuse("accelerator", "one of auto, cpu, npu", v);
+    }
+    for key in ["tracked", "swap_eyes"] {
+        if let Some(v) = given(key)
+            && !v.is_boolean()
+        {
+            return refuse(key, "true or false", v);
+        }
+    }
+    Ok(())
+}
+
+/// The settings `args` gives over `run`'s, as a board takes them (helios-api `Settings::take`), once
+/// [`check_settings`] has passed them: an empty text names nothing. Nothing else about the run changes: what its
+/// frames give is the same.
+fn take_settings(run: &mut Active, args: &Value) {
+    let text = |key: &str| {
+        args.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    if let Some(family) = text("family") {
+        run.family = normalize_family(family);
+    }
+    if let Some(tracked) = args.get("tracked").and_then(Value::as_bool) {
+        run.tracked = tracked;
+    }
+    if let Some(level) = args.get("pyramid_level").and_then(Value::as_u64) {
+        run.pyramid_level = level;
+    }
+    if let Some(size) = args
+        .get("tag_size_m")
+        .and_then(Value::as_f64)
+        .filter(|s| s.is_finite() && *s > 0.0)
+    {
+        run.tag_size_m = size;
+    }
+    let s = &mut run.settings;
+    if let Some(path) = text("model_path") {
+        s.model_path = Some(path.to_owned());
+    }
+    if let Some(path) = text("labels_path") {
+        s.labels_path = Some(path.to_owned());
+    }
+    if let Some(confidence) = args
+        .get("confidence")
+        .and_then(Value::as_f64)
+        .filter(|c| *c > 0.0 && *c < 1.0)
+    {
+        s.confidence = confidence;
+    }
+    if let Some(top_k) = args.get("top_k").and_then(Value::as_u64) {
+        s.top_k = top_k.clamp(1, 50);
+    }
+    if let Some(accelerator) = text("accelerator").filter(|a| ["auto", "cpu", "npu"].contains(a)) {
+        s.accelerator = accelerator.to_owned();
+    }
+    if let Some(layout) = text("layout").filter(|l| ["field", "none"].contains(l)) {
+        s.layout = layout.to_owned();
+    }
+    if let Some(swap) = args.get("swap_eyes").and_then(Value::as_bool) {
+        s.swap_eyes = swap;
     }
 }
 
@@ -594,23 +779,20 @@ impl Journal {
                 .unwrap_or(default)
                 .to_owned()
         };
+        check_settings(args)?;
         self.runs += 1;
-        let active = Active {
+        let mut active = Active {
             graph: text("name", "apriltag-live"),
             run_id: self.runs,
-            family: text("family", "apriltag_36h11"),
-            tracked: args.get("tracked").and_then(Value::as_bool).unwrap_or(true),
-            pyramid_level: args
-                .get("pyramid_level")
-                .and_then(Value::as_u64)
-                .unwrap_or(1),
-            tag_size_m: args
-                .get("tag_size_m")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.1651),
+            family: "apriltag_36h11".into(),
+            tracked: true,
+            pyramid_level: 1,
+            tag_size_m: 0.1651,
+            settings: Settings::default(),
             camera: stream_of(&text("socket", CALIBRATION_STREAM)),
             started_ns: crate::calibration::newest_frame_ns(),
         };
+        take_settings(&mut active, args);
         let additive = args
             .get("additive")
             .and_then(Value::as_bool)
@@ -661,7 +843,7 @@ impl Journal {
         let steps: &[(&str, f64)] =
             if lower.contains("ml-") || lower.contains("classify") || lower.contains("yolo") {
                 ml_steps
-            } else if lower.contains("depth") || lower.contains("mapping") {
+            } else if lower.contains("depth") || lower.contains("stereo") {
                 depth_steps
             } else {
                 &STEPS
@@ -683,9 +865,66 @@ impl Journal {
             "run_id": active.run_id,
             "family": active.family,
             "heatmap": rows,
-            "run": Value::Null,
+            "run": run_report(active),
             "telemetry": Value::Null,
         })
+    }
+
+    /// `board.pipeline.patch`: the named pipeline's settings (else the newest run's, else the default pipeline's),
+    /// as helios-api takes them (`cmd_patch` at d55819d5): the run starts again with them, so its number is new, on
+    /// the camera it ran on; one not running starts, beside the others only when more than one runs. A setting its
+    /// preset does not use is held and reported all the same. Answers `pipeline_patched`.
+    fn patch(&mut self, args: &Value) -> Result<Value, String> {
+        if !self.daedalus() {
+            return Err(NO_PIPELINES.to_owned());
+        }
+        let named = args
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let name = named
+            .map(str::to_owned)
+            .or_else(|| self.active_runs.last().map(|run| run.graph.clone()))
+            .unwrap_or_else(|| GRAPHS[0].to_owned());
+        check_settings(args)?;
+        let several = args
+            .get("cameras")
+            .and_then(Value::as_array)
+            .is_some_and(|c| c.len() > 1);
+        if several && name != GRAPHS[0] {
+            return Err(format!("pipeline {name} runs on one camera"));
+        }
+        self.runs += 1;
+        let run_id = self.runs;
+        let at = self.active_runs.iter().position(|run| run.graph == name);
+        let run = if let Some(at) = at {
+            &mut self.active_runs[at]
+        } else {
+            if self.active_runs.len() <= 1 {
+                self.active_runs.clear();
+            }
+            self.active_runs.push(Active {
+                graph: name.clone(),
+                run_id,
+                family: "apriltag_36h11".into(),
+                tracked: true,
+                pyramid_level: 1,
+                tag_size_m: 0.1651,
+                settings: Settings::default(),
+                camera: CALIBRATION_STREAM.to_owned(),
+                started_ns: crate::calibration::newest_frame_ns(),
+            });
+            self.active_runs.last_mut().expect("just pushed")
+        };
+        run.run_id = run_id;
+        take_settings(run, args);
+        let mut answer = run.json();
+        answer["ok"] = json!(true);
+        if let Some(fields) = answer.as_object_mut() {
+            fields.remove("socket");
+        }
+        Ok(answer)
     }
 
     /// The mapping run, if one runs: its id and how long it has run at `timestamp_ns`.
@@ -1116,7 +1355,7 @@ impl Journal {
                     .enumerate()
                     .map(|(at, graph)| {
                         let running = self.active_runs.iter().any(|run| run.graph == *graph);
-                        json!({ "id": at + 1, "name": graph, "preset": Value::Null, "running": running })
+                        json!({ "id": at + 1, "name": graph, "preset": graph, "running": running })
                     })
                     .collect();
                 let mut out = json!({
@@ -1140,6 +1379,7 @@ impl Journal {
             "board.pipeline.catalog" => Ok(self.catalog_page(&args)),
             "board.pipeline.activate" => self.activate(&args),
             "board.pipeline.heatmap" => Ok(self.heatmap(&args)),
+            "board.pipeline.patch" => self.patch(&args),
             "board.pipeline.detections" => Ok(self.detections()),
             "board.pipeline.mesh" => Ok(crate::map::mesh_page(
                 self.mapping_run(crate::calibration::newest_frame_ns()),
@@ -1239,7 +1479,7 @@ impl SimHelios {
         Self::start_with_catalog(socket, board_id, 0, crate::styx::Claims::default())
     }
 
-    /// As [`SimHelios::start`], with a pipeline catalog of `nodes` nodes (`sim.op_01`, ...), paged
+    /// As [`SimHelios::start`], with a pipeline catalog when `nodes` is over 0 (the real board's entries, [`catalog_nodes`]), paged
     /// [`CATALOG_PER_PAGE`] at a time. The cameras its add-ons hold are claimed in `claims`.
     ///
     /// # Errors
@@ -1743,17 +1983,36 @@ fn write_record(orion: &Orion, resource: &ResourceName) -> Result<(), String> {
     Ok(())
 }
 
-/// The simulated catalog's nodes: `sim.op_01` to `sim.op_<count>`, as Daedalus lists operators.
+/// The simulated catalog's nodes: none for `count` 0, else the real board's entries for the nodes its presets use
+/// ([`PIPELINES`]), as helios-api lists them.
 fn catalog_nodes(count: usize) -> Vec<Value> {
-    (1..=count)
-        .map(|n| {
-            json!({
-                "id": format!("sim.op_{n:02}"),
-                "label": format!("Sim operator {n}"),
-                "source": "daedalus",
-            })
-        })
-        .collect()
+    if count == 0 {
+        return Vec::new();
+    }
+    pipelines()["catalog"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// A run as `board.pipeline.heatmap` reports it in `run` (Daedalus's run report): its plan's nodes by name, and the
+/// plan (`plan_explain`: each node's kind, the wires), for a preset whose plan a board was seen giving; null else.
+fn run_report(active: &Active) -> Value {
+    let plan = plan(&active.graph);
+    if plan.is_null() {
+        return Value::Null;
+    }
+    json!({
+        "graph": active.graph,
+        "run": active.run_id,
+        "session": "default",
+        "state": "running",
+        "auto_step": true,
+        "faults": 0,
+        "nodes": plan["labels"],
+        "ports": plan["ports"],
+        "plan_explain": { "nodes": plan["nodes"], "edges": plan["edges"], "added": [] },
+    })
 }
 
 #[cfg(test)]
@@ -1932,7 +2191,7 @@ mod tests {
             ..Journal::new()
         };
         journal
-            .answer("board.pipeline.activate", br#"{"name":"sim-apriltag"}"#)
+            .answer("board.pipeline.activate", br#"{"name":"apriltag-live"}"#)
             .unwrap();
         let period = crate::styx::frame_period_ns(crate::styx::CAM0_FPS_MILLI);
         let ids = |result: &Value| -> Vec<u64> {
@@ -1976,7 +2235,7 @@ mod tests {
             ..Journal::new()
         };
         journal
-            .answer("board.pipeline.activate", br#"{"name":"sim-apriltag"}"#)
+            .answer("board.pipeline.activate", br#"{"name":"apriltag-live"}"#)
             .unwrap();
         let period = crate::styx::frame_period_ns(crate::styx::CAM0_FPS_MILLI);
         let result = journal.detections_at(40 * period);
@@ -2076,13 +2335,83 @@ mod tests {
                 None => break,
             }
         }
-        assert_eq!(pages, 3);
+        // The real board's 14 entries, two a page.
+        assert_eq!(pages, 7);
         assert_eq!(
             seen,
             catalog_nodes(5)
                 .iter()
                 .map(|n| n["id"].clone())
                 .collect::<Vec<_>>()
+        );
+    }
+
+    /// A patch holds what it is given as a board does, reports it back, and starts the run again; a value out of
+    /// its range leaves the old one, and its preset's plan is what the heatmap reports.
+    #[test]
+    fn a_patch_is_held_and_reported_back() {
+        let mut journal = Journal::new();
+        journal.catalog = catalog_nodes(1);
+        let call = |journal: &mut Journal, name: &str, args: Value| {
+            journal.answer(name, args.to_string().as_bytes())
+        };
+        let started = call(
+            &mut journal,
+            "board.pipeline.activate",
+            json!({ "name": "apriltag-live" }),
+        )
+        .unwrap();
+        let patched = call(
+            &mut journal,
+            "board.pipeline.patch",
+            json!({ "name": "apriltag-live", "family": "tag16h5", "pyramid_level": 3, "tag_size_m": "", "confidence": 0.5 }),
+        )
+        .unwrap();
+        assert_eq!(patched["ok"], true);
+        assert_eq!(patched["family"], "apriltag_16h5");
+        assert_eq!(patched["pyramid_level"], 3);
+        assert_eq!(patched["tag_size_m"], 0.1651);
+        // A value out of its range is refused in the board's words, and nothing changes.
+        let out = call(
+            &mut journal,
+            "board.pipeline.patch",
+            json!({ "name": "apriltag-live", "pyramid_level": 7 }),
+        );
+        assert_eq!(
+            out.unwrap_err(),
+            "`pyramid_level` is a whole number from 0 to 3, not 7"
+        );
+        let out = call(
+            &mut journal,
+            "board.pipeline.patch",
+            json!({ "tag_size_m": -1.0 }),
+        );
+        assert_eq!(
+            out.unwrap_err(),
+            "`tag_size_m` is a size in metres over 0, not -1.0"
+        );
+        assert_eq!(patched["confidence"], 0.5);
+        assert_ne!(patched["run_id"], started["run_id"]);
+        assert!(patched.get("socket").is_none());
+        let list = call(&mut journal, "board.pipeline.list", json!({})).unwrap();
+        assert_eq!(list["active"]["family"], "apriltag_16h5");
+        assert_eq!(list["pipelines"][0]["preset"], "apriltag-live");
+        let heatmap = call(&mut journal, "board.pipeline.heatmap", json!({})).unwrap();
+        assert_eq!(heatmap["run"]["nodes"][2], "AprilTag Pose");
+        assert_eq!(
+            heatmap["run"]["plan_explain"]["nodes"][2]["id"],
+            "eidos:detectors.apriltag_pose"
+        );
+        assert_eq!(heatmap["heatmap"][1]["node_id"], "AprilTag Pose");
+        // Several cameras are refused on any preset but the tag one.
+        let refused = call(
+            &mut journal,
+            "board.pipeline.patch",
+            json!({ "name": "mono-depth-live", "cameras": ["a", "b"] }),
+        );
+        assert_eq!(
+            refused.unwrap_err(),
+            "pipeline mono-depth-live runs on one camera"
         );
     }
 

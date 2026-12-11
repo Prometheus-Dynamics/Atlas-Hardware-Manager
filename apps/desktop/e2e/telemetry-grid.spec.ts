@@ -96,7 +96,7 @@ test("a camera tile boxes its camera's tags, and its toggle hides them and shows
   await expect
     .poll(async () => ((await bridge.call("board.helios.offers", { id })) as { calls: string[] }).calls, SETTLE)
     .toContain("board.pipeline.activate");
-  await bridge.call("board.pipeline.activate", { id, name: "sim-apriltag" });
+  await bridge.call("board.pipeline.activate", { id, name: "apriltag-live" });
   await app.evaluate((boardId) => {
     const tile = { id: "cam-tile", kind: "camera", title: "Front Camera", boardId, sourceKey: "camera", cameraId: "topic:styx.lemnos:cam0.preview:preview", col: 1, row: 1, w: 6, h: 5 };
     localStorage.setItem("atlas.elastic.pages.v3", JSON.stringify([{ id: "p", name: "P", cols: 12, rows: 8, widgets: [tile] }]));

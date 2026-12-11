@@ -20,9 +20,9 @@ test("the 3D field keeps drawing every field tag while an AI pipeline runs", asy
   const ws = app.locator('[data-workspace="pipelines"]');
   await ws.locator("[data-new-pipeline]").click();
   await app.getByRole("button", { name: /AI Image Classification/i }).first().click();
-  await app.getByRole("textbox", { name: "Pipeline Name" }).fill("ml-classify-live");
+  await app.getByRole("textbox", { name: "Pipeline Name" }).fill("ml-classify-2");
   await app.getByRole("button", { name: "Create Pipeline", exact: true }).click();
-  await expect(ws.locator(".pipe-list .pipe-wrap", { hasText: "ml-classify-live" }).first().locator(".state-pill.running")).toBeVisible(SETTLE);
+  await expect(ws.locator(".pipe-list .pipe-wrap", { hasText: "ml-classify-2" }).first().locator(".state-pill.running")).toBeVisible(SETTLE);
 
   await app.locator('[data-ws="results"]').click();
   await app.locator('[data-results-mode="field"]').click();
@@ -40,7 +40,7 @@ test("the 3D field places the robot from the board's own tags, through the camer
     .toContain("board.pipeline.activate");
   const transform = mountTransform({ forward: 0.3, left: 0, up: 0.5, turn: 0, tilt: 0, roll: 0 });
   await bridge.call("board.camera.mount.set", { id, camera: "lemnos:cam0", transform });
-  await bridge.call("board.pipeline.activate", { id, name: "sim-apriltag" });
+  await bridge.call("board.pipeline.activate", { id, name: "apriltag-live" });
   await app.locator("aside.side").getByText(DEMO.running.name, { exact: true }).click();
   await app.locator('[data-ws="results"]').click();
   await expect(app.locator('[data-workspace="field"] [data-loc-status="live"]')).toContainText(/X \d+\.\d+m · Y \d+\.\d+m/, SETTLE);

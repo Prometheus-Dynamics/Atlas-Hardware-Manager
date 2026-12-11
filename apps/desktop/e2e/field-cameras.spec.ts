@@ -29,8 +29,8 @@ async function twoCameras(app: Page, bridge: Bridge, styx: object = {}) {
     const transform = mountTransform({ forward, left: 0, up: 0.5, turn, tilt: 0, roll: 0 });
     await bridge.call("board.camera.mount.set", { id: ID, camera, transform });
   }
-  await bridge.call("board.pipeline.activate", { id: ID, name: "sim-apriltag" });
-  await bridge.call("board.pipeline.activate", { id: ID, name: "sim-color", socket: "/run/styx/cameras/lemnos_cam1-sim.isp1.sock", additive: true });
+  await bridge.call("board.pipeline.activate", { id: ID, name: "apriltag-live" });
+  await bridge.call("board.pipeline.activate", { id: ID, name: "rear-tags", socket: "/run/styx/cameras/lemnos_cam1-sim.isp1.sock", additive: true });
   await app.locator("aside.side").getByText(DEMO.running.name, { exact: true }).click();
   await app.locator('[data-ws="results"]').click();
   const field = app.locator('[data-workspace="field"]');
@@ -116,7 +116,7 @@ test("with a tag pipeline on each camera, the detections list both's and a pipel
   // The front camera's pipeline, while the rear one's results come between: its one tag, never the rear camera's.
   await app.locator('[data-ws="pipelines"]').click();
   const ws = app.locator('[data-workspace="pipelines"]');
-  await ws.locator(".pipe-wrap", { has: app.locator(".pipe-name", { hasText: /^sim-apriltag$/ }) }).locator(".pipe-item").click();
+  await ws.locator(".pipe-wrap", { has: app.locator(".pipe-name", { hasText: /^apriltag-live$/ }) }).locator(".pipe-item").click();
   await expect.poll(() => texts(app, '[data-workspace="pipelines"] [data-out-row]'), SETTLE).toEqual([expect.stringMatching(/^#1 2\.00m/)]);
   await expect(ws.locator("[data-out-row]")).toHaveCount(1);
 });

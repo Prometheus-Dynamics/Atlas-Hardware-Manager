@@ -433,7 +433,7 @@ test("Concurrent multi-pipeline runs AprilTag + AI + Stereo Depth simultaneously
   // 1. Activate AprilTag + AI Classifier concurrently from the left Graphs drawer (or top bar)
   const pipeList = ws.locator(".pipe-list");
   // Add AprilTag, AI Classifier, and Stereo Depth via + New -> Template if not already stored, or activate stored graphs
-  const atRow = pipeList.locator(".pipe-wrap", { hasText: "sim-apriltag" });
+  const atRow = pipeList.locator(".pipe-wrap", { hasText: "apriltag-live" });
   await expect(atRow).toBeVisible(SETTLE);
   await atRow.locator(".pipe-item").click();
   await atRow.getByRole("button", { name: "Activate" }).click();
@@ -445,9 +445,9 @@ test("Concurrent multi-pipeline runs AprilTag + AI + Stereo Depth simultaneously
   // 2. Create & activate an AI Image Classification pipeline concurrently (additive)
   await ws.locator("[data-new-pipeline]").click();
   await app.getByRole("button", { name: /AI Image Classification/i }).first().click();
-  await app.getByRole("textbox", { name: "Pipeline Name" }).fill("ml-classify-live");
+  await app.getByRole("textbox", { name: "Pipeline Name" }).fill("ml-classify-2");
   await app.getByRole("button", { name: "Create Pipeline", exact: true }).click();
-  const mlRow = pipeList.locator(".pipe-wrap", { hasText: "ml-classify-live" }).first();
+  const mlRow = pipeList.locator(".pipe-wrap", { hasText: "ml-classify-2" }).first();
   await expect(mlRow.locator(".state-pill.running")).toBeVisible(SETTLE);
 
   // Both AprilTag & AI Classifier run concurrently: both cards in the left list say so (the one switcher).

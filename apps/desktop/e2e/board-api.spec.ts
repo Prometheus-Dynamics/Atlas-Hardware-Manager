@@ -100,23 +100,25 @@ test("board.pipeline.catalog pages, and the Nodes list holds every page's nodes"
   const ids: string[] = [];
   let after = "";
   for (let pages = 0; ; pages += 1) {
-    expect(pages).toBeLessThan(3);
+    expect(pages).toBeLessThan(8);
     const page = (await bridge.call("board.pipeline.catalog", { id, after })) as Page;
     expect(page.count).toBe(page.nodes.length);
     ids.push(...page.nodes.map((node) => node.id));
     if (page.next === null) break;
     after = page.next;
   }
-  expect(ids).toEqual(["sim.op_01", "sim.op_02", "sim.op_03", "sim.op_04", "sim.op_05"]);
+  // The real board's entries for the nodes its presets use (sim-node pipelines.json, read from Raze #2), two a page.
+  expect(ids).toHaveLength(14);
+  expect(ids).toContain("eidos:detectors.apriltag_pose");
+  expect(ids.at(-1)).toBe("styx.source");
 
   await app.locator("aside.side").getByText(BOARD.name, { exact: true }).click();
   await app.locator('[data-ws="pipelines"]').click();
   await app.getByRole("tab", { name: /^Nodes\b/ }).click();
   const library = app.locator("[data-node-library]");
-  await library.getByPlaceholder(/Search nodes/).fill("Sim operator");
+  await library.getByPlaceholder(/Search nodes/).fill("Source");
   // The last page's node is there: the palette asked after every `next`.
-  await expect(library.locator(".pal-card", { hasText: "Sim operator 5" })).toBeVisible(SETTLE);
-  await expect(library.locator(".pal-card", { hasText: "Sim operator" })).toHaveCount(5);
+  await expect(library.locator(".pal-card", { hasText: /^\s*Source\b/ }).first()).toBeVisible(SETTLE);
 });
 
 // With daedalusd running, the Pipelines page reads the board's answers by helios/api/board.toml's shapes: the
@@ -132,9 +134,9 @@ test("Pipelines lists the board's stored pipelines, and an activated one shows i
     .toContain("board.pipeline.activate");
   await app.locator("aside.side").getByText(BOARD.name, { exact: true }).click();
   await app.locator('[data-ws="pipelines"]').click();
-  const stored = app.locator(".pipe-wrap", { has: app.locator(".pipe-name", { hasText: /^sim-apriltag$/ }) });
+  const stored = app.locator(".pipe-wrap", { has: app.locator(".pipe-name", { hasText: /^apriltag-live$/ }) });
   await expect(stored).toBeVisible(SETTLE);
-  await expect(app.locator(".pipe-wrap", { has: app.locator(".pipe-name", { hasText: /^sim-color$/ }) })).toBeVisible();
+  await expect(app.locator(".pipe-wrap", { has: app.locator(".pipe-name", { hasText: /^mapping-3d-live$/ }) })).toBeVisible();
   await stored.locator(".pipe-item").click();
   await stored.getByRole("button", { name: "Activate" }).click();
   await expect(stored.locator(".state-pill.running")).toBeVisible(SETTLE);
@@ -177,7 +179,7 @@ test("the board page holds still while results go from none to many", async ({ a
   await bridge.call("sim.node", { helios_catalog: 3, styx: true, tags: "cycle:4" });
   await app.locator("aside.side").getByText(BOARD.name, { exact: true }).click();
   await app.locator('[data-ws="pipelines"]').click();
-  const stored = app.locator(".pipe-wrap", { has: app.locator(".pipe-name", { hasText: /^sim-apriltag$/ }) });
+  const stored = app.locator(".pipe-wrap", { has: app.locator(".pipe-name", { hasText: /^apriltag-live$/ }) });
   await expect(stored).toBeVisible(SETTLE);
   await stored.locator(".pipe-item").click();
   const ws = app.locator('[data-workspace="pipelines"]');
@@ -197,7 +199,7 @@ test("the board page holds still while results go from none to many", async ({ a
   // One switcher: the left list. The header names the pipeline and picks nothing.
   await expect(ws.getByRole("combobox", { name: "Active pipeline" })).toHaveCount(0);
   await expect(ws.locator("[data-runs-toggle]")).toHaveCount(0);
-  await expect(ws.locator("[data-pipe-current]")).toHaveText("sim-apriltag");
+  await expect(ws.locator("[data-pipe-current]")).toHaveText("apriltag-live");
   const box = async (selector: string) => {
     const b = await ws.locator(selector).first().boundingBox();
     return b && [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)];
@@ -240,11 +242,11 @@ test("a pipeline is marked running or stopped only on the board's word", async (
   await bridge.call("sim.node", { helios_catalog: 3, styx: true });
   await app.locator('[data-ws="overview"]').click();
   await app.locator('[data-ws="pipelines"]').click();
-  const card = app.locator(".pipe-wrap", { has: app.locator(".pipe-name", { hasText: /^sim-apriltag$/ }) });
+  const card = app.locator(".pipe-wrap", { has: app.locator(".pipe-name", { hasText: /^apriltag-live$/ }) });
   await expect(card).toBeVisible(SETTLE);
   // Nothing runs before the board says so.
   await expect(app.locator(".pipe-list .state-pill.running")).toHaveCount(0);
-  const fault = app.locator('[data-pipe-fault="sim-apriltag"]');
+  const fault = app.locator('[data-pipe-fault="apriltag-live"]');
 
   // Refused: the reason on the card, the card still Stored.
   await bridge.call("sim.node", { pipeline_fault: "refuse" });

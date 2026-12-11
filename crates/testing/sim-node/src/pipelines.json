@@ -1,0 +1,1860 @@
+{
+ "source": "Raze #2 (raze:a317bcbee5226d57, HeliOS dev.1328) read 2026-12-11 over Orion: board.pipeline.catalog (the entries of the nodes below), board.pipeline.heatmap run.plan_explain of mapping-3d-live; apriltag-live's plan is HeliOS build_apriltag_graph_json (d55819d5, no sensors).",
+ "catalog": [
+  {
+   "backends": [
+    "eidos"
+   ],
+   "config": [
+    {
+     "fields": [
+      {
+       "default": "from_calibration",
+       "description": "Where the covariance's calibration uncertainty comes from: from_calibration (the camera's uncertainty, estimated when it has none), or estimated, known, custom (the sigmas below) as an override.",
+       "label": "",
+       "name": "calibration_uncertainty",
+       "optional": false,
+       "type": "eidos:calibration_uncertainty",
+       "unit": ""
+      },
+      {
+       "default": 0.0,
+       "description": "With calibration_uncertainty = custom: the focal lengths' 1-sigma, pixels.",
+       "label": "",
+       "name": "focal_sigma_px",
+       "optional": false,
+       "type": "f64",
+       "unit": ""
+      },
+      {
+       "default": 0.0,
+       "description": "With calibration_uncertainty = custom: the principal point's 1-sigma, pixels.",
+       "label": "",
+       "name": "principal_sigma_px",
+       "optional": false,
+       "type": "f64",
+       "unit": ""
+      },
+      {
+       "default": 0.0,
+       "description": "With calibration_uncertainty = custom: each distortion coefficient's 1-sigma.",
+       "label": "",
+       "name": "distortion_sigma",
+       "optional": false,
+       "type": "f64",
+       "unit": ""
+      }
+     ],
+     "name": "config",
+     "type": "eidos:aruco.multi_tag_pose_config"
+    }
+   ],
+   "description": "",
+   "id": "eidos:aruco.multi_tag_pose",
+   "inputs": [
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "detections",
+     "optional": false,
+     "type": "eidos:detections",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "refined_corners",
+     "optional": true,
+     "type": "eidos:refined_corners",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "known_tags",
+     "optional": false,
+     "type": "eidos:known_tag_poses",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "camera",
+     "optional": true,
+     "type": "eidos:camera_calibration",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "extrinsics",
+     "optional": true,
+     "type": "eidos:camera_extrinsics",
+     "unit": ""
+    }
+   ],
+   "metrics": [],
+   "outputs": [
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "camera_pose",
+     "optional": false,
+     "type": "eidos:multi_tag_pose",
+     "unit": ""
+    }
+   ],
+   "plugin": "eidos",
+   "ports_only": false,
+   "provider": "eidos",
+   "summary": "Camera pose in the reference frame of known ArUco/AprilTag tag poses (pinhole or fisheye lens)",
+   "version": ""
+  },
+  {
+   "backends": [
+    "eidos"
+   ],
+   "config": [
+    {
+     "fields": [
+      {
+       "default": 6,
+       "description": "Every this-many-th posed frame is a keyframe.",
+       "label": "Keyframe interval",
+       "name": "key_every",
+       "optional": false,
+       "type": "u32",
+       "unit": "frames"
+      },
+      {
+       "default": 0.04,
+       "description": "Voxel edge length, metres.",
+       "label": "Voxel size",
+       "name": "voxel_m",
+       "optional": false,
+       "type": "f64",
+       "unit": "m"
+      },
+      {
+       "default": 0.3,
+       "description": "Nearest depth swept, metres.",
+       "label": "Nearest depth",
+       "name": "min_depth_m",
+       "optional": false,
+       "type": "f64",
+       "unit": "m"
+      },
+      {
+       "default": 8.0,
+       "description": "Farthest depth swept, metres.",
+       "label": "Farthest depth",
+       "name": "max_depth_m",
+       "optional": false,
+       "type": "f64",
+       "unit": "m"
+      },
+      {
+       "default": 96,
+       "description": "Depth planes per family, evenly spaced in inverse depth.",
+       "label": "Depth planes",
+       "name": "planes",
+       "optional": false,
+       "type": "u32",
+       "unit": "planes"
+      },
+      {
+       "default": true,
+       "description": "Sweep the plane family along the up axis (a floor).",
+       "label": "Sweep the floor family",
+       "name": "sweep_up",
+       "optional": false,
+       "type": "bool",
+       "unit": ""
+      },
+      {
+       "default": false,
+       "description": "Also sweep the up axis's opposite family (a ceiling): a third more sweep work.",
+       "label": "Sweep the ceiling family",
+       "name": "sweep_opposite",
+       "optional": false,
+       "type": "bool",
+       "unit": ""
+      },
+      {
+       "default": 1.0,
+       "description": "Volume mesh chunk updates per second at most, on the frame timestamps (0: none).",
+       "label": "Mesh rate",
+       "name": "mesh_hz",
+       "optional": false,
+       "type": "f64",
+       "unit": "Hz"
+      },
+      {
+       "default": 0.5,
+       "description": "Depth preview outputs per second at most (0: none).",
+       "label": "Depth preview rate",
+       "name": "depth_hz",
+       "optional": false,
+       "type": "f64",
+       "unit": "Hz"
+      },
+      {
+       "default": 2.0,
+       "description": "Milliseconds of keyframe work and mesh steps per tick, on the shared core (about a quarter of an 8.3 ms frame at 120 fps; 0: whole keyframes in one tick, for a core of its own only).",
+       "label": "Per-tick work budget",
+       "name": "budget_ms",
+       "optional": false,
+       "type": "f64",
+       "unit": "ms"
+      },
+      {
+       "default": 0,
+       "description": "Steps of keyframe work and mesh steps per tick, in place of budget_ms (0: the time budget). The same work every run on any machine; the keyframe cost and spacing count steps. For tests and replays that must not depend on the host's speed.",
+       "label": "Per-tick step budget",
+       "name": "budget_steps",
+       "optional": false,
+       "type": "u32",
+       "unit": "steps"
+      },
+      {
+       "default": 0,
+       "description": "Frame count at which the stream ends (0: never): its keyframes still waiting then take past-only neighbours, and a mesh is emitted.",
+       "label": "Stream end frame",
+       "name": "end_frame",
+       "optional": false,
+       "type": "u32",
+       "unit": "frames"
+      },
+      {
+       "default": "auto",
+       "description": "Where the plane sweep runs: auto, cpu, or gpu. This build has no GPU layer (deferred), so every value runs on the CPU; gpu says cpu_no_gpu_build in timing.backend.",
+       "label": "Compute backend",
+       "name": "backend",
+       "optional": false,
+       "type": "eidos:compute_backend",
+       "unit": ""
+      },
+      {
+       "default": false,
+       "description": "Inactive on next until the GPU layer is re-ported (TODO.md E1): no effect, nothing is measured or turned off.",
+       "label": "GPU auto-off",
+       "name": "gpu_auto_off",
+       "optional": false,
+       "type": "bool",
+       "unit": ""
+      }
+     ],
+     "name": "config",
+     "type": "eidos:dense.config"
+    }
+   ],
+   "description": "",
+   "id": "eidos:dense.map",
+   "inputs": [
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "frame",
+     "optional": false,
+     "type": "styx:frame",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "pose",
+     "optional": false,
+     "type": "eidos:map_pose",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "calibration",
+     "optional": true,
+     "type": "eidos:camera_calibration",
+     "unit": ""
+    }
+   ],
+   "metrics": [
+    {
+     "name": "dense_ns",
+     "unit": "ns"
+    }
+   ],
+   "outputs": [
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "timing",
+     "optional": false,
+     "type": "eidos:dense_timing",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "depth",
+     "optional": true,
+     "type": "eidos:dense_depth",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "mesh_chunk",
+     "optional": true,
+     "type": "eidos:dense_mesh_chunks",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "transforms",
+     "optional": true,
+     "type": "eidos:dense_transforms",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "status",
+     "optional": false,
+     "type": "eidos:dense_status",
+     "unit": ""
+    }
+   ],
+   "plugin": "eidos",
+   "ports_only": false,
+   "provider": "eidos",
+   "summary": "Dense reconstruction: keyframe plane sweeps from the posed frames, fused into a bounded TSDF with a rate-limited mesh",
+   "version": ""
+  },
+  {
+   "backends": [
+    "eidos"
+   ],
+   "config": [
+    {
+     "fields": [
+      {
+       "default": "apriltag_36h11",
+       "description": "Marker family / dictionary (AprilTag 36h11, 16h5, 25h9, 36h10 or ArUco 4x4/5x5/6x6/7x7). Switchable live via patch_const.",
+       "label": "Tag family",
+       "name": "family",
+       "optional": false,
+       "type": "eidos:aruco_dictionary",
+       "unit": ""
+      },
+      {
+       "default": true,
+       "description": "Use TrackedTagDetector with direct relock and lazy level-1 downscale for 120 FPS tracking; false runs untracked full-frame detection every tick.",
+       "label": "Tracked mode",
+       "name": "tracked",
+       "optional": false,
+       "type": "bool",
+       "unit": ""
+      },
+      {
+       "default": 1,
+       "description": "Downscale level for full-frame quad search (0 = full, 1 = half, 2 = quarter).",
+       "label": "Pyramid level",
+       "name": "pyramid_level",
+       "optional": false,
+       "type": "u8",
+       "unit": ""
+      },
+      {
+       "default": 12,
+       "description": "Frames between periodic full-frame searches in tracked mode when discovery_slices < 2.",
+       "label": "Full search interval",
+       "name": "full_search_every",
+       "optional": false,
+       "type": "u32",
+       "unit": ""
+      },
+      {
+       "default": 6,
+       "description": "Horizontal band slices for incremental FOV discovery in tracked mode (0/1 = legacy periodic full-frame search; >=2 spreads discovery evenly across N frames to eliminate P99/MAX frame spikes).",
+       "label": "Discovery slices",
+       "name": "discovery_slices",
+       "optional": false,
+       "type": "u8",
+       "unit": ""
+      },
+      {
+       "default": 1,
+       "description": "BandExecutor worker count (1 = inline single-core; 2..=8 uses a persistent zero-alloc worker pool).",
+       "label": "Worker threads",
+       "name": "threads",
+       "optional": false,
+       "type": "u8",
+       "unit": ""
+      },
+      {
+       "default": 0.1651,
+       "description": "Physical black-square edge length of the tag, in metres (the default, 0.1651 m, is a 6.5 in tag).",
+       "label": "Tag size",
+       "name": "tag_size_m",
+       "optional": false,
+       "type": "f64",
+       "unit": "m"
+      },
+      {
+       "default": 0,
+       "description": "0 uses ultra-fast closed-form f32 IPPE (<1 us/tag); >0 runs f64 Levenberg-Marquardt pose refinement in the distorted image.",
+       "label": "LM refine iterations",
+       "name": "refine_iterations",
+       "optional": false,
+       "type": "u32",
+       "unit": ""
+      },
+      {
+       "default": false,
+       "description": "Compute 6x6 pose covariances (adds overhead; turn on when feeding fusion filters that consume covariance).",
+       "label": "Compute covariance",
+       "name": "compute_covariance",
+       "optional": false,
+       "type": "bool",
+       "unit": ""
+      },
+      {
+       "default": true,
+       "description": "Render annotated preview onto annotated_frame (false passes input frame through zero-copy).",
+       "label": "Draw overlay",
+       "name": "draw_overlay",
+       "optional": false,
+       "type": "bool",
+       "unit": ""
+      },
+      {
+       "default": true,
+       "description": "Draw corner markers and 0..3 corner index labels on annotated_frame.",
+       "label": "Draw corner indices",
+       "name": "draw_corner_indices",
+       "optional": false,
+       "type": "bool",
+       "unit": ""
+      },
+      {
+       "default": true,
+       "description": "Draw #<id> label badges on annotated_frame.",
+       "label": "Draw tag IDs",
+       "name": "draw_tag_ids",
+       "optional": false,
+       "type": "bool",
+       "unit": ""
+      },
+      {
+       "default": true,
+       "description": "Draw 3D X/Y/Z pose axes on annotated_frame when calibrated.",
+       "label": "Draw 3D axes",
+       "name": "draw_axes",
+       "optional": false,
+       "type": "bool",
+       "unit": ""
+      },
+      {
+       "default": 0.08,
+       "description": "Length of the 3D pose axes in metres.",
+       "label": "Axis length",
+       "name": "axis_length_m",
+       "optional": false,
+       "type": "f64",
+       "unit": "m"
+      },
+      {
+       "default": 2,
+       "description": "5x7 bitmap font scale multiplier.",
+       "label": "Label scale",
+       "name": "label_scale",
+       "optional": false,
+       "type": "u32",
+       "unit": ""
+      }
+     ],
+     "name": "config",
+     "type": "eidos:detectors.apriltag_pose_config"
+    }
+   ],
+   "description": "",
+   "id": "eidos:detectors.apriltag_pose",
+   "inputs": [
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "frame",
+     "optional": false,
+     "type": "styx:frame",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "camera",
+     "optional": true,
+     "type": "eidos:camera_calibration",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "known_tags",
+     "optional": true,
+     "type": "eidos:known_tag_poses",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "extrinsics",
+     "optional": true,
+     "type": "eidos:camera_extrinsics",
+     "unit": ""
+    }
+   ],
+   "metrics": [
+    {
+     "name": "detect_ns",
+     "unit": "ns"
+    },
+    {
+     "name": "pose_ns",
+     "unit": "ns"
+    },
+    {
+     "name": "overlay_ns",
+     "unit": "ns"
+    },
+    {
+     "name": "detections",
+     "unit": "count"
+    },
+    {
+     "name": "poses",
+     "unit": "count"
+    }
+   ],
+   "outputs": [
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "annotated_frame",
+     "optional": false,
+     "type": "styx:frame",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "detections",
+     "optional": false,
+     "type": "eidos:detections",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "refined_corners",
+     "optional": false,
+     "type": "eidos:refined_corners",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "poses",
+     "optional": false,
+     "type": "eidos:tag_poses",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "solutions",
+     "optional": false,
+     "type": "eidos:tag_pose_solutions",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "camera_pose",
+     "optional": false,
+     "type": "eidos:multi_tag_pose",
+     "unit": ""
+    }
+   ],
+   "plugin": "eidos",
+   "ports_only": false,
+   "provider": "eidos",
+   "summary": "Unified dropdown-ready AprilTag/ArUco detector, 6-DOF pose estimator, and single-pass annotated preview",
+   "version": ""
+  },
+  {
+   "backends": [
+    "eidos"
+   ],
+   "config": [],
+   "description": "",
+   "id": "eidos:export.apriltag_json",
+   "inputs": [
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "detections",
+     "optional": false,
+     "type": "eidos:detections",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "poses",
+     "optional": true,
+     "type": "eidos:tag_poses",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "camera_pose",
+     "optional": true,
+     "type": "eidos:multi_tag_pose",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "fusion_status",
+     "optional": true,
+     "type": "string",
+     "unit": ""
+    }
+   ],
+   "metrics": [],
+   "outputs": [
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "json",
+     "optional": false,
+     "type": "string",
+     "unit": ""
+    }
+   ],
+   "plugin": "eidos",
+   "ports_only": false,
+   "provider": "eidos",
+   "summary": "Exports AprilTag/ArUco detections, optional 6-DOF poses, and optional multi-tag camera/rig pose as a compact JSON string",
+   "version": ""
+  },
+  {
+   "backends": [
+    "eidos"
+   ],
+   "config": [
+    {
+     "fields": [
+      {
+       "default": 4,
+       "description": "Pixel grid stride when sampling the depth map.",
+       "label": "Stride",
+       "name": "stride",
+       "optional": false,
+       "type": "u32",
+       "unit": "px"
+      },
+      {
+       "default": 1024,
+       "description": "Maximum number of 3D points emitted per JSON message (capped to keep total payload under 64 KiB).",
+       "label": "Max points",
+       "name": "max_points",
+       "optional": false,
+       "type": "u32",
+       "unit": ""
+      },
+      {
+       "default": 0.2,
+       "description": "Near depth bound in metres matching the inverse_depth encoding (0.8 m for dense.map, min_depth_m for depth.stereo).",
+       "label": "Min depth",
+       "name": "min_m",
+       "optional": false,
+       "type": "f64",
+       "unit": "m"
+      },
+      {
+       "default": 6.0,
+       "description": "Far depth bound in metres matching the inverse_depth encoding.",
+       "label": "Max depth",
+       "name": "max_m",
+       "optional": false,
+       "type": "f64",
+       "unit": "m"
+      },
+      {
+       "default": 600.0,
+       "description": "Fallback focal length in pixels when no calibrated camera input is connected.",
+       "label": "Fallback focal length",
+       "name": "focal_px",
+       "optional": false,
+       "type": "f64",
+       "unit": "px"
+      },
+      {
+       "default": true,
+       "description": "Transform camera-frame 3D points into the world/reference frame when a valid pose input is connected.",
+       "label": "World frame",
+       "name": "world_frame",
+       "optional": false,
+       "type": "bool",
+       "unit": ""
+      }
+     ],
+     "name": "config",
+     "type": "eidos:export.depth_json_config"
+    }
+   ],
+   "description": "",
+   "id": "eidos:export.depth_json",
+   "inputs": [
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "depth",
+     "optional": false,
+     "type": "eidos:dense_depth",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "camera",
+     "optional": true,
+     "type": "eidos:camera_calibration",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "pose",
+     "optional": true,
+     "type": "eidos:map_pose",
+     "unit": ""
+    }
+   ],
+   "metrics": [],
+   "outputs": [
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "json",
+     "optional": false,
+     "type": "string",
+     "unit": ""
+    }
+   ],
+   "plugin": "eidos",
+   "ports_only": false,
+   "provider": "eidos",
+   "summary": "Exports dense or stereo depth as a compact downsampled 3D colored point cloud JSON string",
+   "version": ""
+  },
+  {
+   "backends": [
+    "eidos"
+   ],
+   "config": [
+    {
+     "fields": [
+      {
+       "default": 2000,
+       "description": "Maximum number of 3D map points emitted per JSON message (uniformly subsampled when larger).",
+       "label": "Max points",
+       "name": "max_points",
+       "optional": false,
+       "type": "u32",
+       "unit": ""
+      },
+      {
+       "default": 200,
+       "description": "Maximum number of keyframes emitted per JSON message (uniformly subsampled, keeping the latest).",
+       "label": "Max keyframes",
+       "name": "max_keyframes",
+       "optional": false,
+       "type": "u32",
+       "unit": ""
+      }
+     ],
+     "name": "config",
+     "type": "eidos:export.map_json_config"
+    }
+   ],
+   "description": "",
+   "id": "eidos:export.map_json",
+   "inputs": [
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "pose",
+     "optional": false,
+     "type": "eidos:map_pose",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "snapshot",
+     "optional": true,
+     "type": "eidos:map_snapshot",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "delta",
+     "optional": true,
+     "type": "eidos:map_delta",
+     "unit": ""
+    }
+   ],
+   "metrics": [],
+   "outputs": [
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "json",
+     "optional": false,
+     "type": "string",
+     "unit": ""
+    }
+   ],
+   "plugin": "eidos",
+   "ports_only": false,
+   "provider": "eidos",
+   "summary": "Exports live 3D map pose, points, keyframes, and tags as a compact JSON string",
+   "version": ""
+  },
+  {
+   "backends": [
+    "eidos"
+   ],
+   "config": [
+    {
+     "fields": [
+      {
+       "default": 500,
+       "description": "Maximum occlusion coast duration using IMU orientation before reverting to standby.",
+       "label": "Max coast",
+       "name": "max_coast_ms",
+       "optional": false,
+       "type": "u32",
+       "unit": "ms"
+      },
+      {
+       "default": 20.0,
+       "description": "Maximum single-tag roll/pitch disagreement against IMU/gravity before rejecting a flipped visual pose.",
+       "label": "Max tilt error",
+       "name": "max_tilt_err_deg",
+       "optional": false,
+       "type": "f64",
+       "unit": "deg"
+      },
+      {
+       "default": 0.25,
+       "description": "Complementary filter rotational blend toward visual pose (0 = IMU only, 1 = vision only).",
+       "label": "Rotation alpha",
+       "name": "rot_alpha",
+       "optional": false,
+       "type": "f64",
+       "unit": ""
+      },
+      {
+       "default": 0.35,
+       "description": "Exponential smoothing factor for visual translation updates (1 = no smoothing).",
+       "label": "Position alpha",
+       "name": "pos_alpha",
+       "optional": false,
+       "type": "f64",
+       "unit": ""
+      },
+      {
+       "default": true,
+       "description": "Reject single-tag visual poses whose tilt disagrees with IMU/gravity beyond max_tilt_err_deg.",
+       "label": "Reject tag flips",
+       "name": "reject_flips",
+       "optional": false,
+       "type": "bool",
+       "unit": ""
+      }
+     ],
+     "name": "config",
+     "type": "eidos:localization.imu_fuse_config"
+    }
+   ],
+   "description": "",
+   "id": "eidos:localization.imu_fuse",
+   "inputs": [
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "camera_pose",
+     "optional": true,
+     "type": "eidos:multi_tag_pose",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "imu",
+     "optional": true,
+     "type": "lemnos:imu_sample",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "orientation",
+     "optional": true,
+     "type": "lemnos:orientation",
+     "unit": ""
+    }
+   ],
+   "metrics": [],
+   "outputs": [
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "fused_pose",
+     "optional": false,
+     "type": "eidos:multi_tag_pose",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "status",
+     "optional": false,
+     "type": "string",
+     "unit": ""
+    }
+   ],
+   "plugin": "eidos",
+   "ports_only": false,
+   "provider": "eidos",
+   "summary": "Fuses visual multi-tag pose with IMU orientation/accel/gyro for flip rejection, complementary smoothing, and occlusion coasting",
+   "version": ""
+  },
+  {
+   "backends": [
+    "eidos"
+   ],
+   "config": [
+    {
+     "fields": [
+      {
+       "default": 0.1651,
+       "description": "Side of the tags, in metres (the outer black border).",
+       "label": "Tag size",
+       "name": "tag_size_m",
+       "optional": false,
+       "type": "f64",
+       "unit": "m"
+      },
+      {
+       "default": "apriltag_36h11",
+       "description": "Tag family the internal detector looks for (used without detections).",
+       "label": "Tag family",
+       "name": "dictionary",
+       "optional": false,
+       "type": "eidos:aruco_dictionary",
+       "unit": ""
+      },
+      {
+       "default": 250,
+       "description": "Tracked points kept alive; corners are detected to top them up.",
+       "label": "Tracks kept",
+       "name": "target_tracks",
+       "optional": false,
+       "type": "u32",
+       "unit": ""
+      },
+      {
+       "default": 2.0,
+       "description": "Snapshots per second at most, on the frame timestamps (0 for none).",
+       "label": "Snapshot rate",
+       "name": "snapshot_hz",
+       "optional": false,
+       "type": "f64",
+       "unit": "Hz"
+      },
+      {
+       "default": "auto",
+       "description": "Lens model the self-calibration estimates: auto takes the lens of an uncalibrated calibration input (fx or fy 0) as its hint, unless that lens is unknown, and otherwise chooses pinhole or fisheye from the tag views by held-out error; pinhole or fisheye fix it.",
+       "label": "Lens model",
+       "name": "lens_model",
+       "optional": false,
+       "type": "eidos:lens_setting",
+       "unit": ""
+      },
+      {
+       "default": 256,
+       "description": "Deltas the delta log merges since the last snapshot before it truncates (a consumer then takes a snapshot).",
+       "label": "Delta log entries",
+       "name": "delta_log_max_count",
+       "optional": false,
+       "type": "u32",
+       "unit": ""
+      },
+      {
+       "default": 1048576,
+       "description": "Bytes of deltas the delta log merges since the last snapshot before it truncates.",
+       "label": "Delta log size",
+       "name": "delta_log_max_bytes",
+       "optional": false,
+       "type": "u32",
+       "unit": "bytes"
+      },
+      {
+       "default": false,
+       "description": "Refine the camera's intrinsics and lens during the map optimization, from the keyframes chosen by spread (prototype; the calibration input, when connected, is the starting point).",
+       "label": "Self-calibration",
+       "name": "online_calibration",
+       "optional": false,
+       "type": "bool",
+       "unit": ""
+      }
+     ],
+     "name": "config",
+     "type": "eidos:mapping.config"
+    }
+   ],
+   "description": "",
+   "id": "eidos:mapping.live_map",
+   "inputs": [
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "frame",
+     "optional": false,
+     "type": "styx:frame",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "calibration",
+     "optional": true,
+     "type": "eidos:camera_calibration",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "detections",
+     "optional": true,
+     "type": "eidos:detections",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "rejected",
+     "optional": true,
+     "type": "eidos:rejected_markers",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "refined_corners",
+     "optional": true,
+     "type": "eidos:refined_corners",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "extrinsics",
+     "optional": true,
+     "type": "eidos:camera_extrinsics",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "layout",
+     "optional": true,
+     "type": "eidos:known_tag_poses",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "map",
+     "optional": true,
+     "type": "eidos:bytes",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "save",
+     "optional": true,
+     "type": "bool",
+     "unit": ""
+    }
+   ],
+   "metrics": [],
+   "outputs": [
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "pose",
+     "optional": false,
+     "type": "eidos:map_pose",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "delta",
+     "optional": false,
+     "type": "eidos:map_delta",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "snapshot",
+     "optional": true,
+     "type": "eidos:map_snapshot",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "timing",
+     "optional": false,
+     "type": "eidos:map_timing",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "delta_log",
+     "optional": false,
+     "type": "eidos:map_delta_log",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "saved_map",
+     "optional": true,
+     "type": "eidos:bytes",
+     "unit": ""
+    },
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "trajectory",
+     "optional": false,
+     "type": "eidos:map_trajectory",
+     "unit": ""
+    }
+   ],
+   "plugin": "eidos",
+   "ports_only": false,
+   "provider": "eidos",
+   "summary": "Live mapper: camera pose and a growing map from tags and features, with per-tick deltas and rate-limited snapshots",
+   "version": ""
+  },
+  {
+   "backends": [
+    "eidos"
+   ],
+   "config": [],
+   "description": "",
+   "id": "eidos_copy:detections",
+   "inputs": [
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "value",
+     "optional": false,
+     "type": "eidos:detections",
+     "unit": ""
+    }
+   ],
+   "metrics": [],
+   "outputs": [
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "value",
+     "optional": false,
+     "type": "eidos:detections",
+     "unit": ""
+    }
+   ],
+   "plugin": "eidos",
+   "ports_only": false,
+   "provider": "eidos",
+   "summary": "",
+   "version": ""
+  },
+  {
+   "backends": [
+    "eidos"
+   ],
+   "config": [],
+   "description": "",
+   "id": "eidos_copy:map_pose",
+   "inputs": [
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "value",
+     "optional": false,
+     "type": "eidos:map_pose",
+     "unit": ""
+    }
+   ],
+   "metrics": [],
+   "outputs": [
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "value",
+     "optional": false,
+     "type": "eidos:map_pose",
+     "unit": ""
+    }
+   ],
+   "plugin": "eidos",
+   "ports_only": false,
+   "provider": "eidos",
+   "summary": "",
+   "version": ""
+  },
+  {
+   "backends": [
+    "eidos"
+   ],
+   "config": [],
+   "description": "",
+   "id": "eidos_copy:refined_corners",
+   "inputs": [
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "value",
+     "optional": false,
+     "type": "eidos:refined_corners",
+     "unit": ""
+    }
+   ],
+   "metrics": [],
+   "outputs": [
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "value",
+     "optional": false,
+     "type": "eidos:refined_corners",
+     "unit": ""
+    }
+   ],
+   "plugin": "eidos",
+   "ports_only": false,
+   "provider": "eidos",
+   "summary": "",
+   "version": ""
+  },
+  {
+   "backends": [
+    "lemnos-daedalus-source"
+   ],
+   "config": [
+    {
+     "fields": [
+      {
+       "default": "/run/lemnos/lemnosd.sock",
+       "description": "Path to the lemnosd Unix socket",
+       "label": "",
+       "name": "socket",
+       "optional": false,
+       "type": "string",
+       "unit": ""
+      },
+      {
+       "default": "imu",
+       "description": "Device id on lemnosd",
+       "label": "",
+       "name": "device",
+       "optional": false,
+       "type": "string",
+       "unit": ""
+      }
+     ],
+     "name": "config",
+     "type": "lemnos:imu_config"
+    }
+   ],
+   "description": "",
+   "id": "lemnos.imu",
+   "inputs": [],
+   "metrics": [
+    {
+     "name": "valid",
+     "unit": "count"
+    }
+   ],
+   "outputs": [
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "sample",
+     "optional": false,
+     "type": "lemnos:imu_sample",
+     "unit": ""
+    }
+   ],
+   "plugin": "lemnos-daedalus-source",
+   "ports_only": false,
+   "provider": "lemnos-daedalus-source",
+   "summary": "Read latest 6-axis IMU sample from lemnosd without blocking",
+   "version": ""
+  },
+  {
+   "backends": [
+    "lemnos-daedalus-source"
+   ],
+   "config": [
+    {
+     "fields": [
+      {
+       "default": "/run/lemnos/lemnosd.sock",
+       "description": "Path to the lemnosd Unix socket",
+       "label": "",
+       "name": "socket",
+       "optional": false,
+       "type": "string",
+       "unit": ""
+      },
+      {
+       "default": "orientation",
+       "description": "Device id on lemnosd",
+       "label": "",
+       "name": "device",
+       "optional": false,
+       "type": "string",
+       "unit": ""
+      }
+     ],
+     "name": "config",
+     "type": "lemnos:orientation_config"
+    }
+   ],
+   "description": "",
+   "id": "lemnos.orientation",
+   "inputs": [],
+   "metrics": [
+    {
+     "name": "valid",
+     "unit": "count"
+    }
+   ],
+   "outputs": [
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "sample",
+     "optional": false,
+     "type": "lemnos:orientation",
+     "unit": ""
+    }
+   ],
+   "plugin": "lemnos-daedalus-source",
+   "ports_only": false,
+   "provider": "lemnos-daedalus-source",
+   "summary": "Read latest fused orientation from lemnosd without blocking",
+   "version": ""
+  },
+  {
+   "backends": [
+    "styx-daedalus-source"
+   ],
+   "config": [
+    {
+     "fields": [
+      {
+       "default": "",
+       "description": "Path to the primary Styx frame socket (e.g. isp0 or raw)",
+       "label": "",
+       "name": "socket",
+       "optional": false,
+       "type": "string",
+       "unit": ""
+      },
+      {
+       "default": "",
+       "description": "Optional path to the companion isp1 frame socket for paired delivery",
+       "label": "",
+       "name": "second_socket",
+       "optional": false,
+       "type": "string",
+       "unit": ""
+      },
+      {
+       "default": true,
+       "description": "Deliver newest frame (true) or every queued frame in order (false)",
+       "label": "",
+       "name": "latest",
+       "optional": false,
+       "type": "bool",
+       "unit": ""
+      },
+      {
+       "default": 16,
+       "description": "Max ring doorbell wait when no frame is ready (0 = the default, 16)",
+       "label": "",
+       "name": "wait_ms",
+       "optional": false,
+       "type": "u64",
+       "unit": "ms"
+      }
+     ],
+     "name": "config",
+     "type": "styx:source_config"
+    }
+   ],
+   "description": "",
+   "id": "styx.source",
+   "inputs": [],
+   "metrics": [
+    {
+     "name": "delivered",
+     "unit": "count"
+    },
+    {
+     "name": "paired",
+     "unit": "count"
+    },
+    {
+     "name": "second_missing",
+     "unit": "count"
+    },
+    {
+     "name": "reconnects",
+     "unit": "count"
+    }
+   ],
+   "outputs": [
+    {
+     "default": null,
+     "description": "",
+     "label": "",
+     "name": "frame",
+     "optional": true,
+     "type": "styx:frame",
+     "unit": ""
+    }
+   ],
+   "plugin": "styx-daedalus-source",
+   "ports_only": false,
+   "provider": "styx-daedalus-source",
+   "summary": "Read frames from a Styx camera socket with zero copies",
+   "version": ""
+  }
+ ],
+ "plans": {
+  "apriltag-live": {
+   "nodes": [
+    {
+     "id": "host",
+     "node": 0
+    },
+    {
+     "id": "styx.source",
+     "node": 1
+    },
+    {
+     "id": "eidos:detectors.apriltag_pose",
+     "node": 2
+    },
+    {
+     "id": "eidos:aruco.multi_tag_pose",
+     "node": 3
+    },
+    {
+     "id": "eidos:export.apriltag_json",
+     "node": 4
+    }
+   ],
+   "labels": [
+    "host#0",
+    "Camera Input",
+    "AprilTag Pose",
+    "Multi-Tag Localization",
+    "AprilTag JSON"
+   ],
+   "edges": [
+    {
+     "from_node": 1,
+     "from_port": "frame",
+     "to_node": 2,
+     "to_port": "frame"
+    },
+    {
+     "from_node": 2,
+     "from_port": "detections",
+     "to_node": 3,
+     "to_port": "detections"
+    },
+    {
+     "from_node": 2,
+     "from_port": "refined_corners",
+     "to_node": 3,
+     "to_port": "refined_corners"
+    },
+    {
+     "from_node": 2,
+     "from_port": "detections",
+     "to_node": 4,
+     "to_port": "detections"
+    },
+    {
+     "from_node": 2,
+     "from_port": "poses",
+     "to_node": 4,
+     "to_port": "poses"
+    },
+    {
+     "from_node": 3,
+     "from_port": "camera_pose",
+     "to_node": 4,
+     "to_port": "camera_pose"
+    },
+    {
+     "from_node": 4,
+     "from_port": "json",
+     "to_node": 0,
+     "to_port": "apriltag_json"
+    }
+   ],
+   "ports": [
+    {
+     "input": false,
+     "name": "apriltag_json",
+     "type": "string"
+    }
+   ]
+  },
+  "mapping-3d-live": {
+   "nodes": [
+    {
+     "id": "host",
+     "node": 0
+    },
+    {
+     "id": "styx.source",
+     "node": 1
+    },
+    {
+     "id": "eidos:detectors.apriltag_pose",
+     "node": 2
+    },
+    {
+     "id": "eidos:aruco.multi_tag_pose",
+     "node": 3
+    },
+    {
+     "id": "eidos:mapping.live_map",
+     "node": 4
+    },
+    {
+     "id": "eidos:dense.map",
+     "node": 5
+    },
+    {
+     "id": "eidos:export.apriltag_json",
+     "node": 6
+    },
+    {
+     "id": "eidos:export.map_json",
+     "node": 7
+    },
+    {
+     "id": "eidos:export.depth_json",
+     "node": 8
+    },
+    {
+     "id": "lemnos.imu",
+     "node": 9
+    },
+    {
+     "id": "lemnos.orientation",
+     "node": 10
+    },
+    {
+     "id": "eidos:localization.imu_fuse",
+     "node": 11
+    },
+    {
+     "id": "eidos_copy:detections",
+     "node": 12
+    },
+    {
+     "id": "eidos_copy:refined_corners",
+     "node": 13
+    },
+    {
+     "id": "eidos_copy:map_pose",
+     "node": 14
+    }
+   ],
+   "labels": [
+    "host#0",
+    "Camera Input",
+    "AprilTag Pose",
+    "Multi-Tag Localization",
+    "Live 3D Mapper",
+    "Dense Depth Map",
+    "AprilTag JSON",
+    "3D Map JSON",
+    "Depth Cloud JSON",
+    "IMU Sensor",
+    "IMU Orientation",
+    "IMU Pose Fusion",
+    "eidos_copy:detections#0",
+    "eidos_copy:refined_corners#0",
+    "eidos_copy:map_pose#0"
+   ],
+   "edges": [
+    {
+     "from_node": 1,
+     "from_port": "frame",
+     "to_node": 2,
+     "to_port": "frame"
+    },
+    {
+     "from_node": 1,
+     "from_port": "frame",
+     "to_node": 4,
+     "to_port": "frame"
+    },
+    {
+     "from_node": 1,
+     "from_port": "frame",
+     "to_node": 5,
+     "to_port": "frame"
+    },
+    {
+     "from_node": 2,
+     "from_port": "detections",
+     "to_node": 3,
+     "to_port": "detections"
+    },
+    {
+     "from_node": 2,
+     "from_port": "refined_corners",
+     "to_node": 3,
+     "to_port": "refined_corners"
+    },
+    {
+     "from_node": 2,
+     "from_port": "detections",
+     "to_node": 4,
+     "to_port": "detections"
+    },
+    {
+     "from_node": 2,
+     "from_port": "refined_corners",
+     "to_node": 4,
+     "to_port": "refined_corners"
+    },
+    {
+     "from_node": 2,
+     "from_port": "detections",
+     "to_node": 6,
+     "to_port": "detections"
+    },
+    {
+     "from_node": 2,
+     "from_port": "poses",
+     "to_node": 6,
+     "to_port": "poses"
+    },
+    {
+     "from_node": 4,
+     "from_port": "pose",
+     "to_node": 5,
+     "to_port": "pose"
+    },
+    {
+     "from_node": 4,
+     "from_port": "pose",
+     "to_node": 7,
+     "to_port": "pose"
+    },
+    {
+     "from_node": 4,
+     "from_port": "snapshot",
+     "to_node": 7,
+     "to_port": "snapshot"
+    },
+    {
+     "from_node": 4,
+     "from_port": "delta",
+     "to_node": 7,
+     "to_port": "delta"
+    },
+    {
+     "from_node": 4,
+     "from_port": "pose",
+     "to_node": 8,
+     "to_port": "pose"
+    },
+    {
+     "from_node": 5,
+     "from_port": "depth",
+     "to_node": 8,
+     "to_port": "depth"
+    },
+    {
+     "from_node": 6,
+     "from_port": "json",
+     "to_node": 0,
+     "to_port": "apriltag_json"
+    },
+    {
+     "from_node": 7,
+     "from_port": "json",
+     "to_node": 0,
+     "to_port": "map_json"
+    },
+    {
+     "from_node": 8,
+     "from_port": "json",
+     "to_node": 0,
+     "to_port": "depth_json"
+    },
+    {
+     "from_node": 3,
+     "from_port": "camera_pose",
+     "to_node": 11,
+     "to_port": "camera_pose"
+    },
+    {
+     "from_node": 9,
+     "from_port": "sample",
+     "to_node": 11,
+     "to_port": "imu"
+    },
+    {
+     "from_node": 10,
+     "from_port": "sample",
+     "to_node": 11,
+     "to_port": "orientation"
+    },
+    {
+     "from_node": 11,
+     "from_port": "fused_pose",
+     "to_node": 6,
+     "to_port": "camera_pose"
+    },
+    {
+     "from_node": 11,
+     "from_port": "status",
+     "to_node": 6,
+     "to_port": "fusion_status"
+    }
+   ],
+   "ports": [
+    {
+     "input": false,
+     "name": "apriltag_json",
+     "type": "string"
+    },
+    {
+     "input": false,
+     "name": "depth_json",
+     "type": "string"
+    },
+    {
+     "input": false,
+     "name": "map_json",
+     "type": "string"
+    }
+   ]
+  }
+ }
+}
