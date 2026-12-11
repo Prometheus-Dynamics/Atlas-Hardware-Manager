@@ -6,14 +6,6 @@ import {
   srgbToLinear,
 } from "../src/lib/vision/meshRecon";
 
-function encodeInvDepthByte(distM: number, minM: number, maxM: number): number {
-  const far = 1 / maxM;
-  const near = 1 / minM;
-  const inv = 1 / distM;
-  const norm = Math.max(0, Math.min(1, (inv - far) / (near - far)));
-  return Math.max(1, Math.min(255, Math.round(1 + norm * 254)));
-}
-
 test("VoxelMapAccumulator deduplicates points into 4cm voxels and averages smoothly", () => {
   const acc = new VoxelMapAccumulator(1000, 0.04);
   const pos = new Float32Array([
@@ -34,20 +26,18 @@ test("VoxelMapAccumulator deduplicates points into 4cm voxels and averages smoot
 test("ProgressiveMeshAccumulator triangulates smooth depth patches and skips >0.12m discontinuities", () => {
   const gw = 6;
   const gh = 4;
-  const bytes = new Uint8Array(gw * gh);
-  const nearB = encodeInvDepthByte(1.5, 0.2, 6.0);
-  const farB = encodeInvDepthByte(3.2, 0.2, 6.0);
+  const mm = new Uint16Array(gw * gh);
   // Left half at 1.5 m, right half at 3.2 m (1.7 m jump across column 2->3 must NOT bridge!)
   for (let y = 0; y < gh; y++) {
     for (let x = 0; x < gw; x++) {
-      bytes[y * gw + x] = x < 3 ? nearB : farB;
+      mm[y * gw + x] = x < 3 ? 1500 : 3200;
     }
   }
 
   const mesh = new ProgressiveMeshAccumulator(4000);
   const tris = mesh.ingestDepthGrid(
     {
-      gridBytes: bytes,
+      gridMm: mm,
       gridW: gw,
       gridH: gh,
       width: 600,
@@ -56,8 +46,6 @@ test("ProgressiveMeshAccumulator triangulates smooth depth patches and skips >0.
       fy: 420,
       cx: 300,
       cy: 200,
-      minM: 0.2,
-      maxM: 6.0,
       nearClipM: 0.2,
       farClipM: 6.0,
       coordFrame: "optical",

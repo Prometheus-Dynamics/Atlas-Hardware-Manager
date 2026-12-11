@@ -47,7 +47,7 @@ export const ATLAS_PAGES: DocPage[] = [
   </div>
   <div class="pd-card">
     <h4>Results <span class="pd-tag">3D &amp; Detections</span></h4>
-    <p>Unified output workspace (<code>3D Field &amp; Localization | 3D Depth | Split | Detections</code>) with keep-alive demand-driven 3D rendering, Field/Robot/Tag/Camera POV views, dense <code>200×150</code> (<code>30,000</code>-point) <code>grid_b64</code> depth unprojection into reusable WebGL ring buffers (up to <code>150,000</code> accumulated points), and <code>.ply</code> export.</p>
+    <p>Unified output workspace (<code>3D Field &amp; Localization | 3D Depth | Split | Detections</code>) with keep-alive demand-driven 3D rendering, Field/Robot/Tag/Camera POV views, dense <code>144×108</code> (<code>15,552</code>-point) <code>grid_b64</code> depth unprojection into reusable WebGL ring buffers (up to <code>150,000</code> accumulated points), and <code>.ply</code> export.</p>
   </div>
   <div class="pd-card">
     <h4>Calibration <span class="pd-tag">ChArUco</span></h4>
@@ -944,7 +944,7 @@ curl -s http://raze-front.local:5800/api/models | jq .`,
     id: "atlas-localization",
     section: "atlas",
     title: "Results: 3D Field, Depth & Detections Studio",
-    lead: "Unified Results workspace (3D Field & Localization | 3D Depth | Split | Detections) with keep-alive demand-driven WebGL rendering, WPILib FLU geometry, dense 200×150 (30,000-point) grid_b64 unprojection into reusable 150,000-point WebGL ring buffers, and ASCII PLY export.",
+    lead: "Unified Results workspace (3D Field & Localization | 3D Depth | Split | Detections) with keep-alive demand-driven WebGL rendering, WPILib FLU geometry, dense 144×108 (15,552-point) grid_b64 unprojection into reusable 150,000-point WebGL ring buffers, and ASCII PLY export.",
     keywords: [
       "results",
       "localization",
@@ -1174,11 +1174,11 @@ public final class VisionFusion {
       },
       {
         id: "depth-3d-studio",
-        heading: "Results → 3D Depth: Dense 200×150 grid_b64 Unprojection, Stereo Physics & PLY Export",
+        heading: "Results → 3D Depth: Dense 144×108 grid_b64 Unprojection, Stereo Physics & PLY Export",
         html: `
 <p>Switch to <strong>Results → 3D Depth</strong> (or <strong>Results → Split</strong>) to inspect stereo depth, monocular depth, and 3D feature reconstruction live from Eidos <code>export.depth_json</code> and <code>export.map_json</code> payloads. <strong>3D Depth</strong> opens in <strong>Depth Overlay</strong> by default — hover over any pixel for an instant metric distance reading, drag the <strong>Overlay Blend</strong> slider (default <code>55%</code>), switch colormaps (<strong>Turbo / Inferno / Magma / Grayscale</strong>), toggle <strong>Split View</strong> or <strong>3D Point Cloud</strong>, and click <strong>Export .PLY</strong> to download a colorized metric point cloud.</p>
-<h3>1. Dense <code>200×150</code> (<code>30,000</code>-Point) <code>grid_b64</code> Unprojection &amp; Reusable WebGL Ring Buffers</h3>
-<p>Rather than transmitting verbose JSON XYZ arrays for dense scenes, Eidos streams compact inverse-depth <code>grid_b64</code> grids up to <strong><code>200×150</code> (<code>30,000</code> points/frame)</strong> alongside camera intrinsics (<code>fx</code>, <code>fy</code>, <code>cx</code>, <code>cy</code>) and an optional SE(3) <code>world_from_cam</code> pose transform:</p>
+<h3>1. Dense <code>144×108</code> (<code>15,552</code>-Point) <code>grid_b64</code> Unprojection &amp; Reusable WebGL Ring Buffers</h3>
+<p>Rather than transmitting verbose JSON XYZ arrays for dense scenes, Eidos streams compact <code>grid_b64</code> grids of millimetres (u16 per cell, 0 for none, as far as 65.5 m) up to <strong><code>144×108</code> (<code>15,552</code> points/frame)</strong> alongside camera intrinsics (<code>fx</code>, <code>fy</code>, <code>cx</code>, <code>cy</code>) and an optional SE(3) <code>world_from_cam</code> pose transform:</p>
 <ul>
   <li><strong>Zero-Alloc Client-Side Unprojection:</strong> <code>unprojectDepthGridInto()</code> decodes <code>grid_b64</code> directly into pre-allocated typed arrays, back-projects each valid pixel via pinhole intrinsics <code>(u - cx) · Z / fx</code>, <code>(v - cy) · Z / fy</code>, applies optional <code>world_from_cam</code> placement, and transforms into the Y-up WebGL viewport with zero per-frame heap allocations.</li>
   <li><strong>Reusable <code>150,000</code>-Point WebGL Ring Buffer:</strong> Unprojected frames stream straight into fixed-capacity GPU ring buffers holding up to <strong><code>150,000</code> accumulated points</strong> across <code>Live / 10f / 25f / 60f</code> temporal history without reallocating Three.js geometries. Combined with keep-alive demand-driven rendering, the 3D scene stays responsive at high depth rates while dropping to <code>0%</code> GPU usage when idle or hidden.</li>

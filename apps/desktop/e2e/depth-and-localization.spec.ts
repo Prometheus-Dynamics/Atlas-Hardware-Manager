@@ -11,7 +11,7 @@ import {
   decodeDepthGridB64,
   detectPayloadFrame,
   fluToDepthThree,
-  inverseDepthByteToMeters,
+  depthMmToMeters,
   opticalQuatToThree,
   opticalToThree,
   sampleColormapRgb,
@@ -40,14 +40,17 @@ test("depthMath converts Eidos optical and FLU points/poses, decodes depth grids
   expect(fov).toBeLessThan(69);
   expect(verticalFovDegFromIntrinsics(undefined, undefined, 68)).toBe(68);
 
-  // Depth grid decoding + inverse-depth metric conversion
-  const b64 = Buffer.from([0, 1, 128, 255]).toString("base64");
-  const decoded = decodeDepthGridB64(b64, 4);
+  // Depth grid decoding: u16 little-endian millimetres, 0 = none, as far as 65.535 m
+  const cells = [0, 1, 1500, 9000, 65535];
+  const b64 = Buffer.from(new Uint8Array(new Uint16Array(cells).buffer)).toString("base64");
+  const decoded = decodeDepthGridB64(b64, cells.length);
   expect(decoded).not.toBeNull();
-  expect(Array.from(decoded!)).toEqual([0, 1, 128, 255]);
-  expect(inverseDepthByteToMeters(0, 0.2, 6.0)).toBeNull();
-  expect(inverseDepthByteToMeters(255, 0.2, 6.0)).toBeCloseTo(0.2, 3);
-  expect(inverseDepthByteToMeters(1, 0.2, 6.0)).toBeCloseTo(6.0, 3);
+  expect(Array.from(decoded!)).toEqual(cells);
+  // Little-endian whatever the host: low byte first.
+  expect(Array.from(decodeDepthGridB64(Buffer.from([0x34, 0x12]).toString("base64"))!)).toEqual([0x1234]);
+  expect(depthMmToMeters(0)).toBeNull();
+  expect(depthMmToMeters(1500)).toBe(1.5);
+  expect(depthMmToMeters(65535)).toBeCloseTo(65.535, 6);
 
   // Scientific colormaps return valid 0..1 RGB triples
   for (const cm of ["turbo", "inferno", "magma", "grayscale"] as const) {
@@ -81,12 +84,13 @@ test("depthMath converts Eidos optical and FLU points/poses, decodes depth grids
   expect(ply).toContain("0.1000 0.2000 -1.5000 255 128 0");
   expect(ply).toContain("-0.3000 0.4000 -2.2000 0 128 255");
 
-  // Dense 200x150 (30,000-point) grid_b64 unprojection with intrinsics + world_from_cam (12 floats)
-  const gw = 200;
-  const gh = 150;
-  const denseBytes = new Uint8Array(gw * gh);
-  denseBytes.fill(128);
-  const denseB64 = Buffer.from(denseBytes).toString("base64");
+  // The largest grid (144x108, 15,552 points) unprojected with intrinsics + world_from_cam (12 floats), at a depth
+  // past the old 6 m range: nothing is clipped unless asked.
+  const gw = 144;
+  const gh = 108;
+  const denseMm = new Uint16Array(gw * gh);
+  denseMm.fill(12_345);
+  const denseB64 = Buffer.from(new Uint8Array(denseMm.buffer)).toString("base64");
   const densePos = new Float32Array(gw * gh * 3);
   const denseCol = new Float32Array(gw * gh * 3);
   const denseDist = new Float32Array(gw * gh);
@@ -101,8 +105,6 @@ test("depthMath converts Eidos optical and FLU points/poses, decodes depth grids
       fy: 500,
       cx: 320,
       cy: 240,
-      minM: 0.2,
-      maxM: 6.0,
       worldFromCam: [1, 0, 0, 1.5, 0, 1, 0, -0.5, 0, 0, 1, 2.0],
       coordFrame: "optical",
     },
@@ -111,9 +113,9 @@ test("depthMath converts Eidos optical and FLU points/poses, decodes depth grids
     denseDist,
   );
   expect(written).toBe(gw * gh);
-  // Center-ish pixel (gx=100, gy=75) -> optical z ~ inverseDepthByteToMeters(128, 0.2, 6.0), translated by (+1.5, -0.5, +2.0)
-  const expectedZ = inverseDepthByteToMeters(128, 0.2, 6.0)!;
-  const centerIdx = 75 * gw + 100;
+  // Center-ish pixel (gx=72, gy=54) -> optical z 12.345 m, translated by (+1.5, -0.5, +2.0)
+  const expectedZ = 12.345;
+  const centerIdx = 54 * gw + 72;
   expect(denseDist[centerIdx]).toBeCloseTo(expectedZ, 3);
   // opticalToThree(wx, wy, wz) -> [wx, -wy, -wz] where wz = expectedZ + 2.0
   expect(densePos[centerIdx * 3 + 2]).toBeCloseTo(-(expectedZ + 2.0), 2);
@@ -151,26 +153,24 @@ test("depthMath converts Eidos optical and FLU points/poses, decodes depth grids
   expect(camerasMatch("lemnos_cam0-sensor.isp1", "lemnos_cam1-sensor.isp1")).toBe(false);
 });
 
-// The user saw the 2D depth preview and the 3D cloud disagree. Both now read one table per byte: every pixel the
-// overlay shows is a point in the cloud and the reverse, in the same colour (the cloud's float colour is the overlay's
-// byte / 255), under the same near/far clip, and the cloud point sits on that pixel's ray at that byte's depth.
+// The user saw the 2D depth preview and the 3D cloud disagree. Both read each cell through one function: every pixel
+// the overlay shows is a point in the cloud and the reverse, in the same colour (the cloud's float colour is the
+// overlay's byte / 255), under the same near/far clip, and the cloud point sits on that pixel's ray at its depth.
 test("the 2D Depth Overlay and the 3D cloud keep the same pixels in the same colours under one clip", () => {
   const W = 40;
   const H = 30;
-  const minM = 0.2;
-  const maxM = 6;
   const near = 0.5;
   const far = 4;
-  const bytes = new Uint8Array(W * H);
-  for (let i = 0; i < bytes.length; i++) bytes[i] = i % 11 === 0 ? 0 : (i * 37) % 256;
+  const mm = new Uint16Array(W * H);
+  for (let i = 0; i < mm.length; i++) mm[i] = i % 11 === 0 ? 0 : (i * 373) % 6000;
   for (const colormap of ["turbo", "inferno"] as const) {
     const rgba = new Uint8ClampedArray(W * H * 4);
-    colorizeDepthGridInto(bytes, W * H, minM, maxM, near, far, colormap, rgba);
+    colorizeDepthGridInto(mm, W * H, near, far, colormap, rgba);
     const pos = new Float32Array(W * H * 3);
     const col = new Float32Array(W * H * 3);
     const dist = new Float32Array(W * H);
     const n = unprojectDepthGridInto(
-      { gridBytes: bytes, gridW: W, gridH: H, width: W, height: H, fx: 30, fy: 30, cx: W / 2, cy: H / 2, minM, maxM, minClipM: near, maxClipM: far, colormap },
+      { gridMm: mm, gridW: W, gridH: H, width: W, height: H, fx: 30, fy: 30, cx: W / 2, cy: H / 2, minClipM: near, maxClipM: far, colormap },
       pos,
       col,
       dist,
@@ -180,7 +180,7 @@ test("the 2D Depth Overlay and the 3D cloud keep the same pixels in the same col
     for (let i = 0; i < W * H; i++) {
       if (rgba[i * 4 + 3] === 0) continue;
       shown++;
-      const z = inverseDepthByteToMeters(bytes[i]!, minM, maxM)!;
+      const z = depthMmToMeters(mm[i]!)!;
       expect(z).toBeGreaterThanOrEqual(near);
       expect(z).toBeLessThanOrEqual(far);
       // The cloud's k-th point is this pixel (points come in pixel order).
@@ -487,5 +487,35 @@ test("Concurrent multi-pipeline runs AprilTag + AI + Stereo Depth simultaneously
   const paneBg = await app.locator("[data-depth-overlay-pane]").evaluate((el) => getComputedStyle(el).backgroundColor);
   expect(paneBg).toBe("rgb(11, 14, 20)");
 
+  expect(errors).toEqual([]);
+});
+
+// The depth grid is in millimetres now (as far as 65.535 m): the clip opens on the depths the board sees, their 1st to
+// 99th percentile (the simulated bowl: 0.8 m in the middle to 9 m at the edges, a fifth of it at 9 m, so 1.7 m to 9 m,
+// past the old 6 m opening), the Far Depth Clip goes to what a cell can say, and once the user has set it, later
+// frames leave it alone.
+test("3D Depth's clip opens on the board's own depths and reaches as far as a depth cell can say", async ({ app, bridge }) => {
+  const errors: string[] = [];
+  app.on("pageerror", (e) => errors.push(e.message));
+  await demoSettled(app);
+  await bridge.call("sim.node", { helios_catalog: 3, styx: true });
+  await app.locator("aside.side").getByText(DEMO.running.name, { exact: true }).click();
+  await app.locator('[data-ws="results"]').click();
+  await app.locator('[data-results-mode="depth"]').click();
+  const depth = app.locator('[data-workspace="depth3d"]');
+  await depth.locator('[data-depth-preset="mapping-3d-live"]').click();
+  const reading = (what: string) => async () =>
+    Number.parseFloat((await depth.locator(`label.dd-field:has([data-depth-${what}]) .mono`).textContent()) ?? "");
+  await expect.poll(reading("far"), SETTLE).toBeGreaterThan(8.5);
+  expect(await reading("far")()).toBeLessThanOrEqual(9.1);
+  expect(await reading("near")()).toBeGreaterThanOrEqual(1.5);
+  expect(await reading("near")()).toBeLessThan(1.9);
+
+  const far = depth.locator("[data-depth-far]");
+  await far.focus();
+  await app.keyboard.press("End");
+  await expect.poll(reading("far"), SETTLE).toBeGreaterThan(65);
+  await app.waitForTimeout(1500);
+  expect(await reading("far")()).toBeGreaterThan(65);
   expect(errors).toEqual([]);
 });

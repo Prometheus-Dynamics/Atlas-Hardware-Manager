@@ -850,15 +850,20 @@ impl Journal {
             g.contains("depth") || g.contains("mapping")
         });
         if has_depth {
-            // Simple 16x12 deterministic inverse-depth gradient (byte 0 on edges = transparent invalid pixels)
-            let (gw, gh) = (16usize, 12usize);
-            let mut grid = vec![0u8; gw * gh];
-            for y in 1..gh - 1 {
-                for x in 1..gw - 1 {
+            // Eidos's depth grid (f9fc85d6): at most 144 a side, the frame's aspect, each cell u16 little-endian
+            // millimetres and 0 for none (the border here). A bowl, 0.8 m in the middle to 9 m at the edges.
+            let gw = 144usize;
+            let gh =
+                ((gw * height as usize + width as usize / 2) / width.max(1) as usize).clamp(2, 108);
+            let mut grid = Vec::with_capacity(gw * gh * 2);
+            for y in 0..gh {
+                for x in 0..gw {
+                    let edge = x == 0 || y == 0 || x == gw - 1 || y == gh - 1;
                     let dx = (x as f32 - gw as f32 * 0.5) / (gw as f32 * 0.5);
                     let dy = (y as f32 - gh as f32 * 0.5) / (gh as f32 * 0.5);
                     let r = (dx * dx + dy * dy).sqrt().min(1.0);
-                    grid[y * gw + x] = (230.0 - r * 170.0) as u8;
+                    let mm: u16 = if edge { 0 } else { (800.0 + r * 8200.0) as u16 };
+                    grid.extend_from_slice(&mm.to_le_bytes());
                 }
             }
             // Minimal base64 encoder (avoids adding a crate dependency to sim-node)
@@ -885,8 +890,8 @@ impl Journal {
             }
             out["depth"] = json!({
                 "camera": CALIBRATION_STREAM,
-                "min_m": 0.3,
-                "max_m": 4.5,
+                "min_m": 0.5,
+                "max_m": 10.0,
                 "grid_w": gw,
                 "grid_h": gh,
                 "grid_b64": b64,

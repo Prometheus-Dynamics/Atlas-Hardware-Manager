@@ -1,5 +1,6 @@
 import {
-  depthByteTables,
+  depthCellLut,
+  depthClipMm,
   depthClip,
   depthLutOffset,
   getColormapFloatLut,
@@ -95,7 +96,8 @@ export class VoxelMapAccumulator {
 }
 
 export type TriangulateGridParams = {
-  gridBytes: Uint8Array;
+  /** The grid's cells, u16 millimetres (0 = no depth). */
+  gridMm: Uint16Array;
   gridW: number;
   gridH: number;
   width: number;
@@ -104,8 +106,6 @@ export type TriangulateGridParams = {
   fy: number;
   cx: number;
   cy: number;
-  minM: number;
-  maxM: number;
   nearClipM: number;
   farClipM: number;
   coordFrame: DepthCoordFrame;
@@ -134,9 +134,8 @@ export class ProgressiveMeshAccumulator {
   private cellPos = new Float32Array(0);
   private cellCol = new Float32Array(0);
   private cellZ = new Float32Array(0);
-  private readonly byteMeters = new Float32Array(256);
-  private readonly byteLut = new Int16Array(256);
-  private readonly byteLinear = new Float32Array(256 * 3);
+  /** The colormap's 256 colours in linear sRGB, for vertex colours. */
+  private readonly lutLinear = new Float32Array(256 * 3);
 
   constructor(maxTris = 96_000) {
     this.maxTris = maxTris;
@@ -237,21 +236,16 @@ export class ProgressiveMeshAccumulator {
    */
   ingestDepthGrid(p: TriangulateGridParams, replace: boolean): number {
     if (replace) this.clear();
-    const { gridBytes, gridW, gridH, width, height, fx, fy, cx, cy, minM, maxM } = p;
+    const { gridMm, gridW, gridH, width, height, fx, fy, cx, cy } = p;
     if (gridW < 2 || gridH < 2 || fx <= 0 || fy <= 0) return this.triCount;
 
     const stride = Math.max(1, p.stride ?? (gridW * gridH > 12000 ? 2 : 1));
     const maxJump = p.maxJumpM ?? 0.12;
-    // The 2D overlay's and the 3D cloud's own byte tables: the same clip and colour per byte.
-    depthByteTables(minM, maxM, p.nearClipM, p.farClipM, this.byteMeters, this.byteLut);
+    // The 2D overlay's and the 3D cloud's own clip and colour per cell (depthCellLut).
+    const [nearMm, farMm] = depthClipMm(p.nearClipM, p.farClipM);
     const lut = getColormapFloatLut(p.colormap);
-    for (let b = 0; b < 256; b++) {
-      const li = this.byteLut[b]!;
-      if (li < 0) continue;
-      this.byteLinear[b * 3] = srgbToLinear(lut[li]!);
-      this.byteLinear[b * 3 + 1] = srgbToLinear(lut[li + 1]!);
-      this.byteLinear[b * 3 + 2] = srgbToLinear(lut[li + 2]!);
-    }
+    const lin = this.lutLinear;
+    for (let i = 0; i < 256 * 3; i++) lin[i] = srgbToLinear(lut[i]!);
 
     const scaleX = width / gridW;
     const scaleY = height / gridH;
@@ -287,12 +281,13 @@ export class ProgressiveMeshAccumulator {
     for (let gy = 0; gy < gridH; gy += stride) {
       for (let gx = 0; gx < gridW; gx += stride) {
         const c = gy * gridW + gx;
-        const byte = gridBytes[c] ?? 0;
-        if (this.byteLut[byte]! < 0) {
+        const mm = gridMm[c] ?? 0;
+        const li = depthCellLut(mm, nearMm, farMm);
+        if (li < 0) {
           cellZ[c] = Number.NaN;
           continue;
         }
-        const z = this.byteMeters[byte]!;
+        const z = mm / 1000;
         const xc = ((gx + 0.5) * scaleX - cx) * invFx * z;
         const yc = ((gy + 0.5) * scaleY - cy) * invFy * z;
         let wx = xc;
@@ -307,9 +302,9 @@ export class ProgressiveMeshAccumulator {
         cellPos[o] = isFlu ? -wy : wx;
         cellPos[o + 1] = isFlu ? wz : -wy;
         cellPos[o + 2] = isFlu ? -wx : -wz;
-        cellCol[o] = this.byteLinear[byte * 3]!;
-        cellCol[o + 1] = this.byteLinear[byte * 3 + 1]!;
-        cellCol[o + 2] = this.byteLinear[byte * 3 + 2]!;
+        cellCol[o] = lin[li]!;
+        cellCol[o + 1] = lin[li + 1]!;
+        cellCol[o + 2] = lin[li + 2]!;
         cellZ[c] = z;
       }
     }

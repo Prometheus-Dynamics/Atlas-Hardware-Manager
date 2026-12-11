@@ -2,7 +2,7 @@
   // Dedicated Depth & 3D Map Studio (`Depth3DWorkspace.svelte`):
   // - Three clear view modes:
   //   1. `Depth Overlay` (DEFAULT): live colored camera video with a smooth, bilinearly-upsampled
-  //      semi-transparent colorized depth heatmap meshed over pixels (`depth.grid_b64` u8 inverse-depth
+  //      semi-transparent colorized depth heatmap meshed over pixels (`depth.grid_b64` u16 millimetre
   //      grid with automatic fallback splatting `depth.points`), opacity slider (default 55%),
   //      Colormap selector (Turbo / Inferno / Magma / Grayscale), live cursor metric distance crosshair,
   //      and min/max gradient legend bar.
@@ -61,7 +61,8 @@
     fluToDepthThree,
     getColormapFloatLut,
     heightColorRgb,
-    inverseDepthByteToMeters,
+    DEPTH_MAX_M,
+    depthMmToMeters,
     opticalQuatToThree,
     opticalToThree,
     reportedPayloadFrame,
@@ -123,6 +124,30 @@
   let pointSizePx = $state(2.0);
   let nearClipM = $state(0.2);
   let farClipM = $state(6.0);
+  // The clip opens on the depths the first grid holds (its 1st to 99th percentile), until the user moves a slider.
+  let clipFromData = true;
+  let clipTaken = false;
+  const NEAR_MAX_M = 3;
+  const FAR_MIN_M = 0.5;
+  // The Far Depth Clip slider is logarithmic over 0.5 m to the deepest a cell can say (65.5 m): fine near, coarse far.
+  const FAR_STEPS = 1000;
+  const farFromStep = (s: number) => FAR_MIN_M * Math.pow(DEPTH_MAX_M / FAR_MIN_M, s / FAR_STEPS);
+  const stepFromFar = (m: number) =>
+    Math.round((Math.log(Math.max(FAR_MIN_M, m) / FAR_MIN_M) / Math.log(DEPTH_MAX_M / FAR_MIN_M)) * FAR_STEPS);
+
+  /** The opening clip from a grid's own depths: its 1st and 99th percentiles, once, unless the user set one. */
+  function takeClipFromGrid(mm: Uint16Array, count: number) {
+    if (!clipFromData || clipTaken) return;
+    const seen: number[] = [];
+    for (let i = 0; i < count; i++) if (mm[i]! > 0) seen.push(mm[i]!);
+    if (seen.length < 16) return;
+    seen.sort((a, b) => a - b);
+    const lo = seen[Math.floor(seen.length * 0.01)]! / 1000;
+    const hi = seen[Math.min(seen.length - 1, Math.floor(seen.length * 0.99))]! / 1000;
+    nearClipM = Math.min(NEAR_MAX_M, Math.max(0.1, Math.floor(lo * 20) / 20));
+    farClipM = Math.min(DEPTH_MAX_M, Math.max(FAR_MIN_M, nearClipM + 0.1, Math.ceil(hi * 10) / 10));
+    clipTaken = true;
+  }
   let colorMode = $state<ColorMode>("turbo");
   let overlayColormap = $state<DepthColormap>("turbo");
   let overlayOpacityPct = $state<number>(55);
@@ -183,18 +208,17 @@
   }
 
   type DepthGridState = {
-    bytes: Uint8Array;
+    /** Cells in millimetres, 0 = no depth. */
+    mm: Uint16Array;
     w: number;
     h: number;
-    minM: number;
-    maxM: number;
   };
   let latestGrid: DepthGridState | null = null;
   let offscreenGridCanvas: HTMLCanvasElement | null = null;
   let cachedOverlayImgData: ImageData | null = null;
   let cachedOverlayImgW = 0;
   let cachedOverlayImgH = 0;
-  let scratchGridBytes = new Uint8Array(32_768);
+  let scratchGridMm = new Uint16Array(16_384);
 
   // 2D live camera / stereo preview state
   let depthPreviewSrc = $state<string | null>(null);
@@ -365,7 +389,7 @@
     // 3. Composite the smooth bilinearly-upsampled colorized depth heatmap onto the exact same pixel grid
     if (!latestGrid || latestGrid.w <= 0 || latestGrid.h <= 0) return;
 
-    const { bytes, w, h, minM, maxM } = latestGrid;
+    const { mm, w, h } = latestGrid;
 
     if (!offscreenGridCanvas) {
       offscreenGridCanvas = document.createElement("canvas");
@@ -384,8 +408,8 @@
     const imgData = cachedOverlayImgData;
     const px = imgData.data;
 
-    // The 3D cloud's own byte tables (depthMath.depthByteTables): the same clip and colour per byte.
-    colorizeDepthGridInto(bytes, w * h, minM, maxM, nearClipM, farClipM, overlayColormap, px);
+    // The 3D cloud's own clip and colour per cell (depthMath.depthCellLut).
+    colorizeDepthGridInto(mm, w * h, nearClipM, farClipM, overlayColormap, px);
     octx.putImageData(imgData, 0, 0);
 
     ctx.imageSmoothingEnabled = true;
@@ -439,8 +463,7 @@
     }
     const gx = Math.min(latestGrid.w - 1, Math.floor(u * latestGrid.w));
     const gy = Math.min(latestGrid.h - 1, Math.floor(v * latestGrid.h));
-    const byte = latestGrid.bytes[gy * latestGrid.w + gx] ?? 0;
-    const distM = inverseDepthByteToMeters(byte, latestGrid.minM, latestGrid.maxM);
+    const distM = depthMmToMeters(latestGrid.mm[gy * latestGrid.w + gx] ?? 0);
     if (distM === null) {
       cursorReadout = null;
       return;
@@ -452,37 +475,30 @@
     };
   }
 
-  /** Synthesize a smooth inverse-depth u8 grid from 3D optical points when `grid_b64` is absent. */
+  /** Synthesize a depth grid (millimetres) from 3D optical points when `grid_b64` is absent. */
   function synthesizeGridFromPoints(
     coords: Float32Array,
     dists: Float32Array,
     count: number,
-    range: { minM: number; maxM: number },
     intr: IntrinsicsPx,
   ): DepthGridState {
-    const { minM, maxM } = range;
     const gw = 64;
     const gh = 40;
-    const bytes = new Uint8Array(gw * gh);
-    const far = 1 / Math.max(0.2, maxM);
-    const near = 1 / Math.max(0.05, minM);
-    const span = Math.max(1e-5, near - far);
+    const mm = new Uint16Array(gw * gh);
     for (let i = 0; i < count; i++) {
       const b = i * 3;
       const tx = coords[b]!;
       const ty = coords[b + 1]!;
       const tz = coords[b + 2]!; // forward is -Z
       const zFwd = -tz;
-      if (zFwd < minM || zFwd > maxM) continue;
+      if (!(zFwd > 0) || zFwd > DEPTH_MAX_M) continue;
       // Project with the board's own intrinsics (the inverse of the grid unprojection).
       const u = (intr.cx + (intr.fx * tx) / zFwd) / intr.width;
       const v = (intr.cy - (intr.fy * ty) / zFwd) / intr.height;
       if (u < 0 || u >= 1 || v < 0 || v >= 1) continue;
       const gx = Math.floor(u * gw);
       const gy = Math.floor(v * gh);
-      const invZ = 1 / Math.max(minM, dists[i]!);
-      const norm = Math.max(0, Math.min(1, (invZ - far) / span));
-      const val = Math.max(1, Math.min(255, Math.round(1 + norm * 254)));
+      const val = Math.max(1, Math.min(65_535, Math.round(dists[i]! * 1000)));
       // Splat a small 2x2 neighborhood for smooth bilinear interpolation
       for (let dy = 0; dy <= 1; dy++) {
         const ny = gy + dy;
@@ -491,11 +507,12 @@
           const nx = gx + dx;
           if (nx < 0 || nx >= gw) continue;
           const idx = ny * gw + nx;
-          if (val > bytes[idx]!) bytes[idx] = val;
+          // The nearest surface wins a cell.
+          if (mm[idx] === 0 || val < mm[idx]!) mm[idx] = val;
         }
       }
     }
-    return { bytes, w: gw, h: gh, minM, maxM };
+    return { mm, w: gw, h: gh };
   }
 
   // Pre-allocated 150,000-point circular ring buffer (zero per-frame heap allocations!)
@@ -878,10 +895,6 @@
       cloudFps = dt > 0.05 ? Math.round(((rxTimestamps.length - 1) / dt) * 10) / 10 : cloudFps;
     }
 
-    // The metric range the u8 grid is encoded in. Not reported: the grid cannot be decoded.
-    const minN = numOrNull(d.min_m);
-    const maxN = numOrNull(d.max_m);
-    const range = minN !== null && maxN !== null && minN > 0 && maxN > minN ? { minM: minN, maxM: maxN } : null;
     // Pinhole intrinsics: all of them, or nothing is placed in the image.
     const fxN = numOrNull(d.fx);
     const fyN = numOrNull(d.fy);
@@ -895,19 +908,20 @@
         ? { fx: fxN, fy: fyN, cx: cxN, cy: cyN, width: wN, height: hN }
         : null;
 
-    // 1. Decode inverse-depth u8 grid (`grid_b64`, `grid_w`, `grid_h`, e.g. 200×150 = 30,000 px) once into
+    // 1. Decode the depth grid (`grid_b64`: `grid_w` x `grid_h` u16 LE millimetres, up to 144x108) once into a
     //    reusable scratch buffer (zero per-frame allocations) for BOTH 2D Depth Overlay and dense 3D Cloud.
     const gridW = typeof d.grid_w === "number" && d.grid_w > 0 ? Math.floor(d.grid_w) : 0;
     const gridH = typeof d.grid_h === "number" && d.grid_h > 0 ? Math.floor(d.grid_h) : 0;
     const gridNeed = gridW * gridH;
     let decodedGridLen = 0;
-    if (range && typeof d.grid_b64 === "string" && d.grid_b64.length > 0 && gridNeed > 0) {
-      if (scratchGridBytes.length < gridNeed) {
-        scratchGridBytes = new Uint8Array(gridNeed);
+    if (typeof d.grid_b64 === "string" && d.grid_b64.length > 0 && gridNeed > 0) {
+      if (scratchGridMm.length < gridNeed) {
+        scratchGridMm = new Uint16Array(gridNeed);
       }
-      decodedGridLen = decodeDepthGridB64Into(d.grid_b64, scratchGridBytes, gridNeed);
+      decodedGridLen = decodeDepthGridB64Into(d.grid_b64, scratchGridMm, gridNeed);
       if (decodedGridLen >= gridNeed) {
-        latestGrid = { bytes: scratchGridBytes, w: gridW, h: gridH, minM: range.minM, maxM: range.maxM };
+        takeClipFromGrid(scratchGridMm, gridNeed);
+        latestGrid = { mm: scratchGridMm, w: gridW, h: gridH };
         hasGridStream = true;
         if (active && viewMode !== "cloud") {
           renderDepthOverlayCanvas();
@@ -932,19 +946,19 @@
 
     const frameKind = frameForPayload(d, detectedFrame ?? "optical");
 
-    // 2. Prefer dense `grid_b64` unprojection whenever the grid, its metric range and the intrinsics are present
-    //    (up to 30,000 points/frame with zero heap allocations!).
+    // 2. Prefer dense `grid_b64` unprojection whenever the grid and the intrinsics are present
+    //    (up to 15,552 points/frame with zero heap allocations).
     const worldFromCam =
       Array.isArray(d.world_from_cam) && d.world_from_cam.length >= 12
         ? (d.world_from_cam as number[])
         : null;
 
     let count = 0;
-    if (decodedGridLen >= gridNeed && gridNeed > 0 && range && intr) {
+    if (decodedGridLen >= gridNeed && gridNeed > 0 && intr) {
       updateFrustumIntrinsicsFn?.(intr.width, intr.height, intr.fx, intr.fy, intr.cx, intr.cy);
       count = unprojectDepthGridInto(
         {
-          gridBytes: scratchGridBytes,
+          gridMm: scratchGridMm,
           gridW,
           gridH,
           width: intr.width,
@@ -953,8 +967,6 @@
           fy: intr.fy,
           cx: intr.cx,
           cy: intr.cy,
-          minM: range.minM,
-          maxM: range.maxM,
           worldFromCam,
           coordFrame: frameKind,
           minClipM: nearClipM,
@@ -970,7 +982,7 @@
       if (meshMode !== "off" && boardMesh.pieces.size === 0) {
         const tris = meshAcc.ingestDepthGrid(
           {
-            gridBytes: scratchGridBytes,
+            gridMm: scratchGridMm,
             gridW,
             gridH,
             width: intr.width,
@@ -979,8 +991,6 @@
             fy: intr.fy,
             cx: intr.cx,
             cy: intr.cy,
-            minM: range.minM,
-            maxM: range.maxM,
             nearClipM,
             farClipM,
             coordFrame: frameKind,
@@ -1054,9 +1064,9 @@
 
     lastFramePoints = count;
     if (count > 0) {
-      // A heatmap from points needs the range it is coded in and the intrinsics that place them.
-      if (!hasGridStream && range && intr) {
-        latestGrid = synthesizeGridFromPoints(scratchFramePos, scratchFrameDist, count, range, intr);
+      // A heatmap from points needs the intrinsics that place them.
+      if (!hasGridStream && intr) {
+        latestGrid = synthesizeGridFromPoints(scratchFramePos, scratchFrameDist, count, intr);
         if (active) renderDepthOverlayCanvas();
       }
       if (voxelGrowMode) {
@@ -1160,6 +1170,7 @@
     boardMeshPieces = 0;
     rawMapCount = 0;
     latestGrid = null;
+    clipTaken = false;
     hasGridStream = false;
     rxTimestamps = [];
     depthPointCount = 0;
@@ -2534,7 +2545,15 @@
             <span>Near Depth Clip</span>
             <span class="mono">{nearClipM.toFixed(2)} m</span>
           </div>
-          <input type="range" min="0.1" max="3.0" step="0.05" data-depth-near bind:value={nearClipM} />
+          <input
+            type="range"
+            min="0.1"
+            max={NEAR_MAX_M}
+            step="0.05"
+            data-depth-near
+            bind:value={nearClipM}
+            oninput={() => (clipFromData = false)}
+          />
         </label>
 
         <label class="dd-field">
@@ -2542,7 +2561,18 @@
             <span>Far Depth Clip</span>
             <span class="mono">{farClipM.toFixed(2)} m</span>
           </div>
-          <input type="range" min="0.5" max="10.0" step="0.1" data-depth-far bind:value={farClipM} />
+          <input
+            type="range"
+            min="0"
+            max={FAR_STEPS}
+            step="1"
+            data-depth-far
+            value={stepFromFar(farClipM)}
+            oninput={(e) => {
+              clipFromData = false;
+              farClipM = Math.max(nearClipM + 0.1, farFromStep(Number(e.currentTarget.value)));
+            }}
+          />
         </label>
       </div>
 

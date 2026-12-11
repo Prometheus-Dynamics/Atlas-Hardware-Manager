@@ -1,4 +1,4 @@
-// Coordinate conversions, perceptually uniform colormaps, inverse-depth grid decoding,
+// Coordinate conversions, perceptually uniform colormaps, millimetre depth grid decoding,
 // outlier clamping, FOV calculation, and ASCII PLY serialization for Eidos `export.depth_json`
 // and `export.map_json` payloads.
 //
@@ -191,19 +191,15 @@ export function heightColorRgb(y: number, minY = -0.8, maxY = 1.4): [number, num
 }
 
 /**
- * Decode an Eidos inverse-depth u8 byte (`1..255`, `0` = invalid) into meters,
- * matching `stereo_export.rs`: `inv_z = (1/max_m) + ((byte-1)/254) * (1/min_m - 1/max_m)`.
+ * A depth grid's cell: u16 little-endian millimetres, `0` = no depth (Eidos `export.depth_json`, f9fc85d6; the u8
+ * inverse-depth form is gone). Its depth in metres, or `null` for none.
  */
-export function inverseDepthByteToMeters(byte: number, minM: number, maxM: number): number | null {
-  if (byte <= 0 || !Number.isFinite(minM) || !Number.isFinite(maxM) || minM <= 0 || maxM <= minM) {
-    return null;
-  }
-  const far = 1 / maxM;
-  const near = 1 / minM;
-  const t = (Math.min(255, byte) - 1) / 254;
-  const invZ = far + t * (near - far);
-  return invZ > 1e-6 ? 1 / invZ : null;
+export function depthMmToMeters(mm: number): number | null {
+  return mm > 0 ? mm / 1000 : null;
 }
+
+/** The deepest a cell can say, in metres (65,535 mm): the Far Depth Clip goes this far. */
+export const DEPTH_MAX_M = 65.535;
 
 /**
  * The near/far clip the 2D Depth Overlay and the 3D cloud share: at least 5 cm near and 10 cm deep. Both views clip
@@ -225,51 +221,38 @@ export function depthLutOffset(z: number, near: number, far: number): number {
 }
 
 /**
- * Per inverse-depth byte (`0..255`): its forward depth in metres (`stereo_export.rs`'s decode, as
- * {@link inverseDepthByteToMeters}) into `meters`, and its colour's LUT offset ({@link depthLutOffset} over
- * `depthClip(nearM, farM)`) into `lutOffset`, `-1` when the byte is invalid or outside the clip. The 2D overlay and
- * the 3D unprojection both read these tables, so a byte is the same colour, and kept or clipped alike, in both; and a
- * frame costs 256 decodes instead of one per pixel.
+ * A cell's colour (its offset x3 into a 256-entry colormap LUT, as {@link depthLutOffset}) under the clip
+ * `[nearMm, farMm]` (from {@link depthClip}, in millimetres), or `-1` when it has no depth or lies outside the clip.
+ * The 2D overlay, the 3D cloud and the surface mesh read every cell through this one, so a cell is kept or clipped,
+ * and coloured, alike in all three.
  */
-export function depthByteTables(
-  minM: number,
-  maxM: number,
-  nearM: number,
-  farM: number,
-  meters: Float32Array,
-  lutOffset: Int16Array,
-): void {
-  const [near, far] = depthClip(nearM, farM);
-  meters[0] = 0;
-  lutOffset[0] = -1;
-  for (let b = 1; b < 256; b++) {
-    const z = inverseDepthByteToMeters(b, minM, maxM);
-    meters[b] = z ?? 0;
-    lutOffset[b] = z === null || z < near || z > far ? -1 : depthLutOffset(z, near, far);
-  }
+export function depthCellLut(mm: number, nearMm: number, farMm: number): number {
+  if (mm === 0 || mm < nearMm || mm > farMm) return -1;
+  return Math.round((1 - (mm - nearMm) / (farMm - nearMm)) * 255) * 3;
 }
 
-const sharedMeters = new Float32Array(256);
-const sharedLutOffset = new Int16Array(256);
+/** {@link depthClip} in millimetres, for {@link depthCellLut}. */
+export function depthClipMm(nearM: number, farM: number): [number, number] {
+  const [near, far] = depthClip(nearM, farM);
+  return [near * 1000, far * 1000];
+}
 
 /**
- * The 2D Depth Overlay of an inverse-depth grid: each of `count` bytes coloured into `rgba` (`count * 4`) through
- * {@link depthByteTables}, transparent where invalid or clipped.
+ * The 2D Depth Overlay of a depth grid: each of `count` cells (millimetres) coloured into `rgba` (`count * 4`)
+ * through {@link depthCellLut}, transparent where there is no depth or it is clipped.
  */
 export function colorizeDepthGridInto(
-  bytes: Uint8Array,
+  grid: Uint16Array,
   count: number,
-  minM: number,
-  maxM: number,
   nearM: number,
   farM: number,
   colormap: DepthColormap,
   rgba: Uint8ClampedArray,
 ): void {
-  depthByteTables(minM, maxM, nearM, farM, sharedMeters, sharedLutOffset);
+  const [nearMm, farMm] = depthClipMm(nearM, farM);
   const lut = buildColormapLut(colormap);
   for (let i = 0; i < count; i++) {
-    const li = sharedLutOffset[bytes[i] ?? 0]!;
+    const li = depthCellLut(grid[i] ?? 0, nearMm, farMm);
     const o = i * 4;
     if (li < 0) {
       rgba[o + 3] = 0;
@@ -294,22 +277,23 @@ const B64_LUT = new Int8Array(128).fill(-1);
   B64_LUT["_".charCodeAt(0)] = 63;
 }
 
-let sharedScratchGrid = new Uint8Array(32_768);
+let sharedScratchGrid = new Uint16Array(16_384);
 
 /**
- * Decode a base64-encoded inverse-depth u8 grid directly into a pre-allocated `Uint8Array`
- * with zero heap allocations. Returns the number of bytes written (or `-1` on invalid input).
+ * Decode a base64 depth grid (`depth.grid_b64`: u16 little-endian millimetres per cell) into a pre-allocated
+ * `Uint16Array` with zero heap allocations. Returns the number of cells written (or `-1` on invalid input).
  */
 export function decodeDepthGridB64Into(
   b64: string,
-  out: Uint8Array,
-  expectedLen?: number,
+  out: Uint16Array,
+  expectedCells?: number,
 ): number {
   const limit =
-    expectedLen && expectedLen > 0 ? Math.min(out.length, expectedLen) : out.length;
+    expectedCells && expectedCells > 0 ? Math.min(out.length, expectedCells) : out.length;
   let written = 0;
   let buf = 0;
   let bits = 0;
+  let low = -1;
   for (let i = 0; i < b64.length && written < limit; i++) {
     const code = b64.charCodeAt(i);
     if (code === 61) break; // '=' padding
@@ -321,28 +305,34 @@ export function decodeDepthGridB64Into(
     bits += 6;
     if (bits >= 8) {
       bits -= 8;
-      out[written++] = (buf >>> bits) & 0xff;
+      const byte = (buf >>> bits) & 0xff;
+      if (low < 0) {
+        low = byte;
+      } else {
+        out[written++] = low | (byte << 8);
+        low = -1;
+      }
     }
   }
   return written;
 }
 
-/** Decode base64-encoded inverse-depth u8 grid (`depth.grid_b64`). */
-export function decodeDepthGridB64(b64: string, expectedLen?: number): Uint8Array | null {
+/** Decode a base64 depth grid (`depth.grid_b64`, u16 LE millimetres) into its cells. */
+export function decodeDepthGridB64(b64: string, expectedCells?: number): Uint16Array | null {
   if (!b64) return null;
-  const approx = Math.ceil((b64.length * 3) / 4);
-  const cap = expectedLen && expectedLen > 0 ? Math.min(approx, expectedLen) : approx;
-  const out = new Uint8Array(cap);
+  const approx = Math.floor((b64.length * 3) / 8);
+  const cap = expectedCells && expectedCells > 0 ? Math.min(approx, expectedCells) : approx;
+  const out = new Uint16Array(cap);
   const n = decodeDepthGridB64Into(b64, out, cap);
   if (n < 0) return null;
   return n === out.length ? out : out.subarray(0, n);
 }
 
 export interface UnprojectDepthGridParams {
-  /** Base64-encoded inverse-depth u8 grid (`grid_w * grid_h`). Optional if `gridBytes` is provided. */
+  /** Base64 depth grid (`grid_w * grid_h` u16 LE millimetres). Optional if `gridMm` is provided. */
   gridB64?: string;
-  /** Pre-decoded inverse-depth u8 grid bytes (avoids redundant base64 decoding). */
-  gridBytes?: Uint8Array;
+  /** Pre-decoded grid cells in millimetres (avoids redundant base64 decoding). */
+  gridMm?: Uint16Array;
   gridW: number;
   gridH: number;
   /** Full-resolution sensor image width/height in pixels matching `fx, fy, cx, cy`. Required, no fallback. */
@@ -353,20 +343,17 @@ export interface UnprojectDepthGridParams {
   fy: number;
   cx: number;
   cy: number;
-  /** Metric depth encoding range for u8 values `1..255`. */
-  minM: number;
-  maxM: number;
   /** Optional row-major 3×4 camera-to-world matrix (`[m00,m01,m02,tx, m10,m11,m12,ty, m20,m21,m22,tz]`). */
   worldFromCam?: readonly number[] | Float32Array | null;
   /** Target coordinate convention before Three.js Y-up mapping. Default `"optical"`. */
   coordFrame?: DepthCoordFrame;
-  /** Near/far metric depth clip range in meters (defaults to `minM`..`maxM`). */
+  /** Near/far metric depth clip range in meters (defaults to everything a cell can say). */
   minClipM?: number;
   maxClipM?: number;
   /** Colormap for initial vertex colors. Default `"turbo"`. */
   colormap?: DepthColormap;
-  /** Optional caller-owned scratch byte buffer for base64 decoding. */
-  scratchBytes?: Uint8Array;
+  /** Optional caller-owned scratch buffer for base64 decoding. */
+  scratchCells?: Uint16Array;
   /** Point index offset to begin writing into output arrays (default `0`). */
   writeOffset?: number;
   /** Maximum number of points to emit (default `floor(positions.length / 3) - writeOffset`). */
@@ -374,10 +361,10 @@ export interface UnprojectDepthGridParams {
 }
 
 /**
- * Fast, zero-allocation unprojector for Eidos `export.depth_json` inverse-depth grids
- * (`grid_w × grid_h`, up to `200×150 = 30,000` points).
+ * Fast, zero-allocation unprojector for Eidos `export.depth_json` depth grids
+ * (`grid_w × grid_h` millimetre cells, up to `144×108 = 15,552` points).
  *
- * Unprojects every valid (`1..255`) inverse-depth pixel via full-res coordinates:
+ * Unprojects every cell with a depth (`mm > 0`) via full-res coordinates:
  * `u = (gx + 0.5) * (width / grid_w)`, `v = (gy + 0.5) * (height / grid_h)`,
  * `Xc = (u - cx) * z / fx`, `Yc = (v - cy) * z / fy`, `Zc = z`,
  * optionally transforms by row-major 3×4 `world_from_cam`, maps into Three.js Y-up
@@ -396,19 +383,13 @@ export function unprojectDepthGridInto(
   const gridH = Math.floor(params.gridH);
   const fx = params.fx;
   const fy = params.fy;
-  const minM = params.minM;
-  const maxM = params.maxM;
   if (
     gridW <= 0 ||
     gridH <= 0 ||
     !Number.isFinite(fx) ||
     !Number.isFinite(fy) ||
     fx <= 0 ||
-    fy <= 0 ||
-    !Number.isFinite(minM) ||
-    !Number.isFinite(maxM) ||
-    minM <= 0 ||
-    maxM <= minM
+    fy <= 0
   ) {
     return 0;
   }
@@ -423,20 +404,20 @@ export function unprojectDepthGridInto(
   }
 
   const totalPx = gridW * gridH;
-  let bytes: Uint8Array;
-  if (params.gridBytes && params.gridBytes.length >= totalPx) {
-    bytes = params.gridBytes;
+  let cells: Uint16Array;
+  if (params.gridMm && params.gridMm.length >= totalPx) {
+    cells = params.gridMm;
   } else if (params.gridB64) {
-    let dst = params.scratchBytes;
+    let dst = params.scratchCells;
     if (!dst || dst.length < totalPx) {
       if (sharedScratchGrid.length < totalPx) {
-        sharedScratchGrid = new Uint8Array(totalPx);
+        sharedScratchGrid = new Uint16Array(totalPx);
       }
       dst = sharedScratchGrid;
     }
     const decoded = decodeDepthGridB64Into(params.gridB64, dst, totalPx);
     if (decoded < totalPx) return 0;
-    bytes = dst;
+    cells = dst;
   } else {
     return 0;
   }
@@ -460,14 +441,10 @@ export function unprojectDepthGridInto(
   const invFx = 1 / fx;
   const invFy = 1 / fy;
 
-  // The 2D overlay's own tables (depthByteTables): each byte's metres, and its colour or -1 when clipped.
-  depthByteTables(
-    minM,
-    maxM,
-    Number.isFinite(params.minClipM) ? params.minClipM! : minM,
-    Number.isFinite(params.maxClipM) ? params.maxClipM! : maxM,
-    sharedMeters,
-    sharedLutOffset,
+  // The 2D overlay's own clip and colour per cell (depthCellLut).
+  const [nearMm, farMm] = depthClipMm(
+    Number.isFinite(params.minClipM) ? params.minClipM! : 0,
+    Number.isFinite(params.maxClipM) ? params.maxClipM! : DEPTH_MAX_M,
   );
   const lut = getColormapFloatLut(params.colormap ?? "turbo");
   const isFlu = params.coordFrame === "flu";
@@ -492,10 +469,10 @@ export function unprojectDepthGridInto(
   for (let gy = 0; gy < gridH && count < maxPts; gy++) {
     const vNorm = ((gy + 0.5) * scaleY - cy) * invFy;
     for (let gx = 0; gx < gridW && count < maxPts; gx++, pxIdx++) {
-      const byte = bytes[pxIdx]!;
-      const li = sharedLutOffset[byte]!;
+      const mm = cells[pxIdx]!;
+      const li = depthCellLut(mm, nearMm, farMm);
       if (li < 0) continue;
-      const z = sharedMeters[byte]!;
+      const z = mm / 1000;
 
       const xc = ((gx + 0.5) * scaleX - cx) * invFx * z;
       const yc = vNorm * z;

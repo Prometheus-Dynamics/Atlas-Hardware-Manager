@@ -47,6 +47,7 @@
   import {
     buildColormapLut,
     decodeDepthGridB64Into,
+    depthCellLut,
     detectPayloadFrame,
     getColormapFloatLut,
     verticalFovDegFromIntrinsics,
@@ -214,12 +215,34 @@
   let depthPreviewSrc = $state<string | null>(null);
   let hasDepthGrid = $state(false);
   let depthCanvasEl = $state<HTMLCanvasElement | null>(null);
-  let latestDepthGrid: { bytes: Uint8Array; w: number; h: number } | null = null;
+  // Cells in millimetres (0 = no depth), and the metres its colours run over (`lo` warm to `hi` cool).
+  let latestDepthGrid: { mm: Uint16Array; w: number; h: number; lo: number; hi: number } | null = null;
   let depthOffscreenCanvas: HTMLCanvasElement | null = null;
   let depthPreviewImgData: ImageData | null = null;
   let depthPreviewImgW = 0;
   let depthPreviewImgH = 0;
-  let scratchDepthGrid = new Uint8Array(32_768);
+  let scratchDepthGrid = new Uint16Array(16_384);
+
+  /** A depth's colour offset (x3) in a 256-entry LUT over `[lo, hi]` metres, held to the ends outside them. */
+  function depthColorAt(m: number, lo: number, hi: number): number {
+    if (m <= lo) return 255 * 3;
+    if (m >= hi) return 0;
+    return depthCellLut(m * 1000, lo * 1000, hi * 1000);
+  }
+
+  /** The metres a depth's colours run over: the board's `min_m`..`max_m` when it says them, else the depths' own. */
+  function colorRange(range: [number, number] | null, depths: ArrayLike<number>, count: number, scale: number): [number, number] {
+    if (range) return range;
+    let lo = Infinity;
+    let hi = 0;
+    for (let i = 0; i < count; i++) {
+      const v = depths[i]! * scale;
+      if (!(v > 0)) continue;
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+    return lo < hi ? [lo, hi] : [Math.max(0, hi - 0.5), hi + 0.5];
+  }
 
   function renderFieldDepthPreview() {
     const canvas = depthCanvasEl;
@@ -243,15 +266,15 @@
     const imgData = depthPreviewImgData;
     const px = imgData.data;
     for (let i = 0; i < grid.w * grid.h; i++) {
-      const b = grid.bytes[i] ?? 0;
+      const mm = grid.mm[i] ?? 0;
       const o = i * 4;
-      if (b === 0) {
+      if (mm === 0) {
         px[o] = 11;
         px[o + 1] = 15;
         px[o + 2] = 23;
         px[o + 3] = 255;
       } else {
-        const li = b * 3;
+        const li = depthColorAt(mm / 1000, grid.lo, grid.hi);
         px[o] = lut[li]!;
         px[o + 1] = lut[li + 1]!;
         px[o + 2] = lut[li + 2]!;
@@ -1097,24 +1120,26 @@
     depthRxAtMs = performance.now();
     hasDepthStream = true;
 
-    // The range is the board's own; without it no distance is decoded.
+    // The board's colour range (Eidos colours its depth over `min_m`..`max_m`); the cells' depths need none.
     const minM = typeof d.min_m === "number" && Number.isFinite(d.min_m) ? d.min_m : Number.NaN;
     const maxM = typeof d.max_m === "number" && Number.isFinite(d.max_m) && d.max_m > minM ? d.max_m : Number.NaN;
     const hasRange = Number.isFinite(minM) && Number.isFinite(maxM);
     depthRangeM = hasRange ? [round2(minM), round2(maxM)] : null;
+    const boardRange: [number, number] | null = hasRange ? [minM, maxM] : null;
 
-    // 1. Direct inverse-depth u8 grid (`grid_b64`, `grid_w`, `grid_h`, e.g. 200x150) -> zero-alloc decode + preview
+    // 1. The depth grid (`grid_b64`: `grid_w` x `grid_h` u16 LE millimetres, up to 144x108) -> zero-alloc decode + preview
     const gridW = typeof d.grid_w === "number" && d.grid_w > 0 ? Math.floor(d.grid_w) : 0;
     const gridH = typeof d.grid_h === "number" && d.grid_h > 0 ? Math.floor(d.grid_h) : 0;
     const gridNeed = gridW * gridH;
     let decodedGridLen = 0;
     if (typeof d.grid_b64 === "string" && d.grid_b64.length > 0 && gridNeed > 0) {
       if (scratchDepthGrid.length < gridNeed) {
-        scratchDepthGrid = new Uint8Array(gridNeed);
+        scratchDepthGrid = new Uint16Array(gridNeed);
       }
       decodedGridLen = decodeDepthGridB64Into(d.grid_b64, scratchDepthGrid, gridNeed);
       if (decodedGridLen >= gridNeed) {
-        latestDepthGrid = { bytes: scratchDepthGrid, w: gridW, h: gridH };
+        const [lo, hi] = colorRange(boardRange, scratchDepthGrid, gridNeed, 0.001);
+        latestDepthGrid = { mm: scratchDepthGrid, w: gridW, h: gridH, lo, hi };
         hasDepthGrid = true;
         if (active) renderFieldDepthPreview();
       }
@@ -1144,19 +1169,10 @@
     const cosH = Math.cos(hRad);
     const sinH = Math.sin(hRad);
 
-    // No range means no distances: the preview stays, but no points are decoded.
-    if (!hasRange) {
-      depthPointCount = 0;
-      uploadDepthPointsFn?.(stageDepthPos, stageRobotDepthPos, stageDepthCol, 0);
-      markDirtyFn?.(false);
-      return;
-    }
-    const span = Math.max(0.1, maxM - minM);
-    const invSpan = 1 / span;
     const turboLut = getColormapFloatLut("turbo");
     let count = 0;
 
-    // 3. Prefer dense `grid_b64` unprojection when `fx/fy` are present (up to 30,000 points, zero allocs!).
+    // 3. Prefer dense `grid_b64` unprojection when `fx/fy` are present (up to 15,552 points, zero allocs).
     const fxCam = typeof d.fx === "number" && Number.isFinite(d.fx) && d.fx > 0 ? d.fx : 0;
     const fyCam = typeof d.fy === "number" && Number.isFinite(d.fy) && d.fy > 0 ? d.fy : 0;
     if (decodedGridLen >= gridNeed && gridNeed > 0 && fxCam > 0 && fyCam > 0) {
@@ -1168,20 +1184,15 @@
       const scaleY = fullH / gridH;
       const invFx = 1 / fxCam;
       const invFy = 1 / fyCam;
-      const farInv = 1 / maxM;
-      const nearInv = 1 / minM;
-      const invStep = (nearInv - farInv) / 254;
+      const { lo: colorLo, hi: colorHi } = latestDepthGrid!;
       const [mqW, mqX, mqY, mqZ] = depthMount.mountQuat;
       let pxIdx = 0;
       for (let gy = 0; gy < gridH && count < MAX_DEPTH_PTS; gy++) {
         const vNorm = ((gy + 0.5) * scaleY - cyCam) * invFy;
         for (let gx = 0; gx < gridW && count < MAX_DEPTH_PTS; gx++, pxIdx++) {
-          const byte = scratchDepthGrid[pxIdx]!;
-          if (byte === 0) continue;
-          const invZ = farInv + (byte - 1) * invStep;
-          if (invZ <= 1e-6) continue;
-          const z = 1 / invZ;
-          if (z < minM || z > maxM) continue;
+          const mm = scratchDepthGrid[pxIdx]!;
+          if (mm === 0) continue;
+          const z = mm / 1000;
           const xc = ((gx + 0.5) * scaleX - cxCam) * invFx * z;
           const yc = vNorm * z;
           const zc = z;
@@ -1206,7 +1217,7 @@
           stageRobotDepthPos[b + 1] = rz;
           stageRobotDepthPos[b + 2] = -ry;
 
-          const li = Math.round((1 - Math.max(0, Math.min(1, (z - minM) * invSpan))) * 255) * 3;
+          const li = depthColorAt(z, colorLo, colorHi);
           stageDepthCol[b] = turboLut[li]!;
           stageDepthCol[b + 1] = turboLut[li + 1]!;
           stageDepthCol[b + 2] = turboLut[li + 2]!;
@@ -1228,6 +1239,20 @@
           imgData.data[i + 2] = 23;
           imgData.data[i + 3] = 255;
         }
+      }
+
+      // Without the board's range, the colours run over the points' own distances from the camera.
+      let colorLo = boardRange?.[0] ?? Infinity;
+      let colorHi = boardRange?.[1] ?? 0;
+      if (!boardRange) {
+        for (const p of pts) {
+          if (!Array.isArray(p) || p.length < 3) continue;
+          const r = Math.hypot(Number(p[0]), Number(p[1]), Number(p[2]));
+          if (!Number.isFinite(r) || r <= 0) continue;
+          colorLo = Math.min(colorLo, r);
+          colorHi = Math.max(colorHi, r);
+        }
+        if (!(colorLo < colorHi)) [colorLo, colorHi] = [Math.max(0, colorHi - 0.5), colorHi + 0.5];
       }
 
       for (let i = 0; i < pts.length && count < MAX_DEPTH_PTS; i++) {
@@ -1269,7 +1294,7 @@
         stageRobotDepthPos[b + 2] = -ry;
 
         const dist = Math.hypot(rx, ry, rz);
-        const li = Math.round((1 - Math.max(0, Math.min(1, (dist - minM) * invSpan))) * 255) * 3;
+        const li = depthColorAt(dist, colorLo, colorHi);
         const tr = turboLut[li]!, tg = turboLut[li + 1]!, tb = turboLut[li + 2]!;
         let cr = tr, cg = tg, cb = tb;
         if (p.length >= 6 && Number.isFinite(Number(p[3]))) {
