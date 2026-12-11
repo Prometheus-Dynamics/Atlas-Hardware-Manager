@@ -1907,6 +1907,8 @@
 
         uploadCloudFn = (count) => {
           const n = Math.max(0, Math.min(MAX_CLOUD_PTS, count));
+          // For the page's tests: how many points the cloud drawn has.
+          if (hostEl) hostEl.dataset.cloudPoints = String(n);
           if (n > 0) {
             cloudPosAttr.needsUpdate = true;
             cloudColAttr.needsUpdate = true;
@@ -2054,9 +2056,10 @@
             dirty = false;
           }
 
-          if (isOrbiting || dampingActive || dirty) {
-            raf = requestAnimationFrame(loop);
-          }
+          // The next frame is asked for in one place, `schedule`, which asks only when none is asked for: the
+          // controls' "change" during update() above may have asked already (a second request here ran a second
+          // loop after every pass the camera moved, thousands of draws a second on a drag).
+          if (isOrbiting || dampingActive || dirty) schedule();
         }
 
         const io = new IntersectionObserver(([entry]) => {

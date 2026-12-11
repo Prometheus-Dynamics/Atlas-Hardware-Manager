@@ -4637,7 +4637,9 @@
             dampingActive ||
             focusAnimActive ||
             now < ringPulseUntil;
-          if (stillActive && wantRun()) {
+          // Asked for only when nothing has asked yet: the controls' "change" during update() above asks through
+          // `scheduleLoop`, and a second request here ran a second loop after every pass the camera moved.
+          if (stillActive && !raf && wantRun()) {
             raf = requestAnimationFrame(loop);
           }
         }

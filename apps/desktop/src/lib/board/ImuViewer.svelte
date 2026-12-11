@@ -554,7 +554,9 @@
 
           const held = angleBetween(displayQuat, goal) <= DRAW_DEADBAND_RAD;
           const needMore = dirty || !glideDone || !held || isOrbiting || camMoved;
-          if (needMore && wantRun()) {
+          // Asked for only when nothing has asked yet: the controls' "change" during update() above asks through
+          // `schedule`, and a second request here ran a second loop after every pass the camera moved.
+          if (needMore && !raf && wantRun()) {
             raf = requestAnimationFrame(stepLoop);
           }
         }
