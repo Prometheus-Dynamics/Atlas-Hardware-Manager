@@ -88,11 +88,11 @@ test("board.pipeline.* goes to the board's helios-api over Orion", async ({ app,
 });
 
 // helios-api pages the catalog (HeliOS 268f9226 `api/board.toml` `board.pipeline.catalog`): `after` a node id,
-// `next` the id to ask after, null on the last page. The simulated one pages 2 nodes at a time.
+// `next` the id to ask after, null on the last page. The simulated one serves HeliOS's fixture page for page.
 test("board.pipeline.catalog pages, and the Nodes list holds every page's nodes", async ({ app, bridge }) => {
   await demoSettled(app);
   const id = BOARD.id;
-  await bridge.call("sim.node", { helios_catalog: 14 });
+  await bridge.call("sim.node", { helios_catalog: true });
   await expect
     .poll(async () => ((await bridge.call("board.helios.offers", { id })) as { calls: string[] }).calls, SETTLE)
     .toContain("board.pipeline.catalog");
@@ -100,26 +100,25 @@ test("board.pipeline.catalog pages, and the Nodes list holds every page's nodes"
   const ids: string[] = [];
   let after = "";
   for (let pages = 0; ; pages += 1) {
-    expect(pages).toBeLessThan(8);
+    expect(pages).toBeLessThan(12);
     const page = (await bridge.call("board.pipeline.catalog", { id, after })) as Page;
     expect(page.count).toBe(page.nodes.length);
     ids.push(...page.nodes.map((node) => node.id));
     if (page.next === null) break;
     after = page.next;
   }
-  // The real board's entries for the nodes its presets use (sim-node pipelines.json, read from Raze #2), two a page.
-  expect(ids).toHaveLength(14);
+  // HeliOS's fixture: 244 nodes on 10 pages (sim-node board-pipeline.json).
+  expect(ids).toHaveLength(244);
   expect(ids).toContain("eidos:detectors.apriltag_pose");
-  expect(ids.at(-1)).toBe("styx.source");
+  expect(ids.at(-1)).toBe("styx.stereo_source");
 
   await app.locator("aside.side").getByText(BOARD.name, { exact: true }).click();
   await app.locator('[data-ws="pipelines"]').click();
   await app.getByRole("tab", { name: /^Nodes\b/ }).click();
   const library = app.locator("[data-node-library]");
-  await library.getByPlaceholder(/Search nodes/).fill("styx.source");
-  // The last page's node is there, by the board's id (the board gives it no label): the palette asked after every
-  // `next`.
-  await expect(library.locator(".pal-card", { hasText: "styx.source" }).first()).toBeVisible(SETTLE);
+  await library.getByPlaceholder(/Search nodes/).fill("styx.stereo_source");
+  // The last page's last node is there: the palette asked after every `next`.
+  await expect(library.locator(".pal-card", { hasText: "Stereo Camera Pair" })).toHaveCount(1, SETTLE);
 });
 
 // With daedalusd running, the Pipelines page reads the board's answers by helios/api/board.toml's shapes: the

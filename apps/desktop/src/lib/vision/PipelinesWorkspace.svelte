@@ -41,7 +41,6 @@
     EIDOS_CATALOG,
     PALETTE_CATEGORIES,
     SOCKET_META,
-    inferPaletteCategory,
     type CatalogNode,
     type CatalogParam,
     type CatalogPort,
@@ -49,7 +48,7 @@
     type PaletteCategory,
     type SocketType,
   } from "./eidosCatalog";
-  import { PATCH_APPLIES, editedDocument, paramsFromConfig, patchArg, runGraph, runIsDocument, runSettings } from "./boardPipeline";
+  import { PATCH_APPLIES, boardGroup, editedDocument, paramsFromEntry, patchArg, readableKind, runGraph, runIsDocument, runSettings, settingInputs } from "./boardPipeline";
 
   let {
     boardId,
@@ -76,6 +75,8 @@
   type GraphNode = {
     uid: string;
     catalogId: string;
+    /** Its name in the board's run (`run.nodes`), which its heatmap step carries; absent for a node the page added. */
+    label?: string;
     name: string;
     source: NodeSource;
     category: string;
@@ -635,6 +636,8 @@
       ...(p.options ? { options: [...p.options], choice: p.choice ?? p.options[0] } : {}),
       ...(p.text !== undefined ? { text: p.text, placeholder: p.placeholder } : {}),
       ...(p.readonly ? { readonly: true } : {}),
+      // The board's type and default: what Apply needs to send a change as a typed constant (`constOf`).
+      ...(p.boardType !== undefined ? { boardType: p.boardType, boardDefault: p.boardDefault } : {}),
     };
   }
 
@@ -1167,10 +1170,14 @@
     const pipe = pipelines.find((p) => p.id === pipeId);
     if (!pipe || (pipe.nodes.length > 0 && pipe.runKey === undefined)) return;
     if (!run || typeof run !== "object" || (run as { graph?: unknown }).graph !== pipeId) return;
-    const catalog = new Map(remoteCatalogNodes.map((n) => [n.id, n]));
-    const built = runGraph(run, catalog, parseSocketType);
+    const built = runGraph(run, new Map(allCatalog.map((n) => [n.id, n])), parseSocketType);
     if (!built) return;
-    const key = `${catalog.size}|${built.nodes.map((n) => n.catalogId).join(",")}|${built.edges.map((e) => e.id).join(",")}`;
+    // The board's label for a kind Atlas has no words for: its title wherever the kind is shown (`kindTitle`).
+    const labels = { ...kindLabels };
+    for (const n of built.nodes) if (n.label && !labels[n.catalogId]) labels[n.catalogId] = n.label;
+    if (Object.keys(labels).length !== Object.keys(kindLabels).length) kindLabels = labels;
+    const catalogSize = allCatalog.length;
+    const key = `${catalogSize}|${built.nodes.map((n) => n.catalogId).join(",")}|${built.edges.map((e) => e.id).join(",")}`;
     if (pipe.runKey === key) return;
     // A plan the user edited away from the board's is kept as it is; only what Reset goes back to follows the board.
     const before = boardPlans[pipeId];
@@ -1180,9 +1187,10 @@
     const nodes: GraphNode[] = built.nodes.map((n) => ({
       uid: n.uid,
       catalogId: n.catalogId,
-      name: n.name,
+      label: n.label,
+      name: kindTitle(n.catalogId, n.label),
       source: n.kind?.source ?? "Daedalus",
-      category: n.kind?.category ?? "Math & Logic",
+      category: n.kind?.category ?? boardGroup(n.catalogId),
       x: n.x,
       y: n.y,
       inputs: n.inputs,
@@ -1623,7 +1631,7 @@
       if (!item || typeof item !== "object") continue;
       const id = String(item.id ?? item.operator ?? item.name ?? "").trim();
       if (!id) continue;
-      const name = String(item.label ?? item.title ?? item.name ?? id).trim() || id;
+      const name = String(item.label ?? item.title ?? item.name ?? "").trim() || readableKind(id);
       const rawSrc = String(item.source ?? item.provider ?? item.namespace ?? "").toLowerCase();
       const source: NodeSource =
         rawSrc.includes("styx") || id.toLowerCase().startsWith("styx.")
@@ -1633,7 +1641,8 @@
             : rawSrc.includes("lemnos") || id.toLowerCase().startsWith("lemnos.")
               ? "Lemnos"
               : "Eidos";
-      const category = inferPaletteCategory(String(item.category ?? item.group ?? ""), id);
+      const category = boardGroup(id, item.category ?? item.group);
+      const asSettings = new Set(settingInputs(item.inputs).map((i) => String(i.name)));
       const parsePorts = (rawPorts: unknown, fallback: CatalogPort[]): CatalogPort[] => {
         if (!Array.isArray(rawPorts)) return fallback;
         return rawPorts.map((p: any, i: number) =>
@@ -1643,8 +1652,8 @@
         );
       };
       // A real board gives a node kind's settings as `config[].fields` (helios-api catalog, Raze #2 2026-12-11).
-      const params: CatalogParam[] = !Array.isArray(item.params) && Array.isArray(item.config)
-        ? paramsFromConfig(item.config)
+      const params: CatalogParam[] = !Array.isArray(item.params) && (Array.isArray(item.config) || Array.isArray(item.inputs))
+        ? paramsFromEntry(item)
         : Array.isArray(item.params)
         ? item.params
             .map((p: any): CatalogParam | null => {
@@ -1676,7 +1685,8 @@
         source,
         category,
         desc: String(item.desc ?? item.summary ?? item.description ?? ""),
-        inputs: parsePorts(item.inputs, [{ name: "in", type: "Frame" }]),
+        // An optional input with a value of its own is a setting (`paramsFromEntry`), not a socket.
+        inputs: parsePorts(Array.isArray(item.inputs) ? item.inputs.filter((i: any) => !asSettings.has(String(i?.name))) : item.inputs, [{ name: "in", type: "Frame" }]),
         outputs: parsePorts(item.outputs, [{ name: "out", type: "Frame" }]),
         params,
       });
@@ -2224,7 +2234,7 @@
     const directKeys = [
       node.uid.toLowerCase(),
       node.catalogId.toLowerCase(),
-      node.name.toLowerCase(),
+      (node.label || node.name).toLowerCase(),
     ];
     for (const k of directKeys) {
       if (liveMap[k]) return liveMap[k]!;
@@ -2289,18 +2299,33 @@
     return { tier: "cool", color: "#10b981", bg: "rgba(16, 185, 129, 0.16)" };
   }
 
-  // ── The node list: the board's `board.pipeline.catalog`, nothing else. Atlas's own words for a node are keyed by
-  // the board's id (EIDOS_CATALOG); a node Atlas has none for shows by its id. ────
+  // ── The node list: the board's `board.pipeline.catalog`, nothing else, less the copies its planner inserts
+  // (`eidos_copy:*`, shown in a run's plan as the board reports them). A kind's title has one source, `kindTitle`,
+  // for its card and every node of it on the canvas: Atlas's words for its id (EIDOS_CATALOG), else the label the
+  // board's own runs give it, else its id read as words. It is listed in Atlas's group for it, else in the board's
+  // own (`boardGroup`). ────
+  let kindLabels = $state.raw<Record<string, string>>({});
+  const atlasWords = (id: string) => EIDOS_CATALOG.find((c) => c.id === id || `eidos:${c.id}` === id);
+  function kindTitle(id: string, label = ""): string {
+    return atlasWords(id)?.name ?? (kindLabels[id] || label || readableKind(id));
+  }
   const allCatalog = $derived.by((): CatalogNode[] => {
-    return remoteCatalogNodes.map((n) => {
-      const ours = EIDOS_CATALOG.find((c) => c.id === n.id || `eidos:${c.id}` === n.id);
-      return ours ? { ...n, name: ours.name, category: ours.category, desc: n.desc || ours.desc } : n;
-    });
+    return remoteCatalogNodes
+      .filter((n) => !n.id.startsWith("eidos_copy:"))
+      .map((n) => {
+        const ours = atlasWords(n.id);
+        return { ...n, name: kindTitle(n.id), category: ours?.category ?? n.category, desc: n.desc || ours?.desc || "" };
+      });
   });
 
   const paletteSections = $derived.by(() => {
     const q = libQuery.trim().toLowerCase();
-    return PALETTE_CATEGORIES.map((cat) => {
+    // Atlas's groups first, in its order, then the board's own, by name.
+    const boardGroups = [...new Set(allCatalog.map((n) => n.category))]
+      .filter((g) => !PALETTE_CATEGORIES.some((c) => c.id === g))
+      .sort((a, b) => a.localeCompare(b))
+      .map((g) => ({ id: g, label: g, color: "#64748b", shortDesc: "" }));
+    return [...PALETTE_CATEGORIES, ...boardGroups].map((cat) => {
       const items = allCatalog.filter((n) => {
         if (n.category !== cat.id) return false;
         if (!q) return true;
@@ -3984,7 +4009,7 @@
     }, pipeId);
   }
 
-  function toggleCategory(cat: PaletteCategory) {
+  function toggleCategory(cat: string) {
     openCategories = { ...openCategories, [cat]: !openCategories[cat] };
   }
 

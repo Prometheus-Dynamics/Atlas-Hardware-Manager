@@ -876,7 +876,7 @@ if piece_locked.refresh().as_bool(False):
     sections: [
       {
         id: "recipe-1-apriltag",
-        heading: "Recipe 1 — High-Speed Tracked AprilTag + Multi-Tag Field Pose (100 FPS)",
+        heading: "Recipe 1 — High-Speed Tracked AprilTag + Multi-Tag Localization (100 FPS)",
         html: `
 <p>The standard competition localization graph for every primary Raze camera on a swerve or tank drivetrain. Combines global-shutter capture, temporal ROI tracking (<code>eidos:detectors.aruco_tracked</code>), multi-tag bundle optimization (<code>eidos:aruco.multi_tag_pose</code>), reprojection residual quality gating, Lemnos IMU heading fusion, and instant LED lock feedback.</p>
 <div class="pd-table-wrap">
@@ -917,7 +917,7 @@ if piece_locked.refresh().as_bool(False):
   </table>
 </div>`,
         code: {
-          title: "Recipe 1 — Complete Tracked AprilTag + Multi-Tag Field Pose Blueprint",
+          title: "Recipe 1 — Complete Tracked AprilTag + Multi-Tag Localization Blueprint",
           tabs: [
             {
               lang: "json",

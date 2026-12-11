@@ -68,46 +68,6 @@ export const CATEGORY_COLOR: Record<string, string> = Object.fromEntries(
   PALETTE_CATEGORIES.map((c) => [c.id, c.color]),
 );
 
-export function inferPaletteCategory(rawCat: string, rawId = ""): PaletteCategory {
-  const idLo = rawId.trim().toLowerCase();
-  const catLo = rawCat.trim().toLowerCase();
-  const hay = `${catLo} ${idLo}`;
-  if (idLo.startsWith("lemnos.") || catLo === "sensors" || catLo === "sensor") {
-    return "Sensors";
-  }
-  if (hay.includes("imu_fuse") || hay.includes("multi_tag_pose") || hay.includes("localization")) {
-    return "Pose & Geometry";
-  }
-  if (hay.includes("imu") || hay.includes("magnetometer") || hay.includes("thermal") || hay.includes("power_monitor") || hay.includes("orientation")) {
-    return "Sensors";
-  }
-  if (hay.includes("cam") || hay.includes("styx.source") || hay.includes("stereo") || hay.includes("undistort") || hay.includes("crop") || hay.includes("resize") || hay.includes("flip") || hay.includes("input")) {
-    return "Camera & Input";
-  }
-  if (idLo.startsWith("eidos:ml.") || idLo === "eidos:export.detections_2d_json" || catLo === "ml" || catLo === "ai & ml") {
-    return "AI & ML";
-  }
-  if (hay.includes("apriltag") || hay.includes("aruco") || hay.includes("fiducial") || hay.includes("tag_")) {
-    return "AprilTag & Fiducials";
-  }
-  if (hay.includes("hsv") || hay.includes("lab") || hay.includes("rgb") || hay.includes("color") || hay.includes("thresh") || hay.includes("otsu") || hay.includes("gray") || hay.includes("wb")) {
-    return "Color & Threshold";
-  }
-  if (hay.includes("contour") || hay.includes("morph") || hay.includes("erode") || hay.includes("dilate") || hay.includes("ccl") || hay.includes("blob") || hay.includes("hull")) {
-    return "Contours & Morphology";
-  }
-  if (hay.includes("blur") || hay.includes("sobel") || hay.includes("canny") || hay.includes("clahe") || hay.includes("sharpen") || hay.includes("filter") || hay.includes("fast") || hay.includes("preprocess") || hay.includes("bilateral")) {
-    return "Filters & Preprocess";
-  }
-  if (hay.includes("pose") || hay.includes("geom") || hay.includes("pnp") || hay.includes("kalman") || hay.includes("triangul") || hay.includes("transform")) {
-    return "Pose & Geometry";
-  }
-  if (hay.includes("export") || hay.includes("publish") || hay.includes("sink") || hay.includes("preview") || hay.includes("annotate") || hay.includes("nt4") || hay.includes("orion") || hay.includes("record") || hay.includes("led") || hay.includes("out")) {
-    return "Outputs & Publish";
-  }
-  return "Math & Logic";
-}
-
 export const TAG_FAMILIES: string[] = [
   "tag36h11",
   "tag16h5",
@@ -147,7 +107,8 @@ export type CatalogNode = {
   id: string;
   name: string;
   source: NodeSource;
-  category: PaletteCategory;
+  /** Atlas's group for it, or the board's own when Atlas has no words for it (`boardGroup`). */
+  category: PaletteCategory | (string & {});
   desc: string;
   inputs: CatalogPort[];
   outputs: CatalogPort[];
@@ -158,7 +119,7 @@ export const EIDOS_CATALOG: CatalogNode[] = [
   // ── Sensors (#f97316 — Lemnos Daedalus sources) ─────────────────────────────
   {
     id: "lemnos.imu",
-    name: "Lemnos IMU",
+    name: "IMU Sensor",
     source: "Lemnos",
     category: "Sensors",
     desc: "Streams live board accelerometer and gyroscope readings from Lemnos.",
@@ -171,7 +132,7 @@ export const EIDOS_CATALOG: CatalogNode[] = [
   },
   {
     id: "lemnos.orientation",
-    name: "Lemnos Orientation",
+    name: "IMU Orientation",
     source: "Lemnos",
     category: "Sensors",
     desc: "Streams hardware-fused board quaternion and roll/pitch/yaw heading.",
@@ -365,7 +326,7 @@ export const EIDOS_CATALOG: CatalogNode[] = [
   },
   {
     id: "eidos:stereo.split_sbs",
-    name: "Side-by-Side Stereo Split",
+    name: "Split Side-by-Side",
     source: "Eidos",
     category: "Camera & Input",
     desc: "Splits a side-by-side stereo frame into synchronized left and right camera streams.",
@@ -991,7 +952,7 @@ export const EIDOS_CATALOG: CatalogNode[] = [
   },
   {
     id: "aruco.multi_tag_pose",
-    name: "Multi-Tag Field Pose",
+    name: "Multi-Tag Localization",
     source: "Eidos",
     category: "AprilTag & Fiducials",
     desc: "Solves a single rock-solid 3D robot field pose jointly across all visible tags.",
@@ -1196,7 +1157,7 @@ export const EIDOS_CATALOG: CatalogNode[] = [
   },
   {
     id: "eidos:export.map_json",
-    name: "3D Map Export",
+    name: "3D Map JSON",
     source: "Eidos",
     category: "Outputs & Publish",
     desc: "Publishes live sparse 3D map points & keyframe trajectory (`mapping-3d-live`) to Atlas Localization.",
@@ -1206,7 +1167,7 @@ export const EIDOS_CATALOG: CatalogNode[] = [
   },
   {
     id: "eidos:export.depth_json",
-    name: "Depth Cloud Export",
+    name: "Depth Cloud JSON",
     source: "Eidos",
     category: "Outputs & Publish",
     desc: "Publishes live stereo or monocular depth point clouds (`mono-depth-live`) to Atlas Localization.",
@@ -1308,7 +1269,7 @@ export const EIDOS_CATALOG: CatalogNode[] = [
   // ── AI & ML (#8b5cf6 — Eidos `eidos-ml` TFLite / Edge TPU nodes) ────────────
   {
     id: "eidos:ml.yolo_detect",
-    name: "YOLO Object Detect",
+    name: "YOLO Object Detector",
     source: "Eidos",
     category: "AI & ML",
     desc: "Runs YOLOv5/v8/v11 INT8/FP32 TFLite detection on CPU or Edge TPU NPU with live bounding-box overlay.",
@@ -1374,7 +1335,7 @@ export const EIDOS_CATALOG: CatalogNode[] = [
   },
   {
     id: "eidos:ml.classify",
-    name: "Image Classifier",
+    name: "AI Image Classifier",
     source: "Eidos",
     category: "AI & ML",
     desc: "Runs TFLite image classification (MobileNet / EfficientNet) on CPU or Edge TPU NPU returning top-K classes.",
@@ -1426,7 +1387,7 @@ export const EIDOS_CATALOG: CatalogNode[] = [
   },
   {
     id: "eidos:export.detections_2d_json",
-    name: "Export 2D Detections JSON",
+    name: "2D Detections JSON",
     source: "Eidos",
     category: "AI & ML",
     desc: "Publishes 2D YOLO bounding boxes and top-K classifications as structured JSON over Orion / PDLib.",
@@ -1435,6 +1396,79 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { name: "classes", type: "Detections" },
     ],
     outputs: [{ name: "json", type: "Scalar" }],
+    params: [],
+  },
+
+  // ── Atlas's words for node kinds by the ids a board gives them (HeliOS's fixture, f56b2edc), named as HeliOS's
+  // own pipelines label them. Only the words: ports and settings are the board's. ──
+  {
+    id: "styx.source",
+    name: "Camera Input",
+    source: "Styx",
+    category: "Camera & Input",
+    desc: "Frames from one of the board's cameras.",
+    inputs: [],
+    outputs: [],
+    params: [],
+  },
+  {
+    id: "eidos:filter.contrast_stretch",
+    name: "Contrast Stretch",
+    source: "Eidos",
+    category: "Filters & Preprocess",
+    desc: "Stretches the brightness between Low and High to the full range, so a dim or flat picture uses all of it.",
+    inputs: [],
+    outputs: [],
+    params: [],
+  },
+  {
+    id: "eidos:detectors.apriltag_pose",
+    name: "AprilTag Pose",
+    source: "Eidos",
+    category: "AprilTag & Fiducials",
+    desc: "Finds AprilTags in a frame and solves each tag's 3D pose.",
+    inputs: [],
+    outputs: [],
+    params: [],
+  },
+  {
+    id: "eidos:export.apriltag_json",
+    name: "AprilTag JSON",
+    source: "Eidos",
+    category: "Outputs & Publish",
+    desc: "Writes the tags found, their poses and the fused camera pose as JSON for the board to publish.",
+    inputs: [],
+    outputs: [],
+    params: [],
+  },
+  {
+    id: "eidos:mapping.live_map",
+    name: "Live 3D Mapper",
+    source: "Eidos",
+    category: "Pose & Geometry",
+    desc: "Builds a 3D map of the field from the camera's poses and depth as the robot moves.",
+    inputs: [],
+    outputs: [],
+    params: [],
+  },
+  {
+    id: "eidos:dense.map",
+    name: "Dense Depth Map",
+    source: "Eidos",
+    category: "Pose & Geometry",
+    desc: "Estimates depth for the whole picture from one camera's keyframes.",
+    inputs: [],
+    outputs: [],
+    params: [],
+  },
+  {
+    id: "eidos:depth.stereo",
+    name: "Stereo Depth",
+    source: "Eidos",
+    category: "Camera & Input",
+    desc: "Depth from a left and right picture of the same scene.",
+    inputs: [],
+    outputs: [],
     params: [],
   },
 ];

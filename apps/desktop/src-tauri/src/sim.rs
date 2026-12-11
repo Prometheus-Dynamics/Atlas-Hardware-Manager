@@ -1606,6 +1606,13 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         }
         // The simulated node's test hooks: each changes the board's state at once.
         "sim.node" => {
+            /// A catalog's size: all of it, or its first nodes.
+            #[derive(Deserialize)]
+            #[serde(untagged)]
+            enum CatalogSize {
+                All(bool),
+                Nodes(usize),
+            }
             #[derive(Deserialize)]
             struct StyxLabel {
                 camera: String,
@@ -1676,9 +1683,10 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 /// Starts (`true`) or stops a simulated helios-api on the board: the board API's journal
                 /// and restart calls as actions of its `helios-*` resource (atlas-sim-node `helios`).
                 helios: Option<bool>,
-                /// Starts the simulated helios-api again with a pipeline catalog of this many nodes, paged as
-                /// helios-api pages it (atlas-sim-node `helios` `start_with_catalog`).
-                helios_catalog: Option<usize>,
+                /// Starts the simulated helios-api again with daedalusd and a pipeline catalog: `true` the whole
+                /// catalog HeliOS recorded, served page for page as it was; a number its first that many nodes,
+                /// paged as helios-api pages them (atlas-sim-node `helios` `start_with_catalog`).
+                helios_catalog: Option<CatalogSize>,
                 /// Puts a calibration target in view of the simulated helios-api's camera (`true`) or takes it
                 /// away (atlas-sim-node `calibration`).
                 calibration_target: Option<bool>,
@@ -1808,9 +1816,13 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                         })
                     });
                     let helios = match (hook.helios_catalog, hook.helios) {
-                        (Some(nodes), _) => {
+                        (Some(size), _) => {
                             node.stop_helios();
-                            node.start_helios_with_catalog(nodes)
+                            node.start_helios_with_catalog(match size {
+                                CatalogSize::All(true) => usize::MAX,
+                                CatalogSize::All(false) => 0,
+                                CatalogSize::Nodes(nodes) => nodes,
+                            })
                         }
                         (None, Some(true)) => node.start_helios(),
                         (None, Some(false)) => {

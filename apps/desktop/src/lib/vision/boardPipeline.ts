@@ -1,10 +1,12 @@
-// A pipeline as a board reports it, read the way a real board gives it (Raze #2 read 2026-12-11; HeliOS d55819d5):
-// - `board.pipeline.list` names the stored pipelines only; no call returns a stored graph's document.
+// A pipeline as a board reports it, read the way a real board gives it (Raze #2 read 2026-12-11; HeliOS d55819d5,
+// f56b2edc's fixture):
+// - `board.pipeline.list` names the stored pipelines; `board.pipeline.graph` gives one's document.
 // - A run's whole plan is in `board.pipeline.heatmap`'s `run`: `nodes` (each node's name, by plan index),
 //   `plan_explain.nodes` (each node's kind: `{id, node}`, the catalog's id) and `plan_explain.edges` (the wires:
 //   `{from_node, from_port, to_node, to_port}`, ports by name). Index 0 is the host and `eidos_copy:*` nodes are
 //   copies the planner added: neither is the pipeline's own.
-// - A node kind's settings are in the catalog entry's `config[].fields` (`{name, label, type, default}`).
+// - A node kind's settings are in the catalog entry's `config[].fields` (`{name, label, type, default}`), and in its
+//   optional inputs that have a default (a document sets either as a constant by its name).
 // - A run's settings are in `active`/`active_runs`; `board.pipeline.patch` changes them by name.
 import type { CatalogNode, CatalogParam, CatalogPort, SocketType } from "./eidosCatalog";
 
@@ -89,9 +91,42 @@ export function paramsFromConfig(config: unknown): CatalogParam[] {
   return out;
 }
 
+/** The settings a catalog entry's optional inputs give: each optional input with a value of its own (a number, a
+ *  word, true or false) as a field, by `paramsFromConfig`'s rules; a document sets it as a constant by its name. */
+export function settingInputs(inputs: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(inputs)) return [];
+  return inputs.filter(
+    (i): i is Record<string, unknown> =>
+      !!i && typeof i === "object" && i.optional === true && i.default !== null && i.default !== undefined && typeof i.default !== "object",
+  );
+}
+
+/** A catalog entry's settings: its config fields, then its optional inputs that have a default (`settingInputs`). */
+export function paramsFromEntry(entry: { config?: unknown; inputs?: unknown }): CatalogParam[] {
+  return [...paramsFromConfig(entry.config), ...paramsFromConfig([{ fields: settingInputs(entry.inputs) }])];
+}
+
+/** A node kind's id read as words, for a kind Atlas has none for and no board label is known: its last part,
+ *  `eidos:filter.contrast_stretch` → "Contrast Stretch". */
+export function readableKind(id: string): string {
+  const last = id.split(":").pop()!.split(".").pop()!;
+  return last.split(/[_-]+/).filter(Boolean).map((w) => w[0]!.toUpperCase() + w.slice(1)).join(" ") || id;
+}
+
+/** The group a board's node kind is listed in when Atlas has no words for it: the board's own category, else its id's
+ *  first part (`eidos:filter.x` → "Filter", `lemnos.imu` → "Lemnos"). */
+export function boardGroup(id: string, category?: unknown): string {
+  if (typeof category === "string" && category.trim()) return category.trim();
+  const rest = id.includes(":") ? id.slice(id.indexOf(":") + 1) : id;
+  const first = rest.split(".")[0] || rest;
+  return readableKind(first);
+}
+
 export type RunNode = {
   uid: string;
   catalogId: string;
+  /** The node's name in this run (`run.nodes`), as the board's heatmap names its step; "" when it gives none. */
+  label: string;
   name: string;
   kind: CatalogNode | null;
   x: number;
@@ -122,7 +157,8 @@ export function runGraph(run: unknown, catalog: ReadonlyMap<string, CatalogNode>
     own.set(index, {
       uid: `run${index}`,
       catalogId: id,
-      name: named || kind?.name || id,
+      label: named,
+      name: kind?.name || named || id,
       kind,
       x: 0,
       y: 0,

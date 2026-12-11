@@ -21,12 +21,13 @@
 //!   `pipeline_catalog` shapes (`available` false, with the reason, and `next` null). Started with catalog
 //!   nodes ([`SimHelios::start_with_catalog`]), the catalog is paged as helios-api pages it (HeliOS 268f9226
 //!   `api/board.toml` `board.pipeline.catalog`, `pipeline_bridge.rs` `cmd_catalog`): `after` a node id (empty:
-//!   the first page), `count` the nodes on the page, `next` the id to ask after, null on the last page. It
-//!   pages by [`CATALOG_PER_PAGE`] nodes where helios-api pages by 32 KiB, so a short list spans pages. With a
+//!   the first page), `count` the nodes on the page, `next` the id to ask after, null on the last page. The whole
+//!   catalog is served page for page as HeliOS recorded it ([`FIXTURE`]); a shorter one (its first nodes) is paged
+//!   by [`CATALOG_PER_PAGE`] nodes where helios-api pages by 32 KiB, so a short list spans pages. With a
 //!   catalog it runs daedalusd: `.list` gives its stored pipelines ([`GRAPHS`]) and the running one; `.activate`
 //!   and `.stop` start and stop one; `.patch` holds a run's settings and reports them back, refusing one out of
 //!   range in helios-api's words, with no effect on what the run finds; `.heatmap` gives the running one's step
-//!   timings ([`STEPS`]) and its run's plan as a real board reports it (`pipelines.json`); `.detections` its one tag
+//!   timings ([`STEPS`]) and its run as daedalusd reports it ([`FIXTURE`]); `.detections` its one tag
 //!   ([`TAG_ID`]), all in helios/api/board.toml's shapes.
 //!
 //! - `calibration.*`: one session at a time, in helios-api's shapes and words as Raze #2 gave them (HeliOS dev.1142,
@@ -131,8 +132,8 @@ pub const CALIBRATION_SIZE: (u32, u32) = crate::calibration::SIZE;
 pub const NO_PIPELINES: &str = "daedalusd is not running on the simulated board";
 /// The network name the simulated board has from its image.
 pub const IMAGE_HOSTNAME: &str = "sim-board";
-/// The pipelines a simulated daedalusd has stored, by name: the ones HeliOS builds, which every board lists, in its
-/// order (helios-api `pipeline_bridge.rs` `PRESETS` at d55819d5; Raze #2 lists the same, by name only).
+/// The pipelines a simulated daedalusd has stored, by name: the ones HeliOS builds, which every board lists, in the
+/// order helios-api lists them in `pipelines` ([`FIXTURE`] `pipeline_list`; its `graphs` are the same names sorted).
 pub const GRAPHS: [&str; 7] = [
     "apriltag-live",
     "mapping-3d-live",
@@ -143,21 +144,26 @@ pub const GRAPHS: [&str; 7] = [
     "ml-classify-live",
 ];
 /// The steps of an active simulated tag pipeline and their average time, in µs: its heatmap's rows, by the names
-/// its plan gives its nodes ([`plan`]).
+/// its run report gives its nodes ([`FIXTURE`]).
 pub const STEPS: [(&str, f64); 2] = [("Camera Input", 1200.0), ("AprilTag Pose", 800.0)];
-/// What a real board serves of its pipelines' insides (`pipelines.json`, read from Raze #2 on 2026-12-11): the
-/// catalog entries of the nodes its presets use, and the plan of each preset it was seen running, as
-/// `board.pipeline.heatmap` gives it in `run` (its nodes' kinds and names, its wires).
-const PIPELINES: &str = include_str!("pipelines.json");
+/// The board.pipeline answers of a host built as daedalusd builds one, with the plugins an image loads, kept as
+/// HeliOS wrote them (`board-pipeline.json`, helios-api `conformance::simulator_fixture` at HeliOS f56b2edc; its
+/// `from` names each library's commit and that it was built on a PC, not a board): the catalog's pages, the list,
+/// and for each preset its document (`board.pipeline.graph`) and a run's report (`board.pipeline.heatmap` `run`).
+pub const FIXTURE: &str = include_str!("board-pipeline.json");
 
-fn pipelines() -> &'static Value {
+fn fixture() -> &'static Value {
     static PARSED: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
-    PARSED.get_or_init(|| serde_json::from_str(PIPELINES).unwrap_or(Value::Null))
+    PARSED.get_or_init(|| serde_json::from_str(FIXTURE).unwrap_or(Value::Null))
 }
 
-/// The plan of preset `graph` as a real board reports its run, or null for a preset no board was seen running.
-fn plan(graph: &str) -> Value {
-    pipelines()["plans"][graph].clone()
+/// The catalog's nodes, in the order its recorded pages give them.
+fn fixture_nodes() -> impl Iterator<Item = &'static Value> {
+    fixture()["catalog_pages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|page| page["nodes"].as_array().into_iter().flatten())
 }
 
 /// The plan a run of a graph of the user's own reports, as daedalusd explains one it planned from that document with
@@ -195,38 +201,9 @@ fn plan_of_document(document: &Value) -> Value {
     })
 }
 
-/// The document a preset runs as, made from the plan a board was seen running it with (the sim keeps no constants:
-/// a board's document carries each node's, which the sim does not invent); null for a preset with no such plan.
-fn document_of_plan(graph: &str) -> Value {
-    let plan = plan(graph);
-    let Some(nodes) = plan["nodes"].as_array() else {
-        return Value::Null;
-    };
-    let labels = plan["labels"].as_array().cloned().unwrap_or_default();
-    let nodes: Vec<Value> = nodes
-        .iter()
-        .map(|node| {
-            let at = node["node"].as_u64().unwrap_or_default() as usize;
-            if node["id"] == "host" {
-                json!({ "id": "host", "kind": "host_bridge", "port_types": {} })
-            } else {
-                json!({ "id": node["id"], "label": labels.get(at).cloned().unwrap_or(Value::Null) })
-            }
-        })
-        .collect();
-    let edges: Vec<Value> = plan["edges"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|edge| {
-            json!({
-                "from": { "node": edge["from_node"], "port": edge["from_port"] },
-                "to": { "node": edge["to_node"], "port": edge["to_port"] },
-                "policy": { "kind": "latest_only" },
-            })
-        })
-        .collect();
-    json!({ "format": "daedalus.graph", "schema_version": 1, "metadata": {}, "graph": { "nodes": nodes, "edges": edges } })
+/// The document a preset runs as, as `board.pipeline.graph` gave it ([`FIXTURE`]); null for a name that is no preset.
+fn preset_document(graph: &str) -> Value {
+    fixture()["presets"][graph]["graph"]["document"].clone()
 }
 /// The tag an active simulated pipeline sees.
 pub const TAG_ID: u64 = 7;
@@ -913,7 +890,7 @@ impl Journal {
         if !GRAPHS.contains(&name.as_str()) {
             return Err(format!("no pipeline `{name}` is stored"));
         }
-        let document = document_of_plan(&name);
+        let document = preset_document(&name);
         if document.is_null() {
             return Err(format!("`{name}`'s document is not simulated"));
         }
@@ -1307,7 +1284,8 @@ impl Journal {
         out
     }
 
-    /// One page of the catalog after node `after` (empty: from the first), as helios-api gives it.
+    /// One page of the catalog after node `after` (empty: from the first), as helios-api gives it: the whole
+    /// catalog's recorded page, or a page of a shorter one.
     fn catalog_page(&self, args: &Value) -> Value {
         if self.catalog.is_empty() {
             return json!({
@@ -1319,6 +1297,23 @@ impl Journal {
             });
         }
         let after = args.get("after").and_then(Value::as_str).unwrap_or("");
+        if self.catalog.len() == fixture_nodes().count() {
+            let pages = fixture()["catalog_pages"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let at = if after.is_empty() {
+                Some(0)
+            } else {
+                pages
+                    .iter()
+                    .position(|page| page["next"] == after)
+                    .map(|at| at + 1)
+            };
+            return at.and_then(|at| pages.get(at).cloned()).unwrap_or_else(
+                || json!({ "available": true, "count": 0, "nodes": [], "next": Value::Null }),
+            );
+        }
         let start = if after.is_empty() {
             0
         } else {
@@ -1521,9 +1516,14 @@ impl Journal {
                         entry
                     })
                     .collect();
-                let graphs: Vec<Value> = pipelines.iter().map(|p| p["name"].clone()).collect();
+                let mut graphs: Vec<&str> = pipelines
+                    .iter()
+                    .filter_map(|p| p["name"].as_str())
+                    .collect();
+                graphs.sort_unstable();
                 let mut out = json!({
                     "available": true,
+                    "camera_socket": Value::Null,
                     "graphs": graphs,
                     "pipelines": pipelines,
                     "runs": self.active_runs.iter().map(Active::json).collect::<Vec<_>>(),
@@ -2150,19 +2150,25 @@ fn write_record(orion: &Orion, resource: &ResourceName) -> Result<(), String> {
     Ok(())
 }
 
-/// The simulated catalog's first `count` nodes: the real board's entries for the nodes its presets use
-/// ([`PIPELINES`]), as helios-api lists them.
+/// The simulated catalog's first `count` nodes ([`FIXTURE`]'s, as helios-api lists them); all with `count` at or
+/// above their number.
 fn catalog_nodes(count: usize) -> Vec<Value> {
-    pipelines()["catalog"]
-        .as_array()
-        .map(|all| all.iter().take(count).cloned().collect())
-        .unwrap_or_default()
+    fixture_nodes().take(count).cloned().collect()
 }
 
-/// A run as `board.pipeline.heatmap` reports it in `run` (Daedalus's run report): its plan's nodes by name, and the
-/// plan (`plan_explain`: each node's kind, the wires), for a preset whose plan a board was seen giving; null else.
+/// A run as `board.pipeline.heatmap` reports it in `run` (Daedalus's run report): a preset's as HeliOS recorded it
+/// ([`FIXTURE`]), with this run's graph and number; a graph of the user's own planned from its document with nothing
+/// inserted; null for neither.
 fn run_report(active: &Active, document: Option<&Value>) -> Value {
-    let plan = document.map_or_else(|| plan(&active.graph), plan_of_document);
+    let Some(document) = document else {
+        let mut run = fixture()["presets"][active.graph.as_str()]["heatmap"]["run"].clone();
+        if run.is_object() {
+            run["graph"] = json!(active.graph);
+            run["run"] = json!(active.run_id);
+        }
+        return run;
+    };
+    let plan = plan_of_document(document);
     if plan.is_null() {
         return Value::Null;
     }
@@ -2509,6 +2515,78 @@ mod tests {
                 .map(|n| n["id"].clone())
                 .collect::<Vec<_>>()
         );
+    }
+
+    /// The whole catalog, the list, each preset's document and each preset's run report are HeliOS's fixture, unchanged.
+    #[test]
+    fn it_serves_the_fixture_as_helios_recorded_it() {
+        let recorded = fixture();
+        let mut journal = Journal {
+            catalog: catalog_nodes(usize::MAX),
+            ..Journal::new()
+        };
+        // The catalog: page for page as recorded, so its node ids are the fixture's.
+        let mut after = String::new();
+        let mut pages = Vec::new();
+        loop {
+            let page = journal
+                .answer(
+                    "board.pipeline.catalog",
+                    json!({ "after": after }).to_string().as_bytes(),
+                )
+                .unwrap();
+            let next = page["next"].as_str().map(str::to_owned);
+            pages.push(page);
+            match next {
+                Some(next) => after = next,
+                None => break,
+            }
+        }
+        assert_eq!(Value::Array(pages.clone()), recorded["catalog_pages"]);
+        let ids = |pages: &[Value]| -> Vec<Value> {
+            pages
+                .iter()
+                .flat_map(|p| {
+                    p["nodes"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|n| n["id"].clone())
+                })
+                .collect()
+        };
+        assert_eq!(
+            ids(&pages),
+            ids(recorded["catalog_pages"].as_array().unwrap())
+        );
+        assert_eq!(
+            ids(&pages).len() as u64,
+            recorded["catalog_nodes"].as_u64().unwrap()
+        );
+        // The list: the presets helios-api lists, in its order, none running.
+        let list = journal.answer("board.pipeline.list", b"{}").unwrap();
+        assert_eq!(list["graphs"], recorded["pipeline_list"]["graphs"]);
+        assert_eq!(list["pipelines"], recorded["pipeline_list"]["pipelines"]);
+        // Each preset's document as board.pipeline.graph gave it, and its run as the heatmap reported it.
+        for graph in GRAPHS {
+            let got = journal
+                .answer(
+                    "board.pipeline.graph",
+                    json!({ "name": graph }).to_string().as_bytes(),
+                )
+                .unwrap();
+            assert_eq!(got, recorded["presets"][graph]["graph"], "{graph}");
+            journal
+                .answer(
+                    "board.pipeline.activate",
+                    json!({ "name": graph }).to_string().as_bytes(),
+                )
+                .unwrap();
+            let heatmap = journal.answer("board.pipeline.heatmap", b"{}").unwrap();
+            let mut want = recorded["presets"][graph]["heatmap"]["run"].clone();
+            want["run"] = heatmap["run"]["run"].clone();
+            assert_eq!(heatmap["run"], want, "{graph}");
+        }
     }
 
     /// A patch holds what it is given as a board does, reports it back, and starts the run again; a value out of
