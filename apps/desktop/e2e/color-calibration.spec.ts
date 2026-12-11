@@ -6,6 +6,48 @@ import { DEMO, SETTLE, acted, demoSettled, expect, test } from "./bridge";
 
 const BOARD = DEMO.running;
 
+test("the chart box is drawn only once a box is started: an opened page shows the picture clean", async ({ app, bridge }) => {
+  await demoSettled(app);
+  await bridge.call("sim.node", { styx: true });
+  await acted(bridge, "board.open", BOARD.id, () => app.locator("aside.side").getByText(BOARD.name, { exact: true }).click());
+  const open = async () => {
+    await app.locator("aside.side").getByText("Color Calibration").click();
+    await expect(app.locator("header.top h1")).toHaveText("Color Calibration");
+    await expect(app.locator(".cc-img")).toHaveAttribute("src", /^data:image\/jpeg;base64,/, SETTLE);
+  };
+  await open();
+  const box = app.locator("[data-roi-box]");
+  await expect(app.getByRole("button", { name: "Box ROI", exact: true })).toHaveClass(/on/);
+  await expect(box).toHaveCount(0);
+  await expect(app.locator("[data-roi-corner]")).toHaveCount(0);
+
+  // Box ROI chosen and a box dragged on the picture: the box and its grid.
+  await app.getByRole("button", { name: "Box ROI", exact: true }).click();
+  await expect(box).toHaveCount(0);
+  const stage = (await app.locator(".cc-stage").boundingBox())!;
+  await app.mouse.move(stage.x + stage.width * 0.3, stage.y + stage.height * 0.3);
+  await app.mouse.down();
+  await app.mouse.move(stage.x + stage.width * 0.5, stage.y + stage.height * 0.5, { steps: 5 });
+  await app.mouse.move(stage.x + stage.width * 0.7, stage.y + stage.height * 0.7, { steps: 5 });
+  await app.mouse.up();
+  await expect(box).toHaveCount(1);
+  // The chart's grid inside it (a vertical line has no width, so it is counted, not asked whether it shows).
+  expect(await box.locator("line").count()).toBeGreaterThan(0);
+  await expect(box.locator("polygon")).toBeVisible();
+  await expect(app.locator("[data-roi-corner]")).toHaveCount(4);
+
+  // Away and back: the page opens clean again.
+  await app.locator("aside.side").getByText(BOARD.name, { exact: true }).click();
+  await expect(app.locator(".cc-stage")).toHaveCount(0);
+  await open();
+  await expect(box).toHaveCount(0);
+
+  // Solve ROI with no box: a box to drag onto the chart, and nothing solved.
+  await app.getByRole("button", { name: "Solve ROI", exact: true }).click();
+  await expect(box).toHaveCount(1);
+  await expect(app.getByText("Drag the box over your color chart, then press Solve ROI.")).toBeVisible();
+});
+
 for (const colorScheme of ["light", "dark"] as const) {
   test.describe(colorScheme, () => {
     test.use({ colorScheme });

@@ -151,6 +151,9 @@
     { x: 76, y: 76 },
     { x: 24, y: 76 },
   ]);
+  // The box is drawn only once the person starts one (or asks to solve with none): an opened page shows the camera's
+  // picture clean (the user, 2026-12-11: a chart grid over the picture on opening "looks bad").
+  let boxShown = $state(false);
   let roiDrag = $state<
     | null
     | { mode: "draw"; startX: number; startY: number }
@@ -314,6 +317,7 @@
       return;
     }
     const p = stagePct(e);
+    boxShown = true;
     roiDrag = { mode: "draw", startX: p.x, startY: p.y };
     corners = [p, { ...p }, { ...p }, { ...p }];
   }
@@ -420,6 +424,12 @@
   }
 
   function solveFromBoxRoi() {
+    if (!boxShown) {
+      // No box yet: show one where it can be dragged onto the chart, and solve nothing.
+      boxShown = true;
+      notice = { tone: "info", text: "Drag the box over your color chart, then press Solve ROI." };
+      return;
+    }
     // Sample every cell center inside the 4-corner ROI box to compute neutral white balance & CCM
     let rSum = 0, gSum = 0, bSum = 0, hits = 0;
     for (let row = 0; row < gridRows; row++) {
@@ -628,9 +638,9 @@
         </div>
       {/if}
 
-      {#if tool === "roi"}
+      {#if tool === "roi" && boxShown}
         <!-- Interactive Quad Box ROI Overlay -->
-        <svg class="roi-svg" viewBox="0 0 100 100" preserveAspectRatio="none">
+        <svg class="roi-svg" viewBox="0 0 100 100" preserveAspectRatio="none" data-roi-box>
           <polygon
             points={quadPointsStr}
             fill="rgba(56, 189, 248, 0.08)"
