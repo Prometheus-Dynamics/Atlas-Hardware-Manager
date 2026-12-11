@@ -5,6 +5,7 @@
 // simulated devices; the click tests use it. Nothing else in the UI knows which one is in use.
 
 import { IS_WEB_MODE } from "./mode";
+import { RETRY_CAP_MS } from "./linkHold";
 import { askBoard } from "./web";
 
 export type Update = { topic: string; data: unknown };
@@ -83,7 +84,7 @@ function bridgeTransport(): Transport {
             missed += 1;
             if (missed === 2) onLink(error instanceof Error ? error.message : String(error));
             await new Promise((done) => setTimeout(done, wait));
-            wait = Math.min(wait * 2, 5000);
+            wait = Math.min(wait * 2, RETRY_CAP_MS);
           }
         }
       })();

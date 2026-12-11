@@ -2,6 +2,7 @@
 // with `topic(name)`; it is `undefined` until the core has said it once.
 
 import { call, follow, type Snapshot, type Update } from "../api/client";
+import { type LinkLoss, holdLeft, shownLoss } from "../api/linkHold";
 import { tagCamera } from "../vision/cameraResults";
 import type { Inventory, Job, Scan, Settings } from "../api/types";
 
@@ -152,6 +153,29 @@ function scheduleTopicFlush() {
   }
 }
 
+/** The core link as last reported (null while it is up), and the timer that shows a held loss when its hold ends. */
+let linkLoss: LinkLoss | null = null;
+let linkTimer: ReturnType<typeof setTimeout> | undefined;
+
+function showLink() {
+  app.unreachable = shownLoss(linkLoss, Date.now(), app.ready);
+  clearTimeout(linkTimer);
+  const left = holdLeft(linkLoss, Date.now(), app.ready);
+  if (left > 0) linkTimer = setTimeout(showLink, left);
+}
+
+/** The link was lost (why), or is back (""). A loss is shown once it has lasted past the hold (see linkHold.ts). */
+function reportLink(lost: string) {
+  if (lost === "") {
+    linkLoss = null;
+  } else if (linkLoss) {
+    linkLoss.reason = lost;
+  } else {
+    linkLoss = { reason: lost, since: Date.now() };
+  }
+  showLink();
+}
+
 function onSnapshot(snapshot: Snapshot) {
   pendingTopics.clear();
   app.version = snapshot.version;
@@ -165,7 +189,7 @@ function onSnapshot(snapshot: Snapshot) {
     }
   }
   app.ready = true;
-  app.unreachable = "";
+  reportLink("");
   applyTheme();
 }
 
@@ -217,10 +241,10 @@ export async function start() {
   let wait = 250;
   for (;;) {
     try {
-      await follow(onSnapshot, onUpdate, (lost) => (app.unreachable = lost));
+      await follow(onSnapshot, onUpdate, reportLink);
       return;
     } catch (error) {
-      app.unreachable = error instanceof Error ? error.message : String(error);
+      reportLink(error instanceof Error ? error.message : String(error));
       await new Promise((done) => setTimeout(done, wait));
       wait = Math.min(wait * 2, 5000);
     }
