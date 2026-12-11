@@ -290,9 +290,12 @@ else
 fi
 
 stage "the UI bridge with the simulated devices"
-cargo build --locked -p atlas-app --features sim --bin atlas-ui-bridge
+cargo build --locked -p atlas-app --features sim --bin atlas-ui-bridge -p atlas-step --bin atlas-step
 # The click tests run a copy: `cargo test` below rebuilds the package's binaries in target/debug
-# while they run. It is moved into place whole, then said to be ready.
+# while they run. It is moved into place whole, then said to be ready. The robot CAD converter goes beside it,
+# where the app looks for it (robot_model.rs).
+cp -f "$target/debug/atlas-step" "${ATLAS_UI_BRIDGE%/*}/atlas-step.new"
+mv -f "${ATLAS_UI_BRIDGE%/*}/atlas-step.new" "${ATLAS_UI_BRIDGE%/*}/atlas-step"
 cp -f "$target/debug/atlas-ui-bridge" "$ATLAS_UI_BRIDGE.new"
 mv -f "$ATLAS_UI_BRIDGE.new" "$ATLAS_UI_BRIDGE"
 echo "$SECONDS" >"$ATLAS_UI_BRIDGE_READY"
@@ -303,7 +306,7 @@ echo "$SECONDS" >"$ATLAS_UI_BRIDGE_READY"
 clicks_key="" clicks_known=""
 if [ ${#pw_args[@]} -eq 0 ] && [ -z "$screens" ]; then
   if data_key=$(gate_data_key) \
-    && clicks_key=$(python3 -I scripts/bin-key.py key "clicks ${shell_dir##*/}" "$data_key" --dir "$built" -- "$ATLAS_UI_BRIDGE"); then
+    && clicks_key=$(python3 -I scripts/bin-key.py key "clicks ${shell_dir##*/}" "$data_key" --dir "$built" -- "$ATLAS_UI_BRIDGE" "${ATLAS_UI_BRIDGE%/*}/atlas-step"); then
     if gate_known clicks "$clicks_key"; then
       if [ -n "$pw_pid" ]; then
         kill -TERM -- "-$pw_pid" 2>/dev/null || true

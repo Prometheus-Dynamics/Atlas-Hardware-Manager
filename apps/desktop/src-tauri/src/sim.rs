@@ -1435,6 +1435,16 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             lock(&world.inner.picks.saves).push_back(path.clone());
             Ok(serde_json::json!({ "path": path }))
         }
+        // Any file the simulated person chooses next, by its path (a robot's CAD, say).
+        "sim.pick_file" => {
+            #[derive(Deserialize)]
+            struct File {
+                path: PathBuf,
+            }
+            let File { path } = args(name, arguments)?;
+            lock(&world.inner.picks.queued).push_back(path.clone());
+            Ok(serde_json::json!({ "path": path }))
+        }
         "sim.pick_firmware" => {
             #[derive(Deserialize)]
             struct Firmware {

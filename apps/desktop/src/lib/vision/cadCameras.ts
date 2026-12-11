@@ -31,7 +31,8 @@ export function facingOf(text: string): [number, number, number] | null {
 }
 
 const deg = (r: number) => (r * 180) / Math.PI;
-const tidy = (v: number) => Math.round(v * 1e4) / 1e4;
+// Rounded to a tenth of a millimetre or degree; never -0 (shown as "0").
+const tidy = (v: number) => Math.round(v * 1e4) / 1e4 + 0;
 
 /** The mount of a camera at `at` (metres) looking along `facing` (unit, robot frame); upside down when `inverted`. */
 export function mountFacing(at: readonly number[], facing: readonly number[], inverted = false): Mount {

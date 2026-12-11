@@ -125,7 +125,7 @@ tar = "0.4"
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 sha2 = { version = "0.11", optional = true }
 # `signal`: the exit line names the signal that ended the app (src/exit.rs).
-tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 
 [dev-dependencies]
 tempfile = "3"

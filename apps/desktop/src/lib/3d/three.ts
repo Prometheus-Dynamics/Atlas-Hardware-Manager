@@ -4,8 +4,8 @@
 // (svelte-check), so the list cannot fall behind unseen. The studio scene and three's own controls and loader
 // import what they need from "three" directly.
 export {
-  ArrowHelper, AxesHelper, Box3, BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, Color, ConeGeometry,
-  CylinderGeometry, DoubleSide, EdgesGeometry, Group, InstancedMesh, Line, LineBasicMaterial, LineSegments, Material,
+  AmbientLight, ArrowHelper, AxesHelper, Box3, Box3Helper, BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, Color, ConeGeometry,
+  CylinderGeometry, DirectionalLight, DoubleSide, EdgesGeometry, Group, InstancedMesh, Line, LineBasicMaterial, LineSegments, Material,
   Matrix4, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, NearestFilter, Object3D,
   PerspectiveCamera, PlaneGeometry, Points, PointsMaterial, Quaternion, Raycaster, RepeatWrapping, RingGeometry,
   SRGBColorSpace, Scene, SphereGeometry, Sprite, SpriteMaterial, TextureLoader, Vector2, Vector3, WebGLRenderer,

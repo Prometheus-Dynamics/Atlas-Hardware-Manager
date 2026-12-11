@@ -65,15 +65,12 @@ test("a robot model stands in for Atlas's robot on the 3D Field and in Calibrati
   // Nothing the built-in robot had there is lost: the forward arrow is drawn on the model too.
   await expect(calib.locator(".three-host")).toHaveAttribute("data-forward-arrow", "1");
 
-  // A model chosen in the Assets panel replaces it (a new revision); "Use built-in robot" brings Atlas's own back.
+  // The Assets panel names it, and "Use built-in robot" brings Atlas's own back (choosing a CAD file in the app is
+  // robot-import.spec.ts).
   await app.locator('[data-ws="results"]').click();
   await field.getByRole("button", { name: "Assets" }).click();
   const drop = app.locator("[data-robot-upload]");
   await expect(drop).toContainText("test-robot");
-  await drop.locator('input[type="file"]').setInputFiles(ROBOT);
-  await expect(host).toHaveAttribute("data-robot-model", "robot-view#2", SETTLE);
-  // Chosen in the app, no cameras file comes with it.
-  await expect(host).toHaveAttribute("data-cad-cameras", "0");
   await drop.locator("[data-robot-builtin]").click();
   await expect(host).toHaveAttribute("data-robot-model", "", SETTLE);
   expect(await bridge.call("robot_model.get", {})).toBeNull();

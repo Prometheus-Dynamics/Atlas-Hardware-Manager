@@ -19,6 +19,7 @@
   import { followBoardTopic } from "../api/live";
   import type { BoardCamera } from "../board/types";
   import Icon from "../ui/Icon.svelte";
+  import RobotImport from "./RobotImport.svelte";
   import Notice from "../ui/Notice.svelte";
   import PrefsControls from "../ui/PrefsControls.svelte";
   import { inventory, logUiError } from "../stores/app.svelte";
@@ -2042,21 +2043,14 @@
     input.value = "";
   }
 
-  /** A robot's own model (a GLB in the robot's frame), kept by the app and drawn wherever the robot is. */
-  async function handleRobotGlbUpload(event: Event) {
-    const input = event.currentTarget as HTMLInputElement;
-    const file = input.files?.[0];
-    input.value = "";
-    if (!file) return;
+  /** A robot's own CAD (STEP or GLB), chosen in the system's file dialog and made light in the background
+   *  (RobotImport walks the person through up, forward and its cameras). */
+  async function chooseRobotCad() {
     try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      let bin = "";
-      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-      const name = file.name.replace(/\.glb$/i, "");
-      await call("robot_model.put", { name, glb_b64: btoa(bin) });
-      showNotice("ok", `Loaded robot model: ${name}`);
+      const answer = await call<{ chosen: boolean }>("robot_model.import");
+      if (answer?.chosen) showAssets = false;
     } catch (e) {
-      showNotice("err", `Robot model not loaded: ${e instanceof Error ? e.message : String(e)}`);
+      showNotice("err", `Robot CAD not opened: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 
@@ -4667,6 +4661,11 @@
     {/if}
   </div>
 
+  <RobotImport
+    {boardId}
+    {boardName}
+    boardCameras={realCameras.map((cam) => ({ camera: styxIdOf(cam), label: cam.name || cam.id }))}
+  />
   {#if showAssets}
     <!-- Field Assets Modal (never shifts or shrinks the 3D viewport) -->
     <div
@@ -4712,17 +4711,16 @@
             </div>
             <input type="file" accept=".glb,.gltf" style="display:none" onchange={handleGlbUpload} />
           </label>
-          <label class="asset-drop" data-robot-upload>
+          <div class="asset-drop" data-robot-upload>
             <Icon name="upload" />
-            <div>
-              <b>Robot Model (.glb)</b>
+            <button type="button" class="asset-pick" data-robot-import onclick={chooseRobotCad}>
+              <b>Robot Model (.step / .glb)</b>
               <div class="faint">{robotModel ? robotModel.name : "Your robot's CAD, drawn in place of Atlas's robot"}</div>
-            </div>
+            </button>
             {#if robotModel}
-              <button type="button" class="btn sm" data-robot-builtin onclick={(e) => { e.preventDefault(); void useBuiltInRobot(); }}>Use built-in robot</button>
+              <button type="button" class="btn sm" data-robot-builtin onclick={() => void useBuiltInRobot()}>Use built-in robot</button>
             {/if}
-            <input type="file" accept=".glb" style="display:none" onchange={handleRobotGlbUpload} />
-          </label>
+          </div>
           <label class="asset-drop">
             <Icon name="upload" />
             <div>
@@ -6198,6 +6196,16 @@
     cursor: pointer;
     font-size: 12px;
     transition: border-color 0.14s ease, background 0.14s ease;
+  }
+  .asset-pick {
+    flex: 1;
+    min-width: 0;
+    text-align: left;
+    background: transparent;
+    border: 0;
+    padding: 0;
+    color: inherit;
+    font: inherit;
   }
   .asset-drop:hover {
     border-color: var(--accent);
