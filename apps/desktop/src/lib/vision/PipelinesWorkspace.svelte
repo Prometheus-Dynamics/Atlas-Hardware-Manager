@@ -4393,9 +4393,10 @@
       />
     </label>
   {:else if param.unranged}
-    <!-- A number the board gives no range for: typed, never on a made-up slider. -->
+    <!-- A number with no range a slider can set: typed, within its declared limits, shown beside it. -->
     <label class="param-sel-row" data-param={param.key} data-param-number>
       <span class="param-sel-lbl">{param.label}</span>
+      <span class="param-num-row">
       <input
         class="inp mono param-sel"
         type="number"
@@ -4417,6 +4418,14 @@
           schedulePipelinePatch(node, param, n, false);
         }}
       />
+      {#if Number.isFinite(param.min) || Number.isFinite(param.max)}
+        <span class="faint mono param-limits" data-param-limits>{Number.isFinite(param.min) && Number.isFinite(param.max)
+            ? `${param.min} – ${param.max}`
+            : Number.isFinite(param.min)
+              ? `≥ ${param.min}`
+              : `≤ ${param.max}`}</span>
+      {/if}
+      </span>
     </label>
   {:else}
     <div data-param={param.key}>
@@ -7606,6 +7615,15 @@
   .param-sel {
     width: 100%;
     min-width: 0;
+  }
+  .param-num-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .param-limits {
+    flex: none;
+    font-size: 11px;
   }
   .param-ro {
     font-size: 12px;

@@ -36,6 +36,24 @@ async function moveToFreeSpace(app: import("@playwright/test").Page, node: impor
   await app.mouse.up();
 }
 
+// A declared range a slider cannot set a value over (Tag size: 0.000001 to 1000 m in steps of 0.0001, 0.1651 by
+// default; at d77fa0e9 its slider's knob sat at the left end, three metres a pixel) is a number box with the limits
+// beside it, held to them on entry.
+test("Tag size is a number box with its declared limits, and a typed size is patched and read back", async ({ app, bridge }) => {
+  const { ws, active } = await runApriltag(app, bridge);
+  const view = ws.locator("[data-pipeline-simple-view]");
+  const size = view.locator('[data-param="tag_size_m"]');
+  await expect(size).toBeVisible(SETTLE);
+  await expect(size).toHaveAttribute("data-param-number", "");
+  await expect(size.locator(".sc-range")).toHaveCount(0);
+  await expect(size.locator("[data-param-limits]")).toHaveText("0.000001 – 1000");
+  await expect(size.locator("input")).toHaveValue("0.1651");
+  await size.locator("input").fill("0.2");
+  await size.locator("input").press("Enter");
+  await expect.poll(async () => (await active())?.tag_size_m, SETTLE).toBe(0.2);
+  await expect(size.locator("input")).toHaveValue("0.2");
+});
+
 test("a running preset's settings are the board's, and a change is patched and read back", async ({ app, bridge }) => {
   const { ws, active } = await runApriltag(app, bridge);
   const view = ws.locator("[data-pipeline-simple-view]");

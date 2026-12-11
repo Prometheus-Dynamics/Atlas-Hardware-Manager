@@ -23070,7 +23070,7 @@
           "description": "",
           "id": "helios.nt4_limelight_source",
           "inputs": [],
-          "label": "Limelight robot pose",
+          "label": "Limelight Robot Pose",
           "metrics": [],
           "outputs": [
             {
@@ -23173,7 +23173,7 @@
           "description": "",
           "id": "helios.nt4_photonvision_source",
           "inputs": [],
-          "label": "PhotonVision robot pose",
+          "label": "PhotonVision Robot Pose",
           "metrics": [],
           "outputs": [
             {
@@ -23366,7 +23366,7 @@
           "description": "",
           "id": "helios.orion_pose_source",
           "inputs": [],
-          "label": "Peer board tag poses",
+          "label": "Peer Board Tag Poses",
           "metrics": [],
           "outputs": [
             {
@@ -24634,9 +24634,9 @@
   ],
   "from": {
     "built_for": "x86_64 PC, not a board",
-    "daedalus": "f5e7fbc3b8919191650a2ba3cf7f6a2c21332875",
+    "daedalus": "e2c0a8fb3d1bab732a5aa1e15314b2f7db738fae",
     "eidos": "5a8c06e2ccb981236e2a8d2cdb740954ee528593",
-    "helios": "8ed2c62eb728291baf988a699a0e6e53d1fea4ab",
+    "helios": "aa0ba5c9b03b043174b8fe6de07d4aef0339ae04",
     "lemnos": "fc98c2aa6ceaf9036663a1cd84eab7567b11d378",
     "styx": "fa0845072848dea5645a71112ea7ef8ee2d7c4d9"
   },
@@ -28689,114 +28689,114 @@
         "graph": "apriltag-live",
         "heatmap": [
           {
-            "avg_us": 15943.688126984127,
-            "calls": 63,
-            "max_us": 29981.81,
+            "avg_us": 14138.970614285716,
+            "calls": 70,
+            "max_us": 23162.916,
             "node_id": "Camera Input",
             "nodes": [
               "Camera Input"
             ],
             "p50_us": 15728.64,
             "p90_us": 15728.64,
-            "p99_us": 29981.81,
-            "pct_of_tick": 96.08303118641174,
-            "runs_per_sec": 60.0689912387374,
+            "p99_us": 23068.672,
+            "pct_of_tick": 96.99364479752519,
+            "runs_per_sec": 68.4226779376972,
             "step": 0,
-            "timed_runs": 63
+            "timed_runs": 70
           },
           {
-            "avg_us": 48.748492063492066,
-            "calls": 63,
-            "max_us": 296.732,
+            "avg_us": 31.217557142857142,
+            "calls": 70,
+            "max_us": 118.882,
             "node_id": "IMU Sensor",
             "nodes": [
               "IMU Sensor"
             ],
-            "p50_us": 45.056,
-            "p90_us": 61.44,
-            "p99_us": 294.912,
-            "pct_of_tick": 0.29377787911566794,
-            "runs_per_sec": 60.0689912387374,
+            "p50_us": 30.72,
+            "p90_us": 45.056,
+            "p99_us": 118.882,
+            "pct_of_tick": 0.2141531184668706,
+            "runs_per_sec": 68.4226779376972,
             "step": 1,
-            "timed_runs": 63
+            "timed_runs": 70
           },
           {
-            "avg_us": 8.634492063492063,
-            "calls": 63,
-            "max_us": 118.835,
+            "avg_us": 5.8162,
+            "calls": 70,
+            "max_us": 72.96,
             "node_id": "IMU Orientation",
             "nodes": [
               "IMU Orientation"
             ],
-            "p50_us": 6.656,
-            "p90_us": 11.264,
-            "p99_us": 118.835,
-            "pct_of_tick": 0.05203489704563503,
-            "runs_per_sec": 60.0689912387374,
+            "p50_us": 4.608,
+            "p90_us": 7.68,
+            "p99_us": 72.96,
+            "pct_of_tick": 0.03989925803377628,
+            "runs_per_sec": 68.4226779376972,
             "step": 2,
-            "timed_runs": 63
+            "timed_runs": 70
           },
           {
-            "avg_us": 977.84628125,
+            "avg_us": 743.34453125,
             "calls": 32,
-            "max_us": 1935.309,
+            "max_us": 1720.619,
             "node_id": "AprilTag Pose",
             "nodes": [
               "AprilTag Pose"
             ],
-            "p50_us": 851.968,
-            "p90_us": 1441.792,
-            "p99_us": 1935.309,
-            "pct_of_tick": 2.993215064500676,
-            "runs_per_sec": 30.511233645072963,
+            "p50_us": 720.896,
+            "p90_us": 983.04,
+            "p99_us": 1703.936,
+            "pct_of_tick": 2.331135813591808,
+            "runs_per_sec": 31.27893848580444,
             "step": 3,
             "timed_runs": 32
           },
           {
-            "avg_us": 128.82734375,
+            "avg_us": 90.5811875,
             "calls": 32,
-            "max_us": 214.608,
+            "max_us": 207.403,
             "node_id": "Multi-Tag Localization",
             "nodes": [
               "Multi-Tag Localization"
             ],
-            "p50_us": 122.88,
-            "p90_us": 147.456,
-            "p99_us": 212.992,
-            "pct_of_tick": 0.39434413509163924,
-            "runs_per_sec": 30.511233645072963,
+            "p50_us": 90.112,
+            "p90_us": 122.88,
+            "p99_us": 207.403,
+            "pct_of_tick": 0.2840635012997879,
+            "runs_per_sec": 31.27893848580444,
             "step": 4,
             "timed_runs": 32
           },
           {
-            "avg_us": 14.047349206349207,
-            "calls": 63,
-            "max_us": 31.182,
+            "avg_us": 8.8803,
+            "calls": 70,
+            "max_us": 20.42,
             "node_id": "IMU Pose Fusion",
             "nodes": [
               "IMU Pose Fusion"
             ],
-            "p50_us": 13.312,
-            "p90_us": 18.432,
-            "p99_us": 30.72,
-            "pct_of_tick": 0.08465493561654204,
-            "runs_per_sec": 60.0689912387374,
+            "p50_us": 9.216,
+            "p90_us": 13.312,
+            "p99_us": 18.432,
+            "pct_of_tick": 0.060919050431096494,
+            "runs_per_sec": 68.4226779376972,
             "step": 5,
-            "timed_runs": 63
+            "timed_runs": 70
           },
           {
-            "avg_us": 18.57790625,
+            "avg_us": 12.44171875,
             "calls": 32,
-            "max_us": 31.091,
+            "max_us": 20.01,
             "node_id": "AprilTag JSON",
             "nodes": [
               "AprilTag JSON"
             ],
-            "p50_us": 18.432,
-            "p90_us": 22.528,
-            "p99_us": 30.72,
-            "pct_of_tick": 0.056867495352436064,
-            "runs_per_sec": 30.511233645072963,
+            "p50_us": 11.264,
+            "p90_us": 15.36,
+            "p99_us": 18.432,
+            "pct_of_tick": 0.03901735324801544,
+            "runs_per_sec": 31.27893848580444,
             "step": 6,
             "timed_runs": 32
           }
@@ -29257,122 +29257,122 @@
           "run": 1,
           "session": "default",
           "state": "running",
-          "tick": 62
+          "tick": 69
         },
         "run_id": 1,
         "telemetry": {
-          "elapsed_ns": 1048794040,
+          "elapsed_ns": 1023052621,
           "faults": 0,
           "heatmap": [
             {
-              "avg_us": 15943.688126984127,
-              "calls": 63,
-              "max_us": 29981.81,
+              "avg_us": 14138.970614285716,
+              "calls": 70,
+              "max_us": 23162.916,
               "node_id": "Camera Input",
               "nodes": [
                 "Camera Input"
               ],
               "p50_us": 15728.64,
               "p90_us": 15728.64,
-              "p99_us": 29981.81,
-              "pct_of_tick": 96.08303118641174,
-              "runs_per_sec": 60.0689912387374,
+              "p99_us": 23068.672,
+              "pct_of_tick": 96.99364479752519,
+              "runs_per_sec": 68.4226779376972,
               "step": 0,
-              "timed_runs": 63
+              "timed_runs": 70
             },
             {
-              "avg_us": 48.748492063492066,
-              "calls": 63,
-              "max_us": 296.732,
+              "avg_us": 31.217557142857142,
+              "calls": 70,
+              "max_us": 118.882,
               "node_id": "IMU Sensor",
               "nodes": [
                 "IMU Sensor"
               ],
-              "p50_us": 45.056,
-              "p90_us": 61.44,
-              "p99_us": 294.912,
-              "pct_of_tick": 0.29377787911566794,
-              "runs_per_sec": 60.0689912387374,
+              "p50_us": 30.72,
+              "p90_us": 45.056,
+              "p99_us": 118.882,
+              "pct_of_tick": 0.2141531184668706,
+              "runs_per_sec": 68.4226779376972,
               "step": 1,
-              "timed_runs": 63
+              "timed_runs": 70
             },
             {
-              "avg_us": 8.634492063492063,
-              "calls": 63,
-              "max_us": 118.835,
+              "avg_us": 5.8162,
+              "calls": 70,
+              "max_us": 72.96,
               "node_id": "IMU Orientation",
               "nodes": [
                 "IMU Orientation"
               ],
-              "p50_us": 6.656,
-              "p90_us": 11.264,
-              "p99_us": 118.835,
-              "pct_of_tick": 0.05203489704563503,
-              "runs_per_sec": 60.0689912387374,
+              "p50_us": 4.608,
+              "p90_us": 7.68,
+              "p99_us": 72.96,
+              "pct_of_tick": 0.03989925803377628,
+              "runs_per_sec": 68.4226779376972,
               "step": 2,
-              "timed_runs": 63
+              "timed_runs": 70
             },
             {
-              "avg_us": 977.84628125,
+              "avg_us": 743.34453125,
               "calls": 32,
-              "max_us": 1935.309,
+              "max_us": 1720.619,
               "node_id": "AprilTag Pose",
               "nodes": [
                 "AprilTag Pose"
               ],
-              "p50_us": 851.968,
-              "p90_us": 1441.792,
-              "p99_us": 1935.309,
-              "pct_of_tick": 2.993215064500676,
-              "runs_per_sec": 30.511233645072963,
+              "p50_us": 720.896,
+              "p90_us": 983.04,
+              "p99_us": 1703.936,
+              "pct_of_tick": 2.331135813591808,
+              "runs_per_sec": 31.27893848580444,
               "step": 3,
               "timed_runs": 32
             },
             {
-              "avg_us": 128.82734375,
+              "avg_us": 90.5811875,
               "calls": 32,
-              "max_us": 214.608,
+              "max_us": 207.403,
               "node_id": "Multi-Tag Localization",
               "nodes": [
                 "Multi-Tag Localization"
               ],
-              "p50_us": 122.88,
-              "p90_us": 147.456,
-              "p99_us": 212.992,
-              "pct_of_tick": 0.39434413509163924,
-              "runs_per_sec": 30.511233645072963,
+              "p50_us": 90.112,
+              "p90_us": 122.88,
+              "p99_us": 207.403,
+              "pct_of_tick": 0.2840635012997879,
+              "runs_per_sec": 31.27893848580444,
               "step": 4,
               "timed_runs": 32
             },
             {
-              "avg_us": 14.047349206349207,
-              "calls": 63,
-              "max_us": 31.182,
+              "avg_us": 8.8803,
+              "calls": 70,
+              "max_us": 20.42,
               "node_id": "IMU Pose Fusion",
               "nodes": [
                 "IMU Pose Fusion"
               ],
-              "p50_us": 13.312,
-              "p90_us": 18.432,
-              "p99_us": 30.72,
-              "pct_of_tick": 0.08465493561654204,
-              "runs_per_sec": 60.0689912387374,
+              "p50_us": 9.216,
+              "p90_us": 13.312,
+              "p99_us": 18.432,
+              "pct_of_tick": 0.060919050431096494,
+              "runs_per_sec": 68.4226779376972,
               "step": 5,
-              "timed_runs": 63
+              "timed_runs": 70
             },
             {
-              "avg_us": 18.57790625,
+              "avg_us": 12.44171875,
               "calls": 32,
-              "max_us": 31.091,
+              "max_us": 20.01,
               "node_id": "AprilTag JSON",
               "nodes": [
                 "AprilTag JSON"
               ],
-              "p50_us": 18.432,
-              "p90_us": 22.528,
-              "p99_us": 30.72,
-              "pct_of_tick": 0.056867495352436064,
-              "runs_per_sec": 30.511233645072963,
+              "p50_us": 11.264,
+              "p90_us": 15.36,
+              "p99_us": 18.432,
+              "pct_of_tick": 0.03901735324801544,
+              "runs_per_sec": 31.27893848580444,
               "step": 6,
               "timed_runs": 32
             }
@@ -29413,26 +29413,26 @@
             },
             {
               "count": 32,
-              "max": 1402301,
+              "max": 1603811,
               "name": "detect_ns",
               "node": "AprilTag Pose",
-              "sum": 26390023,
+              "sum": 20295467,
               "unit": "ns"
             },
             {
               "count": 32,
-              "max": 264500,
+              "max": 97500,
               "name": "pose_ns",
               "node": "AprilTag Pose",
-              "sum": 2259460,
+              "sum": 1564941,
               "unit": "ns"
             },
             {
               "count": 32,
-              "max": 820,
+              "max": 1050,
               "name": "overlay_ns",
               "node": "AprilTag Pose",
-              "sum": 14140,
+              "sum": 10130,
               "unit": "ns"
             },
             {
@@ -29474,55 +29474,55 @@
               "auto_off": false,
               "backing_off": false,
               "bytes": 0,
-              "calls": 63,
+              "calls": 70,
               "disabled": false,
               "failures": 0,
-              "max_ns": 29981810,
+              "max_ns": 23162916,
               "nodes": [
                 "Camera Input"
               ],
               "p50_ns": 15728640,
               "p90_ns": 15728640,
-              "p99_ns": 29981810,
+              "p99_ns": 23068672,
               "step": 0,
-              "time_ns": 1004452352,
-              "timed_runs": 63
+              "time_ns": 989727943,
+              "timed_runs": 70
             },
             {
               "auto_off": false,
               "backing_off": false,
-              "bytes": 4095,
-              "calls": 63,
+              "bytes": 4550,
+              "calls": 70,
               "disabled": false,
               "failures": 0,
-              "max_ns": 296732,
+              "max_ns": 118882,
               "nodes": [
                 "IMU Sensor"
               ],
-              "p50_ns": 45056,
-              "p90_ns": 61440,
-              "p99_ns": 294912,
+              "p50_ns": 30720,
+              "p90_ns": 45056,
+              "p99_ns": 118882,
               "step": 1,
-              "time_ns": 3071155,
-              "timed_runs": 63
+              "time_ns": 2185229,
+              "timed_runs": 70
             },
             {
               "auto_off": false,
               "backing_off": false,
-              "bytes": 4095,
-              "calls": 63,
+              "bytes": 4550,
+              "calls": 70,
               "disabled": false,
               "failures": 0,
-              "max_ns": 118835,
+              "max_ns": 72960,
               "nodes": [
                 "IMU Orientation"
               ],
-              "p50_ns": 6656,
-              "p90_ns": 11264,
-              "p99_ns": 118835,
+              "p50_ns": 4608,
+              "p90_ns": 7680,
+              "p99_ns": 72960,
               "step": 2,
-              "time_ns": 543973,
-              "timed_runs": 63
+              "time_ns": 407134,
+              "timed_runs": 70
             },
             {
               "auto_off": false,
@@ -29531,15 +29531,15 @@
               "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 1935309,
+              "max_ns": 1720619,
               "nodes": [
                 "AprilTag Pose"
               ],
-              "p50_ns": 851968,
-              "p90_ns": 1441792,
-              "p99_ns": 1935309,
+              "p50_ns": 720896,
+              "p90_ns": 983040,
+              "p99_ns": 1703936,
               "step": 3,
-              "time_ns": 31291081,
+              "time_ns": 23787025,
               "timed_runs": 32
             },
             {
@@ -29549,59 +29549,59 @@
               "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 214608,
+              "max_ns": 207403,
               "nodes": [
                 "Multi-Tag Localization"
               ],
-              "p50_ns": 122880,
-              "p90_ns": 147456,
-              "p99_ns": 212992,
+              "p50_ns": 90112,
+              "p90_ns": 122880,
+              "p99_ns": 207403,
               "step": 4,
-              "time_ns": 4122475,
+              "time_ns": 2898598,
               "timed_runs": 32
             },
             {
               "auto_off": false,
               "backing_off": false,
-              "bytes": 229,
-              "calls": 63,
+              "bytes": 222,
+              "calls": 70,
               "disabled": false,
               "failures": 0,
-              "max_ns": 31182,
+              "max_ns": 20420,
               "nodes": [
                 "IMU Pose Fusion"
               ],
-              "p50_ns": 13312,
-              "p90_ns": 18432,
-              "p99_ns": 30720,
+              "p50_ns": 9216,
+              "p90_ns": 13312,
+              "p99_ns": 18432,
               "step": 5,
-              "time_ns": 884983,
-              "timed_runs": 63
+              "time_ns": 621621,
+              "timed_runs": 70
             },
             {
               "auto_off": false,
               "backing_off": false,
-              "bytes": 30471,
+              "bytes": 30469,
               "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 31091,
+              "max_ns": 20010,
               "nodes": [
                 "AprilTag JSON"
               ],
-              "p50_ns": 18432,
-              "p90_ns": 22528,
-              "p99_ns": 30720,
+              "p50_ns": 11264,
+              "p90_ns": 15360,
+              "p99_ns": 18432,
               "step": 6,
-              "time_ns": 594493,
+              "time_ns": 398135,
               "timed_runs": 32
             }
           ],
           "run": 1,
           "skipped": 0,
-          "step_calls": 348,
-          "tick": 63,
-          "timed_tick_ns": 1045400358
+          "step_calls": 376,
+          "tick": 70,
+          "timed_tick_ns": 1020404940
         }
       }
     },
@@ -37498,210 +37498,210 @@
         "graph": "mapping-3d-live",
         "heatmap": [
           {
-            "avg_us": 15131.77864516129,
-            "calls": 62,
-            "max_us": 33897.645,
+            "avg_us": 15080.176746031746,
+            "calls": 63,
+            "max_us": 17840.677,
             "node_id": "Camera Input",
             "nodes": [
               "Camera Input"
             ],
             "p50_us": 15728.64,
             "p90_us": 15728.64,
-            "p99_us": 33897.645,
-            "pct_of_tick": 90.74419275398378,
-            "runs_per_sec": 59.740794731965764,
+            "p99_us": 17840.677,
+            "pct_of_tick": 92.27520104433589,
+            "runs_per_sec": 61.01745289372249,
             "step": 0,
-            "timed_runs": 62
+            "timed_runs": 63
           },
           {
-            "avg_us": 44.93709677419355,
-            "calls": 62,
-            "max_us": 107.779,
+            "avg_us": 34.68942857142857,
+            "calls": 63,
+            "max_us": 156.37,
             "node_id": "IMU Sensor",
             "nodes": [
               "IMU Sensor"
             ],
-            "p50_us": 36.864,
-            "p90_us": 73.728,
-            "p99_us": 106.496,
-            "pct_of_tick": 0.2694845508320861,
-            "runs_per_sec": 59.740794731965764,
+            "p50_us": 30.72,
+            "p90_us": 45.056,
+            "p99_us": 147.456,
+            "pct_of_tick": 0.21226369222655275,
+            "runs_per_sec": 61.01745289372249,
             "step": 1,
-            "timed_runs": 62
+            "timed_runs": 63
           },
           {
-            "avg_us": 6.476112903225807,
-            "calls": 62,
-            "max_us": 43.49,
+            "avg_us": 5.533333333333333,
+            "calls": 63,
+            "max_us": 51.27,
             "node_id": "IMU Orientation",
             "nodes": [
               "IMU Orientation"
             ],
-            "p50_us": 5.632,
-            "p90_us": 9.216,
-            "p99_us": 43.49,
-            "pct_of_tick": 0.03883678524300936,
-            "runs_per_sec": 59.740794731965764,
+            "p50_us": 4.608,
+            "p90_us": 7.68,
+            "p99_us": 51.27,
+            "pct_of_tick": 0.03385831972513299,
+            "runs_per_sec": 61.01745289372249,
             "step": 2,
-            "timed_runs": 62
+            "timed_runs": 63
           },
           {
-            "avg_us": 983.48253125,
+            "avg_us": 744.30628125,
             "calls": 32,
-            "max_us": 2152.302,
+            "max_us": 1489.224,
             "node_id": "AprilTag Pose",
             "nodes": [
               "AprilTag Pose"
             ],
-            "p50_us": 851.968,
-            "p90_us": 1441.792,
-            "p99_us": 2152.302,
-            "pct_of_tick": 3.0440641548844254,
-            "runs_per_sec": 30.833958571337167,
+            "p50_us": 720.896,
+            "p90_us": 1179.648,
+            "p99_us": 1441.792,
+            "pct_of_tick": 2.313341140010305,
+            "runs_per_sec": 30.992991946017774,
             "step": 3,
             "timed_runs": 32
           },
           {
-            "avg_us": 109.606375,
+            "avg_us": 87.8255625,
             "calls": 32,
-            "max_us": 204.248,
+            "max_us": 143.571,
             "node_id": "Multi-Tag Localization",
             "nodes": [
               "Multi-Tag Localization"
             ],
-            "p50_us": 106.496,
-            "p90_us": 147.456,
-            "p99_us": 204.248,
-            "pct_of_tick": 0.3392524286732932,
-            "runs_per_sec": 30.833958571337167,
+            "p50_us": 90.112,
+            "p90_us": 122.88,
+            "p99_us": 143.571,
+            "pct_of_tick": 0.2729662398315227,
+            "runs_per_sec": 30.992991946017774,
             "step": 4,
             "timed_runs": 32
           },
           {
-            "avg_us": 12.465677419354838,
-            "calls": 62,
-            "max_us": 26.949,
+            "avg_us": 9.954301587301586,
+            "calls": 63,
+            "max_us": 38.33,
             "node_id": "IMU Pose Fusion",
             "nodes": [
               "IMU Pose Fusion"
             ],
-            "p50_us": 11.264,
-            "p90_us": 18.432,
-            "p99_us": 26.624,
-            "pct_of_tick": 0.07475577465657947,
-            "runs_per_sec": 59.740794731965764,
+            "p50_us": 9.216,
+            "p90_us": 13.312,
+            "p99_us": 36.864,
+            "pct_of_tick": 0.060910107069263135,
+            "runs_per_sec": 61.01745289372249,
             "step": 5,
-            "timed_runs": 62
+            "timed_runs": 63
           },
           {
-            "avg_us": 18.367375,
+            "avg_us": 14.46565625,
             "calls": 32,
-            "max_us": 29.089,
+            "max_us": 27.76,
             "node_id": "AprilTag JSON",
             "nodes": [
               "AprilTag JSON"
             ],
-            "p50_us": 18.432,
-            "p90_us": 26.624,
-            "p99_us": 29.089,
-            "pct_of_tick": 0.056850494116816905,
-            "runs_per_sec": 30.833958571337167,
+            "p50_us": 13.312,
+            "p90_us": 18.432,
+            "p99_us": 26.624,
+            "pct_of_tick": 0.04495998295778482,
+            "runs_per_sec": 30.992991946017774,
             "step": 6,
             "timed_runs": 32
           },
           {
-            "avg_us": 3.660875,
+            "avg_us": 3.616875,
             "calls": 32,
-            "max_us": 5.92,
+            "max_us": 16.98,
             "node_id": "eidos_copy:detections#0",
             "nodes": [
               "eidos_copy:detections#0"
             ],
-            "p50_us": 3.328,
+            "p50_us": 2.816,
             "p90_us": 4.608,
-            "p99_us": 5.632,
-            "pct_of_tick": 0.011331099443981632,
-            "runs_per_sec": 30.833958571337167,
+            "p99_us": 16.98,
+            "pct_of_tick": 0.011241428356244672,
+            "runs_per_sec": 30.992991946017774,
             "step": 7,
             "timed_runs": 32
           },
           {
-            "avg_us": 3.21125,
+            "avg_us": 3.69471875,
             "calls": 32,
-            "max_us": 7.75,
+            "max_us": 18.37,
             "node_id": "eidos_copy:refined_corners#0",
             "nodes": [
               "eidos_copy:refined_corners#0"
             ],
             "p50_us": 2.816,
-            "p90_us": 3.84,
-            "p99_us": 7.68,
-            "pct_of_tick": 0.009939425161876876,
-            "runs_per_sec": 30.833958571337167,
+            "p90_us": 4.608,
+            "p99_us": 18.37,
+            "pct_of_tick": 0.011483370623701087,
+            "runs_per_sec": 30.992991946017774,
             "step": 8,
             "timed_runs": 32
           },
           {
-            "avg_us": 1557.48190625,
+            "avg_us": 1373.58134375,
             "calls": 32,
-            "max_us": 3445.231,
+            "max_us": 3258.508,
             "node_id": "Live 3D Mapper",
             "nodes": [
               "Live 3D Mapper"
             ],
-            "p50_us": 1441.792,
-            "p90_us": 1966.08,
-            "p99_us": 3407.872,
-            "pct_of_tick": 4.820700614448957,
-            "runs_per_sec": 30.833958571337167,
+            "p50_us": 1179.648,
+            "p90_us": 1441.792,
+            "p99_us": 3258.508,
+            "pct_of_tick": 4.269159500187292,
+            "runs_per_sec": 30.992991946017774,
             "step": 9,
             "timed_runs": 32
           },
           {
-            "avg_us": 36.79815625,
+            "avg_us": 33.49728125,
             "calls": 32,
-            "max_us": 60.959,
+            "max_us": 54.73,
             "node_id": "3D Map JSON",
             "nodes": [
               "3D Map JSON"
             ],
             "p50_us": 36.864,
-            "p90_us": 45.056,
-            "p99_us": 60.959,
-            "pct_of_tick": 0.11389724255100875,
-            "runs_per_sec": 30.833958571337167,
+            "p90_us": 36.864,
+            "p99_us": 53.248,
+            "pct_of_tick": 0.1041112251047805,
+            "runs_per_sec": 30.992991946017774,
             "step": 10,
             "timed_runs": 32
           },
           {
-            "avg_us": 3.6759375,
+            "avg_us": 3.651875,
             "calls": 32,
-            "max_us": 6.53,
+            "max_us": 7.68,
             "node_id": "eidos_copy:map_pose#0",
             "nodes": [
               "eidos_copy:map_pose#0"
             ],
             "p50_us": 3.328,
-            "p90_us": 5.632,
-            "p99_us": 6.53,
-            "pct_of_tick": 0.011377720725881443,
-            "runs_per_sec": 30.833958571337167,
+            "p90_us": 4.608,
+            "p99_us": 7.68,
+            "pct_of_tick": 0.01135021010636558,
+            "runs_per_sec": 30.992991946017774,
             "step": 11,
             "timed_runs": 32
           },
           {
-            "avg_us": 136.168875,
+            "avg_us": 110.78425,
             "calls": 32,
-            "max_us": 405.486,
+            "max_us": 145.69,
             "node_id": "Dense Depth Map",
             "nodes": [
               "Dense Depth Map"
             ],
-            "p50_us": 122.88,
-            "p90_us": 180.224,
-            "p99_us": 405.486,
-            "pct_of_tick": 0.4214683822310525,
-            "runs_per_sec": 30.833958571337167,
+            "p50_us": 106.496,
+            "p90_us": 145.69,
+            "p99_us": 145.69,
+            "pct_of_tick": 0.34432298859520966,
+            "runs_per_sec": 30.992991946017774,
             "step": 12,
             "timed_runs": 32
           },
@@ -38539,218 +38539,218 @@
           "run": 2,
           "session": "default",
           "state": "running",
-          "tick": 61
+          "tick": 62
         },
         "run_id": 2,
         "telemetry": {
-          "elapsed_ns": 1037816793,
+          "elapsed_ns": 1032491476,
           "faults": 0,
           "heatmap": [
             {
-              "avg_us": 15131.77864516129,
-              "calls": 62,
-              "max_us": 33897.645,
+              "avg_us": 15080.176746031746,
+              "calls": 63,
+              "max_us": 17840.677,
               "node_id": "Camera Input",
               "nodes": [
                 "Camera Input"
               ],
               "p50_us": 15728.64,
               "p90_us": 15728.64,
-              "p99_us": 33897.645,
-              "pct_of_tick": 90.74419275398378,
-              "runs_per_sec": 59.740794731965764,
+              "p99_us": 17840.677,
+              "pct_of_tick": 92.27520104433589,
+              "runs_per_sec": 61.01745289372249,
               "step": 0,
-              "timed_runs": 62
+              "timed_runs": 63
             },
             {
-              "avg_us": 44.93709677419355,
-              "calls": 62,
-              "max_us": 107.779,
+              "avg_us": 34.68942857142857,
+              "calls": 63,
+              "max_us": 156.37,
               "node_id": "IMU Sensor",
               "nodes": [
                 "IMU Sensor"
               ],
-              "p50_us": 36.864,
-              "p90_us": 73.728,
-              "p99_us": 106.496,
-              "pct_of_tick": 0.2694845508320861,
-              "runs_per_sec": 59.740794731965764,
+              "p50_us": 30.72,
+              "p90_us": 45.056,
+              "p99_us": 147.456,
+              "pct_of_tick": 0.21226369222655275,
+              "runs_per_sec": 61.01745289372249,
               "step": 1,
-              "timed_runs": 62
+              "timed_runs": 63
             },
             {
-              "avg_us": 6.476112903225807,
-              "calls": 62,
-              "max_us": 43.49,
+              "avg_us": 5.533333333333333,
+              "calls": 63,
+              "max_us": 51.27,
               "node_id": "IMU Orientation",
               "nodes": [
                 "IMU Orientation"
               ],
-              "p50_us": 5.632,
-              "p90_us": 9.216,
-              "p99_us": 43.49,
-              "pct_of_tick": 0.03883678524300936,
-              "runs_per_sec": 59.740794731965764,
+              "p50_us": 4.608,
+              "p90_us": 7.68,
+              "p99_us": 51.27,
+              "pct_of_tick": 0.03385831972513299,
+              "runs_per_sec": 61.01745289372249,
               "step": 2,
-              "timed_runs": 62
+              "timed_runs": 63
             },
             {
-              "avg_us": 983.48253125,
+              "avg_us": 744.30628125,
               "calls": 32,
-              "max_us": 2152.302,
+              "max_us": 1489.224,
               "node_id": "AprilTag Pose",
               "nodes": [
                 "AprilTag Pose"
               ],
-              "p50_us": 851.968,
-              "p90_us": 1441.792,
-              "p99_us": 2152.302,
-              "pct_of_tick": 3.0440641548844254,
-              "runs_per_sec": 30.833958571337167,
+              "p50_us": 720.896,
+              "p90_us": 1179.648,
+              "p99_us": 1441.792,
+              "pct_of_tick": 2.313341140010305,
+              "runs_per_sec": 30.992991946017774,
               "step": 3,
               "timed_runs": 32
             },
             {
-              "avg_us": 109.606375,
+              "avg_us": 87.8255625,
               "calls": 32,
-              "max_us": 204.248,
+              "max_us": 143.571,
               "node_id": "Multi-Tag Localization",
               "nodes": [
                 "Multi-Tag Localization"
               ],
-              "p50_us": 106.496,
-              "p90_us": 147.456,
-              "p99_us": 204.248,
-              "pct_of_tick": 0.3392524286732932,
-              "runs_per_sec": 30.833958571337167,
+              "p50_us": 90.112,
+              "p90_us": 122.88,
+              "p99_us": 143.571,
+              "pct_of_tick": 0.2729662398315227,
+              "runs_per_sec": 30.992991946017774,
               "step": 4,
               "timed_runs": 32
             },
             {
-              "avg_us": 12.465677419354838,
-              "calls": 62,
-              "max_us": 26.949,
+              "avg_us": 9.954301587301586,
+              "calls": 63,
+              "max_us": 38.33,
               "node_id": "IMU Pose Fusion",
               "nodes": [
                 "IMU Pose Fusion"
               ],
-              "p50_us": 11.264,
-              "p90_us": 18.432,
-              "p99_us": 26.624,
-              "pct_of_tick": 0.07475577465657947,
-              "runs_per_sec": 59.740794731965764,
+              "p50_us": 9.216,
+              "p90_us": 13.312,
+              "p99_us": 36.864,
+              "pct_of_tick": 0.060910107069263135,
+              "runs_per_sec": 61.01745289372249,
               "step": 5,
-              "timed_runs": 62
+              "timed_runs": 63
             },
             {
-              "avg_us": 18.367375,
+              "avg_us": 14.46565625,
               "calls": 32,
-              "max_us": 29.089,
+              "max_us": 27.76,
               "node_id": "AprilTag JSON",
               "nodes": [
                 "AprilTag JSON"
               ],
-              "p50_us": 18.432,
-              "p90_us": 26.624,
-              "p99_us": 29.089,
-              "pct_of_tick": 0.056850494116816905,
-              "runs_per_sec": 30.833958571337167,
+              "p50_us": 13.312,
+              "p90_us": 18.432,
+              "p99_us": 26.624,
+              "pct_of_tick": 0.04495998295778482,
+              "runs_per_sec": 30.992991946017774,
               "step": 6,
               "timed_runs": 32
             },
             {
-              "avg_us": 3.660875,
+              "avg_us": 3.616875,
               "calls": 32,
-              "max_us": 5.92,
+              "max_us": 16.98,
               "node_id": "eidos_copy:detections#0",
               "nodes": [
                 "eidos_copy:detections#0"
               ],
-              "p50_us": 3.328,
+              "p50_us": 2.816,
               "p90_us": 4.608,
-              "p99_us": 5.632,
-              "pct_of_tick": 0.011331099443981632,
-              "runs_per_sec": 30.833958571337167,
+              "p99_us": 16.98,
+              "pct_of_tick": 0.011241428356244672,
+              "runs_per_sec": 30.992991946017774,
               "step": 7,
               "timed_runs": 32
             },
             {
-              "avg_us": 3.21125,
+              "avg_us": 3.69471875,
               "calls": 32,
-              "max_us": 7.75,
+              "max_us": 18.37,
               "node_id": "eidos_copy:refined_corners#0",
               "nodes": [
                 "eidos_copy:refined_corners#0"
               ],
               "p50_us": 2.816,
-              "p90_us": 3.84,
-              "p99_us": 7.68,
-              "pct_of_tick": 0.009939425161876876,
-              "runs_per_sec": 30.833958571337167,
+              "p90_us": 4.608,
+              "p99_us": 18.37,
+              "pct_of_tick": 0.011483370623701087,
+              "runs_per_sec": 30.992991946017774,
               "step": 8,
               "timed_runs": 32
             },
             {
-              "avg_us": 1557.48190625,
+              "avg_us": 1373.58134375,
               "calls": 32,
-              "max_us": 3445.231,
+              "max_us": 3258.508,
               "node_id": "Live 3D Mapper",
               "nodes": [
                 "Live 3D Mapper"
               ],
-              "p50_us": 1441.792,
-              "p90_us": 1966.08,
-              "p99_us": 3407.872,
-              "pct_of_tick": 4.820700614448957,
-              "runs_per_sec": 30.833958571337167,
+              "p50_us": 1179.648,
+              "p90_us": 1441.792,
+              "p99_us": 3258.508,
+              "pct_of_tick": 4.269159500187292,
+              "runs_per_sec": 30.992991946017774,
               "step": 9,
               "timed_runs": 32
             },
             {
-              "avg_us": 36.79815625,
+              "avg_us": 33.49728125,
               "calls": 32,
-              "max_us": 60.959,
+              "max_us": 54.73,
               "node_id": "3D Map JSON",
               "nodes": [
                 "3D Map JSON"
               ],
               "p50_us": 36.864,
-              "p90_us": 45.056,
-              "p99_us": 60.959,
-              "pct_of_tick": 0.11389724255100875,
-              "runs_per_sec": 30.833958571337167,
+              "p90_us": 36.864,
+              "p99_us": 53.248,
+              "pct_of_tick": 0.1041112251047805,
+              "runs_per_sec": 30.992991946017774,
               "step": 10,
               "timed_runs": 32
             },
             {
-              "avg_us": 3.6759375,
+              "avg_us": 3.651875,
               "calls": 32,
-              "max_us": 6.53,
+              "max_us": 7.68,
               "node_id": "eidos_copy:map_pose#0",
               "nodes": [
                 "eidos_copy:map_pose#0"
               ],
               "p50_us": 3.328,
-              "p90_us": 5.632,
-              "p99_us": 6.53,
-              "pct_of_tick": 0.011377720725881443,
-              "runs_per_sec": 30.833958571337167,
+              "p90_us": 4.608,
+              "p99_us": 7.68,
+              "pct_of_tick": 0.01135021010636558,
+              "runs_per_sec": 30.992991946017774,
               "step": 11,
               "timed_runs": 32
             },
             {
-              "avg_us": 136.168875,
+              "avg_us": 110.78425,
               "calls": 32,
-              "max_us": 405.486,
+              "max_us": 145.69,
               "node_id": "Dense Depth Map",
               "nodes": [
                 "Dense Depth Map"
               ],
-              "p50_us": 122.88,
-              "p90_us": 180.224,
-              "p99_us": 405.486,
-              "pct_of_tick": 0.4214683822310525,
-              "runs_per_sec": 30.833958571337167,
+              "p50_us": 106.496,
+              "p90_us": 145.69,
+              "p99_us": 145.69,
+              "pct_of_tick": 0.34432298859520966,
+              "runs_per_sec": 30.992991946017774,
               "step": 12,
               "timed_runs": 32
             },
@@ -38807,26 +38807,26 @@
             },
             {
               "count": 32,
-              "max": 2006591,
+              "max": 1367861,
               "name": "detect_ns",
               "node": "AprilTag Pose",
-              "sum": 26949119,
+              "sum": 20409343,
               "unit": "ns"
             },
             {
               "count": 32,
-              "max": 277760,
+              "max": 132310,
               "name": "pose_ns",
               "node": "AprilTag Pose",
-              "sum": 1909690,
+              "sum": 1519981,
               "unit": "ns"
             },
             {
               "count": 32,
-              "max": 1340,
+              "max": 850,
               "name": "overlay_ns",
               "node": "AprilTag Pose",
-              "sum": 14920,
+              "sum": 11620,
               "unit": "ns"
             },
             {
@@ -38847,10 +38847,10 @@
             },
             {
               "count": 32,
-              "max": 392731,
+              "max": 137750,
               "name": "dense_ns",
               "node": "Dense Depth Map",
-              "sum": 4091643,
+              "sum": 3302484,
               "unit": "ns"
             },
             {
@@ -38876,55 +38876,55 @@
               "auto_off": false,
               "backing_off": false,
               "bytes": 0,
-              "calls": 62,
+              "calls": 63,
               "disabled": false,
               "failures": 0,
-              "max_ns": 33897645,
+              "max_ns": 17840677,
               "nodes": [
                 "Camera Input"
               ],
               "p50_ns": 15728640,
               "p90_ns": 15728640,
-              "p99_ns": 33897645,
+              "p99_ns": 17840677,
               "step": 0,
-              "time_ns": 938170276,
-              "timed_runs": 62
+              "time_ns": 950051135,
+              "timed_runs": 63
             },
             {
               "auto_off": false,
               "backing_off": false,
-              "bytes": 4030,
-              "calls": 62,
+              "bytes": 4095,
+              "calls": 63,
               "disabled": false,
               "failures": 0,
-              "max_ns": 107779,
+              "max_ns": 156370,
               "nodes": [
                 "IMU Sensor"
               ],
-              "p50_ns": 36864,
-              "p90_ns": 73728,
-              "p99_ns": 106496,
+              "p50_ns": 30720,
+              "p90_ns": 45056,
+              "p99_ns": 147456,
               "step": 1,
-              "time_ns": 2786100,
-              "timed_runs": 62
+              "time_ns": 2185434,
+              "timed_runs": 63
             },
             {
               "auto_off": false,
               "backing_off": false,
-              "bytes": 4030,
-              "calls": 62,
+              "bytes": 4095,
+              "calls": 63,
               "disabled": false,
               "failures": 0,
-              "max_ns": 43490,
+              "max_ns": 51270,
               "nodes": [
                 "IMU Orientation"
               ],
-              "p50_ns": 5632,
-              "p90_ns": 9216,
-              "p99_ns": 43490,
+              "p50_ns": 4608,
+              "p90_ns": 7680,
+              "p99_ns": 51270,
               "step": 2,
-              "time_ns": 401519,
-              "timed_runs": 62
+              "time_ns": 348600,
+              "timed_runs": 63
             },
             {
               "auto_off": false,
@@ -38933,15 +38933,15 @@
               "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 2152302,
+              "max_ns": 1489224,
               "nodes": [
                 "AprilTag Pose"
               ],
-              "p50_ns": 851968,
-              "p90_ns": 1441792,
-              "p99_ns": 2152302,
+              "p50_ns": 720896,
+              "p90_ns": 1179648,
+              "p99_ns": 1441792,
               "step": 3,
-              "time_ns": 31471441,
+              "time_ns": 23817801,
               "timed_runs": 32
             },
             {
@@ -38951,34 +38951,34 @@
               "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 204248,
+              "max_ns": 143571,
               "nodes": [
                 "Multi-Tag Localization"
               ],
-              "p50_ns": 106496,
-              "p90_ns": 147456,
-              "p99_ns": 204248,
+              "p50_ns": 90112,
+              "p90_ns": 122880,
+              "p99_ns": 143571,
               "step": 4,
-              "time_ns": 3507404,
+              "time_ns": 2810418,
               "timed_runs": 32
             },
             {
               "auto_off": false,
               "backing_off": false,
-              "bytes": 222,
-              "calls": 62,
+              "bytes": 229,
+              "calls": 63,
               "disabled": false,
               "failures": 0,
-              "max_ns": 26949,
+              "max_ns": 38330,
               "nodes": [
                 "IMU Pose Fusion"
               ],
-              "p50_ns": 11264,
-              "p90_ns": 18432,
-              "p99_ns": 26624,
+              "p50_ns": 9216,
+              "p90_ns": 13312,
+              "p99_ns": 36864,
               "step": 5,
-              "time_ns": 772872,
-              "timed_runs": 62
+              "time_ns": 627121,
+              "timed_runs": 63
             },
             {
               "auto_off": false,
@@ -38987,15 +38987,15 @@
               "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 29089,
+              "max_ns": 27760,
               "nodes": [
                 "AprilTag JSON"
               ],
-              "p50_ns": 18432,
-              "p90_ns": 26624,
-              "p99_ns": 29089,
+              "p50_ns": 13312,
+              "p90_ns": 18432,
+              "p99_ns": 26624,
               "step": 6,
-              "time_ns": 587756,
+              "time_ns": 462901,
               "timed_runs": 32
             },
             {
@@ -39005,15 +39005,15 @@
               "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 5920,
+              "max_ns": 16980,
               "nodes": [
                 "eidos_copy:detections#0"
               ],
-              "p50_ns": 3328,
+              "p50_ns": 2816,
               "p90_ns": 4608,
-              "p99_ns": 5632,
+              "p99_ns": 16980,
               "step": 7,
-              "time_ns": 117148,
+              "time_ns": 115740,
               "timed_runs": 32
             },
             {
@@ -39023,15 +39023,15 @@
               "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 7750,
+              "max_ns": 18370,
               "nodes": [
                 "eidos_copy:refined_corners#0"
               ],
               "p50_ns": 2816,
-              "p90_ns": 3840,
-              "p99_ns": 7680,
+              "p90_ns": 4608,
+              "p99_ns": 18370,
               "step": 8,
-              "time_ns": 102760,
+              "time_ns": 118231,
               "timed_runs": 32
             },
             {
@@ -39041,15 +39041,15 @@
               "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 3445231,
+              "max_ns": 3258508,
               "nodes": [
                 "Live 3D Mapper"
               ],
-              "p50_ns": 1441792,
-              "p90_ns": 1966080,
-              "p99_ns": 3407872,
+              "p50_ns": 1179648,
+              "p90_ns": 1441792,
+              "p99_ns": 3258508,
               "step": 9,
-              "time_ns": 49839421,
+              "time_ns": 43954603,
               "timed_runs": 32
             },
             {
@@ -39059,15 +39059,15 @@
               "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 60959,
+              "max_ns": 54730,
               "nodes": [
                 "3D Map JSON"
               ],
               "p50_ns": 36864,
-              "p90_ns": 45056,
-              "p99_ns": 60959,
+              "p90_ns": 36864,
+              "p99_ns": 53248,
               "step": 10,
-              "time_ns": 1177541,
+              "time_ns": 1071913,
               "timed_runs": 32
             },
             {
@@ -39077,15 +39077,15 @@
               "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 6530,
+              "max_ns": 7680,
               "nodes": [
                 "eidos_copy:map_pose#0"
               ],
               "p50_ns": 3328,
-              "p90_ns": 5632,
-              "p99_ns": 6530,
+              "p90_ns": 4608,
+              "p99_ns": 7680,
               "step": 11,
-              "time_ns": 117630,
+              "time_ns": 116860,
               "timed_runs": 32
             },
             {
@@ -39095,15 +39095,15 @@
               "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 405486,
+              "max_ns": 145690,
               "nodes": [
                 "Dense Depth Map"
               ],
-              "p50_ns": 122880,
-              "p90_ns": 180224,
-              "p99_ns": 405486,
+              "p50_ns": 106496,
+              "p90_ns": 145690,
+              "p99_ns": 145690,
               "step": 12,
-              "time_ns": 4357404,
+              "time_ns": 3545096,
               "timed_runs": 32
             },
             {
@@ -39123,9 +39123,9 @@
           ],
           "run": 2,
           "skipped": 0,
-          "step_calls": 536,
-          "tick": 62,
-          "timed_tick_ns": 1033862606
+          "step_calls": 540,
+          "tick": 63,
+          "timed_tick_ns": 1029584465
         }
       }
     },
@@ -39248,52 +39248,52 @@
         "graph": "ml-classify-live",
         "heatmap": [
           {
-            "avg_us": 11203.360835164836,
-            "calls": 91,
-            "max_us": 27009.234,
+            "avg_us": 10896.445085106383,
+            "calls": 94,
+            "max_us": 16331.749,
             "node_id": "Camera Input",
             "nodes": [
               "Camera Input"
             ],
             "p50_us": 15728.64,
             "p90_us": 15728.64,
-            "p99_us": 27009.234,
-            "pct_of_tick": 99.71953266825419,
-            "runs_per_sec": 88.68412787106726,
+            "p99_us": 15728.64,
+            "pct_of_tick": 99.75042833612943,
+            "runs_per_sec": 91.24604074086213,
             "step": 0,
-            "timed_runs": 91
+            "timed_runs": 94
           },
           {
-            "avg_us": 34.584483870967745,
-            "calls": 31,
-            "max_us": 68.283,
+            "avg_us": 28.0645,
+            "calls": 32,
+            "max_us": 55.461,
             "node_id": "AI Image Classifier",
             "nodes": [
               "AI Image Classifier"
             ],
-            "p50_us": 36.864,
-            "p90_us": 45.056,
-            "p99_us": 68.283,
-            "pct_of_tick": 0.10486571225940096,
-            "runs_per_sec": 30.21107652750643,
+            "p50_us": 26.624,
+            "p90_us": 36.864,
+            "p99_us": 53.248,
+            "pct_of_tick": 0.08745997899156502,
+            "runs_per_sec": 31.062481954336043,
             "step": 1,
-            "timed_runs": 31
+            "timed_runs": 32
           },
           {
-            "avg_us": 16.848032258064514,
-            "calls": 31,
-            "max_us": 36.841,
+            "avg_us": 12.88503125,
+            "calls": 32,
+            "max_us": 20.801,
             "node_id": "ML Classifications JSON",
             "nodes": [
               "ML Classifications JSON"
             ],
-            "p50_us": 18.432,
-            "p90_us": 22.528,
-            "p99_us": 36.841,
-            "pct_of_tick": 0.05108594101051307,
-            "runs_per_sec": 30.21107652750643,
+            "p50_us": 11.264,
+            "p90_us": 18.432,
+            "p99_us": 20.801,
+            "pct_of_tick": 0.040154806336498386,
+            "runs_per_sec": 31.062481954336043,
             "step": 2,
-            "timed_runs": 31
+            "timed_runs": 32
           }
         ],
         "run": {
@@ -39488,70 +39488,70 @@
           "run": 7,
           "session": "default",
           "state": "running",
-          "tick": 90
+          "tick": 93
         },
         "run_id": 7,
         "telemetry": {
-          "elapsed_ns": 1026113716,
+          "elapsed_ns": 1030181685,
           "faults": 0,
           "heatmap": [
             {
-              "avg_us": 11203.360835164836,
-              "calls": 91,
-              "max_us": 27009.234,
+              "avg_us": 10896.445085106383,
+              "calls": 94,
+              "max_us": 16331.749,
               "node_id": "Camera Input",
               "nodes": [
                 "Camera Input"
               ],
               "p50_us": 15728.64,
               "p90_us": 15728.64,
-              "p99_us": 27009.234,
-              "pct_of_tick": 99.71953266825419,
-              "runs_per_sec": 88.68412787106726,
+              "p99_us": 15728.64,
+              "pct_of_tick": 99.75042833612943,
+              "runs_per_sec": 91.24604074086213,
               "step": 0,
-              "timed_runs": 91
+              "timed_runs": 94
             },
             {
-              "avg_us": 34.584483870967745,
-              "calls": 31,
-              "max_us": 68.283,
+              "avg_us": 28.0645,
+              "calls": 32,
+              "max_us": 55.461,
               "node_id": "AI Image Classifier",
               "nodes": [
                 "AI Image Classifier"
               ],
-              "p50_us": 36.864,
-              "p90_us": 45.056,
-              "p99_us": 68.283,
-              "pct_of_tick": 0.10486571225940096,
-              "runs_per_sec": 30.21107652750643,
+              "p50_us": 26.624,
+              "p90_us": 36.864,
+              "p99_us": 53.248,
+              "pct_of_tick": 0.08745997899156502,
+              "runs_per_sec": 31.062481954336043,
               "step": 1,
-              "timed_runs": 31
+              "timed_runs": 32
             },
             {
-              "avg_us": 16.848032258064514,
-              "calls": 31,
-              "max_us": 36.841,
+              "avg_us": 12.88503125,
+              "calls": 32,
+              "max_us": 20.801,
               "node_id": "ML Classifications JSON",
               "nodes": [
                 "ML Classifications JSON"
               ],
-              "p50_us": 18.432,
-              "p90_us": 22.528,
-              "p99_us": 36.841,
-              "pct_of_tick": 0.05108594101051307,
-              "runs_per_sec": 30.21107652750643,
+              "p50_us": 11.264,
+              "p90_us": 18.432,
+              "p99_us": 20.801,
+              "pct_of_tick": 0.040154806336498386,
+              "runs_per_sec": 31.062481954336043,
               "step": 2,
-              "timed_runs": 31
+              "timed_runs": 32
             }
           ],
           "level": "detailed",
           "metrics": [
             {
-              "count": 31,
+              "count": 32,
               "max": 1,
               "name": "delivered",
               "node": "Camera Input",
-              "sum": 31,
+              "sum": 32,
               "unit": "count"
             },
             {
@@ -39641,62 +39641,62 @@
               "auto_off": false,
               "backing_off": false,
               "bytes": 0,
-              "calls": 91,
+              "calls": 94,
               "disabled": false,
               "failures": 0,
-              "max_ns": 27009234,
+              "max_ns": 16331749,
               "nodes": [
                 "Camera Input"
               ],
               "p50_ns": 15728640,
               "p90_ns": 15728640,
-              "p99_ns": 27009234,
+              "p99_ns": 15728640,
               "step": 0,
-              "time_ns": 1019505836,
-              "timed_runs": 91
+              "time_ns": 1024265838,
+              "timed_runs": 94
             },
             {
               "auto_off": false,
               "backing_off": false,
               "bytes": 0,
-              "calls": 31,
+              "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 68283,
+              "max_ns": 55461,
               "nodes": [
                 "AI Image Classifier"
               ],
-              "p50_ns": 36864,
-              "p90_ns": 45056,
-              "p99_ns": 68283,
+              "p50_ns": 26624,
+              "p90_ns": 36864,
+              "p99_ns": 53248,
               "step": 1,
-              "time_ns": 1072119,
-              "timed_runs": 31
+              "time_ns": 898064,
+              "timed_runs": 32
             },
             {
               "auto_off": false,
               "backing_off": false,
-              "bytes": 6696,
-              "calls": 31,
+              "bytes": 6912,
+              "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 36841,
+              "max_ns": 20801,
               "nodes": [
                 "ML Classifications JSON"
               ],
-              "p50_ns": 18432,
-              "p90_ns": 22528,
-              "p99_ns": 36841,
+              "p50_ns": 11264,
+              "p90_ns": 18432,
+              "p99_ns": 20801,
               "step": 2,
-              "time_ns": 522289,
-              "timed_runs": 31
+              "time_ns": 412321,
+              "timed_runs": 32
             }
           ],
           "run": 7,
           "skipped": 0,
-          "step_calls": 153,
-          "tick": 91,
-          "timed_tick_ns": 1022373259
+          "step_calls": 158,
+          "tick": 94,
+          "timed_tick_ns": 1026828511
         }
       }
     },
@@ -39827,9 +39827,9 @@
         "graph": "ml-detect-live",
         "heatmap": [
           {
-            "avg_us": 10961.2940106383,
-            "calls": 94,
-            "max_us": 16296.612,
+            "avg_us": 10933.00697826087,
+            "calls": 92,
+            "max_us": 16201.711,
             "node_id": "Camera Input",
             "nodes": [
               "Camera Input"
@@ -39837,40 +39837,40 @@
             "p50_us": 15728.64,
             "p90_us": 15728.64,
             "p99_us": 15728.64,
-            "pct_of_tick": 99.733560352559,
-            "runs_per_sec": 90.66589123023489,
+            "pct_of_tick": 99.77874507235154,
+            "runs_per_sec": 90.99951988356571,
             "step": 0,
-            "timed_runs": 94
+            "timed_runs": 92
           },
           {
-            "avg_us": 31.9619375,
+            "avg_us": 25.27015625,
             "calls": 32,
-            "max_us": 58.52,
+            "max_us": 41.1,
             "node_id": "YOLO Object Detector",
             "nodes": [
               "YOLO Object Detector"
             ],
-            "p50_us": 30.72,
-            "p90_us": 45.056,
-            "p99_us": 58.52,
-            "pct_of_tick": 0.09899989155410585,
-            "runs_per_sec": 30.864984248590602,
+            "p50_us": 22.528,
+            "p90_us": 36.864,
+            "p99_us": 41.1,
+            "pct_of_tick": 0.08021738316134212,
+            "runs_per_sec": 31.652006916022856,
             "step": 1,
             "timed_runs": 32
           },
           {
-            "avg_us": 16.39821875,
+            "avg_us": 11.195,
             "calls": 32,
-            "max_us": 41.59,
+            "max_us": 17.42,
             "node_id": "ML Detections JSON",
             "nodes": [
               "ML Detections JSON"
             ],
-            "p50_us": 13.312,
-            "p90_us": 26.624,
-            "p99_us": 41.59,
-            "pct_of_tick": 0.050792348803338515,
-            "runs_per_sec": 30.864984248590602,
+            "p50_us": 11.264,
+            "p90_us": 13.312,
+            "p99_us": 17.42,
+            "pct_of_tick": 0.03553731902592511,
+            "runs_per_sec": 31.652006916022856,
             "step": 2,
             "timed_runs": 32
           }
@@ -40067,17 +40067,17 @@
           "run": 6,
           "session": "default",
           "state": "running",
-          "tick": 93
+          "tick": 91
         },
         "run_id": 6,
         "telemetry": {
-          "elapsed_ns": 1036773573,
+          "elapsed_ns": 1010994345,
           "faults": 0,
           "heatmap": [
             {
-              "avg_us": 10961.2940106383,
-              "calls": 94,
-              "max_us": 16296.612,
+              "avg_us": 10933.00697826087,
+              "calls": 92,
+              "max_us": 16201.711,
               "node_id": "Camera Input",
               "nodes": [
                 "Camera Input"
@@ -40085,40 +40085,40 @@
               "p50_us": 15728.64,
               "p90_us": 15728.64,
               "p99_us": 15728.64,
-              "pct_of_tick": 99.733560352559,
-              "runs_per_sec": 90.66589123023489,
+              "pct_of_tick": 99.77874507235154,
+              "runs_per_sec": 90.99951988356571,
               "step": 0,
-              "timed_runs": 94
+              "timed_runs": 92
             },
             {
-              "avg_us": 31.9619375,
+              "avg_us": 25.27015625,
               "calls": 32,
-              "max_us": 58.52,
+              "max_us": 41.1,
               "node_id": "YOLO Object Detector",
               "nodes": [
                 "YOLO Object Detector"
               ],
-              "p50_us": 30.72,
-              "p90_us": 45.056,
-              "p99_us": 58.52,
-              "pct_of_tick": 0.09899989155410585,
-              "runs_per_sec": 30.864984248590602,
+              "p50_us": 22.528,
+              "p90_us": 36.864,
+              "p99_us": 41.1,
+              "pct_of_tick": 0.08021738316134212,
+              "runs_per_sec": 31.652006916022856,
               "step": 1,
               "timed_runs": 32
             },
             {
-              "avg_us": 16.39821875,
+              "avg_us": 11.195,
               "calls": 32,
-              "max_us": 41.59,
+              "max_us": 17.42,
               "node_id": "ML Detections JSON",
               "nodes": [
                 "ML Detections JSON"
               ],
-              "p50_us": 13.312,
-              "p90_us": 26.624,
-              "p99_us": 41.59,
-              "pct_of_tick": 0.050792348803338515,
-              "runs_per_sec": 30.864984248590602,
+              "p50_us": 11.264,
+              "p90_us": 13.312,
+              "p99_us": 17.42,
+              "pct_of_tick": 0.03553731902592511,
+              "runs_per_sec": 31.652006916022856,
               "step": 2,
               "timed_runs": 32
             }
@@ -40220,10 +40220,10 @@
               "auto_off": false,
               "backing_off": false,
               "bytes": 0,
-              "calls": 94,
+              "calls": 92,
               "disabled": false,
               "failures": 0,
-              "max_ns": 16296612,
+              "max_ns": 16201711,
               "nodes": [
                 "Camera Input"
               ],
@@ -40231,8 +40231,8 @@
               "p90_ns": 15728640,
               "p99_ns": 15728640,
               "step": 0,
-              "time_ns": 1030361637,
-              "timed_runs": 94
+              "time_ns": 1005836642,
+              "timed_runs": 92
             },
             {
               "auto_off": false,
@@ -40241,15 +40241,15 @@
               "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 58520,
+              "max_ns": 41100,
               "nodes": [
                 "YOLO Object Detector"
               ],
-              "p50_ns": 30720,
-              "p90_ns": 45056,
-              "p99_ns": 58520,
+              "p50_ns": 22528,
+              "p90_ns": 36864,
+              "p99_ns": 41100,
               "step": 1,
-              "time_ns": 1022782,
+              "time_ns": 808645,
               "timed_runs": 32
             },
             {
@@ -40259,23 +40259,23 @@
               "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 41590,
+              "max_ns": 17420,
               "nodes": [
                 "ML Detections JSON"
               ],
-              "p50_ns": 13312,
-              "p90_ns": 26624,
-              "p99_ns": 41590,
+              "p50_ns": 11264,
+              "p90_ns": 13312,
+              "p99_ns": 17420,
               "step": 2,
-              "time_ns": 524743,
+              "time_ns": 358240,
               "timed_runs": 32
             }
           ],
           "run": 6,
           "skipped": 0,
-          "step_calls": 158,
-          "tick": 94,
-          "timed_tick_ns": 1033114263
+          "step_calls": 156,
+          "tick": 92,
+          "timed_tick_ns": 1008067040
         }
       }
     },
@@ -40705,84 +40705,84 @@
         "graph": "mono-depth-live",
         "heatmap": [
           {
-            "avg_us": 15481.405225806453,
+            "avg_us": 15639.224596774195,
             "calls": 62,
-            "max_us": 16826.939,
+            "max_us": 28494.26,
             "node_id": "Camera Input",
             "nodes": [
               "Camera Input"
             ],
             "p50_us": 15728.64,
             "p90_us": 15728.64,
-            "p99_us": 16826.939,
-            "pct_of_tick": 93.62554618601487,
-            "runs_per_sec": 60.27928337008966,
+            "p99_us": 27262.976,
+            "pct_of_tick": 94.59392550181865,
+            "runs_per_sec": 60.34108690866017,
             "step": 0,
             "timed_runs": 62
           },
           {
-            "avg_us": 1895.6923225806452,
-            "calls": 31,
-            "max_us": 5243.107,
+            "avg_us": 1553.7243125,
+            "calls": 32,
+            "max_us": 3127.946,
             "node_id": "Live 3D Mapper",
             "nodes": [
               "Live 3D Mapper"
             ],
-            "p50_us": 1703.936,
-            "p90_us": 2359.296,
-            "p99_us": 5243.107,
-            "pct_of_tick": 5.732206686457383,
-            "runs_per_sec": 30.13964168504483,
+            "p50_us": 1441.792,
+            "p90_us": 1703.936,
+            "p99_us": 2883.584,
+            "pct_of_tick": 4.850430455601655,
+            "runs_per_sec": 31.14378679156654,
             "step": 1,
-            "timed_runs": 31
+            "timed_runs": 32
           },
           {
-            "avg_us": 45.84690322580646,
-            "calls": 31,
-            "max_us": 80.781,
+            "avg_us": 38.54371875,
+            "calls": 32,
+            "max_us": 64.393,
             "node_id": "3D Map JSON",
             "nodes": [
               "3D Map JSON"
             ],
-            "p50_us": 45.056,
-            "p90_us": 61.44,
-            "p99_us": 73.728,
-            "pct_of_tick": 0.13863216203068854,
-            "runs_per_sec": 30.13964168504483,
+            "p50_us": 36.864,
+            "p90_us": 53.248,
+            "p99_us": 61.44,
+            "pct_of_tick": 0.12032612593692975,
+            "runs_per_sec": 31.14378679156654,
             "step": 2,
-            "timed_runs": 31
+            "timed_runs": 32
           },
           {
-            "avg_us": 4.684580645161291,
-            "calls": 31,
-            "max_us": 7.51,
+            "avg_us": 3.70059375,
+            "calls": 32,
+            "max_us": 6.93,
             "node_id": "eidos_copy:map_pose#0",
             "nodes": [
               "eidos_copy:map_pose#0"
             ],
-            "p50_us": 4.608,
-            "p90_us": 6.656,
-            "p99_us": 7.51,
-            "pct_of_tick": 0.014165265205530223,
-            "runs_per_sec": 30.13964168504483,
+            "p50_us": 3.328,
+            "p90_us": 5.632,
+            "p99_us": 6.656,
+            "pct_of_tick": 0.011552546667643871,
+            "runs_per_sec": 31.14378679156654,
             "step": 3,
-            "timed_runs": 31
+            "timed_runs": 32
           },
           {
-            "avg_us": 133.49254838709678,
-            "calls": 31,
-            "max_us": 281.365,
+            "avg_us": 113.23140625,
+            "calls": 32,
+            "max_us": 256.305,
             "node_id": "Monocular Keyframe Depth",
             "nodes": [
               "Monocular Keyframe Depth"
             ],
-            "p50_us": 122.88,
+            "p50_us": 106.496,
             "p90_us": 180.224,
-            "p99_us": 281.365,
-            "pct_of_tick": 0.40365562984137626,
-            "runs_per_sec": 30.13964168504483,
+            "p99_us": 245.76,
+            "pct_of_tick": 0.3534868167969172,
+            "runs_per_sec": 31.14378679156654,
             "step": 4,
-            "timed_runs": 31
+            "timed_runs": 32
           },
           {
             "avg_us": 0.0,
@@ -41174,88 +41174,88 @@
         },
         "run_id": 3,
         "telemetry": {
-          "elapsed_ns": 1028545738,
+          "elapsed_ns": 1027492264,
           "faults": 0,
           "heatmap": [
             {
-              "avg_us": 15481.405225806453,
+              "avg_us": 15639.224596774195,
               "calls": 62,
-              "max_us": 16826.939,
+              "max_us": 28494.26,
               "node_id": "Camera Input",
               "nodes": [
                 "Camera Input"
               ],
               "p50_us": 15728.64,
               "p90_us": 15728.64,
-              "p99_us": 16826.939,
-              "pct_of_tick": 93.62554618601487,
-              "runs_per_sec": 60.27928337008966,
+              "p99_us": 27262.976,
+              "pct_of_tick": 94.59392550181865,
+              "runs_per_sec": 60.34108690866017,
               "step": 0,
               "timed_runs": 62
             },
             {
-              "avg_us": 1895.6923225806452,
-              "calls": 31,
-              "max_us": 5243.107,
+              "avg_us": 1553.7243125,
+              "calls": 32,
+              "max_us": 3127.946,
               "node_id": "Live 3D Mapper",
               "nodes": [
                 "Live 3D Mapper"
               ],
-              "p50_us": 1703.936,
-              "p90_us": 2359.296,
-              "p99_us": 5243.107,
-              "pct_of_tick": 5.732206686457383,
-              "runs_per_sec": 30.13964168504483,
+              "p50_us": 1441.792,
+              "p90_us": 1703.936,
+              "p99_us": 2883.584,
+              "pct_of_tick": 4.850430455601655,
+              "runs_per_sec": 31.14378679156654,
               "step": 1,
-              "timed_runs": 31
+              "timed_runs": 32
             },
             {
-              "avg_us": 45.84690322580646,
-              "calls": 31,
-              "max_us": 80.781,
+              "avg_us": 38.54371875,
+              "calls": 32,
+              "max_us": 64.393,
               "node_id": "3D Map JSON",
               "nodes": [
                 "3D Map JSON"
               ],
-              "p50_us": 45.056,
-              "p90_us": 61.44,
-              "p99_us": 73.728,
-              "pct_of_tick": 0.13863216203068854,
-              "runs_per_sec": 30.13964168504483,
+              "p50_us": 36.864,
+              "p90_us": 53.248,
+              "p99_us": 61.44,
+              "pct_of_tick": 0.12032612593692975,
+              "runs_per_sec": 31.14378679156654,
               "step": 2,
-              "timed_runs": 31
+              "timed_runs": 32
             },
             {
-              "avg_us": 4.684580645161291,
-              "calls": 31,
-              "max_us": 7.51,
+              "avg_us": 3.70059375,
+              "calls": 32,
+              "max_us": 6.93,
               "node_id": "eidos_copy:map_pose#0",
               "nodes": [
                 "eidos_copy:map_pose#0"
               ],
-              "p50_us": 4.608,
-              "p90_us": 6.656,
-              "p99_us": 7.51,
-              "pct_of_tick": 0.014165265205530223,
-              "runs_per_sec": 30.13964168504483,
+              "p50_us": 3.328,
+              "p90_us": 5.632,
+              "p99_us": 6.656,
+              "pct_of_tick": 0.011552546667643871,
+              "runs_per_sec": 31.14378679156654,
               "step": 3,
-              "timed_runs": 31
+              "timed_runs": 32
             },
             {
-              "avg_us": 133.49254838709678,
-              "calls": 31,
-              "max_us": 281.365,
+              "avg_us": 113.23140625,
+              "calls": 32,
+              "max_us": 256.305,
               "node_id": "Monocular Keyframe Depth",
               "nodes": [
                 "Monocular Keyframe Depth"
               ],
-              "p50_us": 122.88,
+              "p50_us": 106.496,
               "p90_us": 180.224,
-              "p99_us": 281.365,
-              "pct_of_tick": 0.40365562984137626,
-              "runs_per_sec": 30.13964168504483,
+              "p99_us": 245.76,
+              "pct_of_tick": 0.3534868167969172,
+              "runs_per_sec": 31.14378679156654,
               "step": 4,
-              "timed_runs": 31
+              "timed_runs": 32
             },
             {
               "avg_us": 0.0,
@@ -41277,11 +41277,11 @@
           "level": "detailed",
           "metrics": [
             {
-              "count": 31,
+              "count": 32,
               "max": 1,
               "name": "delivered",
               "node": "Camera Input",
-              "sum": 31,
+              "sum": 32,
               "unit": "count"
             },
             {
@@ -41309,11 +41309,11 @@
               "unit": "count"
             },
             {
-              "count": 31,
-              "max": 263721,
+              "count": 32,
+              "max": 158200,
               "name": "dense_ns",
               "node": "Monocular Keyframe Depth",
-              "sum": 3858203,
+              "sum": 3240481,
               "unit": "ns"
             }
           ],
@@ -41326,88 +41326,88 @@
               "calls": 62,
               "disabled": false,
               "failures": 0,
-              "max_ns": 16826939,
+              "max_ns": 28494260,
               "nodes": [
                 "Camera Input"
               ],
               "p50_ns": 15728640,
               "p90_ns": 15728640,
-              "p99_ns": 16826939,
+              "p99_ns": 27262976,
               "step": 0,
-              "time_ns": 959847124,
+              "time_ns": 969631925,
               "timed_runs": 62
             },
             {
               "auto_off": false,
               "backing_off": false,
               "bytes": 0,
-              "calls": 31,
+              "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 5243107,
+              "max_ns": 3127946,
               "nodes": [
                 "Live 3D Mapper"
               ],
-              "p50_ns": 1703936,
-              "p90_ns": 2359296,
-              "p99_ns": 5243107,
+              "p50_ns": 1441792,
+              "p90_ns": 1703936,
+              "p99_ns": 2883584,
               "step": 1,
-              "time_ns": 58766462,
-              "timed_runs": 31
+              "time_ns": 49719178,
+              "timed_runs": 32
             },
             {
               "auto_off": false,
               "backing_off": false,
-              "bytes": 8702,
-              "calls": 31,
+              "bytes": 8943,
+              "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 80781,
+              "max_ns": 64393,
               "nodes": [
                 "3D Map JSON"
               ],
-              "p50_ns": 45056,
-              "p90_ns": 61440,
-              "p99_ns": 73728,
+              "p50_ns": 36864,
+              "p90_ns": 53248,
+              "p99_ns": 61440,
               "step": 2,
-              "time_ns": 1421254,
-              "timed_runs": 31
+              "time_ns": 1233399,
+              "timed_runs": 32
             },
             {
               "auto_off": false,
               "backing_off": false,
               "bytes": 0,
-              "calls": 31,
+              "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 7510,
+              "max_ns": 6930,
               "nodes": [
                 "eidos_copy:map_pose#0"
               ],
-              "p50_ns": 4608,
-              "p90_ns": 6656,
-              "p99_ns": 7510,
+              "p50_ns": 3328,
+              "p90_ns": 5632,
+              "p99_ns": 6656,
               "step": 3,
-              "time_ns": 145222,
-              "timed_runs": 31
+              "time_ns": 118419,
+              "timed_runs": 32
             },
             {
               "auto_off": false,
               "backing_off": false,
               "bytes": 0,
-              "calls": 31,
+              "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 281365,
+              "max_ns": 256305,
               "nodes": [
                 "Monocular Keyframe Depth"
               ],
-              "p50_ns": 122880,
+              "p50_ns": 106496,
               "p90_ns": 180224,
-              "p99_ns": 281365,
+              "p99_ns": 245760,
               "step": 4,
-              "time_ns": 4138269,
-              "timed_runs": 31
+              "time_ns": 3623405,
+              "timed_runs": 32
             },
             {
               "auto_off": false,
@@ -41426,9 +41426,9 @@
           ],
           "run": 3,
           "skipped": 0,
-          "step_calls": 186,
+          "step_calls": 190,
           "tick": 62,
-          "timed_tick_ns": 1025197890
+          "timed_tick_ns": 1025046714
         }
       }
     },
@@ -41695,68 +41695,68 @@
         "graph": "stereo-depth-live",
         "heatmap": [
           {
-            "avg_us": 3402.182387096774,
-            "calls": 31,
-            "max_us": 31403.647,
+            "avg_us": 7476.5124375,
+            "calls": 32,
+            "max_us": 31049.119,
             "node_id": "Stereo SBS Camera",
             "nodes": [
               "Stereo SBS Camera"
             ],
-            "p50_us": 2359.296,
-            "p90_us": 4718.592,
-            "p99_us": 31403.647,
-            "pct_of_tick": 9.944179965205345,
-            "runs_per_sec": 29.157536987229207,
+            "p50_us": 7864.32,
+            "p90_us": 9437.184,
+            "p99_us": 31049.119,
+            "pct_of_tick": 22.76523925025056,
+            "runs_per_sec": 30.399846386536222,
             "step": 0,
-            "timed_runs": 31
+            "timed_runs": 32
           },
           {
-            "avg_us": 160.09525806451612,
-            "calls": 31,
-            "max_us": 597.212,
+            "avg_us": 99.50228125,
+            "calls": 32,
+            "max_us": 314.842,
             "node_id": "Split Side-by-Side",
             "nodes": [
               "Split Side-by-Side"
             ],
-            "p50_us": 122.88,
-            "p90_us": 212.992,
-            "p99_us": 589.824,
-            "pct_of_tick": 0.46793965655911685,
-            "runs_per_sec": 29.157536987229207,
+            "p50_us": 90.112,
+            "p90_us": 147.456,
+            "p99_us": 294.912,
+            "pct_of_tick": 0.3029745830743788,
+            "runs_per_sec": 30.399846386536222,
             "step": 1,
-            "timed_runs": 31
+            "timed_runs": 32
           },
           {
-            "avg_us": 30116.286774193548,
-            "calls": 31,
-            "max_us": 34572.102,
+            "avg_us": 24899.318875,
+            "calls": 32,
+            "max_us": 29149.376,
             "node_id": "Stereo Depth (SGBM)",
             "nodes": [
               "Stereo Depth (SGBM)"
             ],
-            "p50_us": 31457.28,
-            "p90_us": 31457.28,
-            "p99_us": 34572.102,
-            "pct_of_tick": 88.02637292525478,
-            "runs_per_sec": 29.157536987229207,
+            "p50_us": 23068.672,
+            "p90_us": 27262.976,
+            "p99_us": 27262.976,
+            "pct_of_tick": 75.81595778729078,
+            "runs_per_sec": 30.399846386536222,
             "step": 2,
-            "timed_runs": 31
+            "timed_runs": 32
           },
           {
-            "avg_us": 522.0606774193549,
-            "calls": 31,
-            "max_us": 731.025,
+            "avg_us": 360.30759375,
+            "calls": 32,
+            "max_us": 632.335,
             "node_id": "Depth Cloud JSON",
             "nodes": [
               "Depth Cloud JSON"
             ],
-            "p50_us": 589.824,
-            "p90_us": 589.824,
-            "p99_us": 720.896,
-            "pct_of_tick": 1.5259221106735479,
-            "runs_per_sec": 29.157536987229207,
+            "p50_us": 360.448,
+            "p90_us": 425.984,
+            "p99_us": 589.824,
+            "pct_of_tick": 1.0971009068692976,
+            "runs_per_sec": 30.399846386536222,
             "step": 3,
-            "timed_runs": 31
+            "timed_runs": 32
           }
         ],
         "run": {
@@ -41990,86 +41990,86 @@
           "run": 4,
           "session": "default",
           "state": "running",
-          "tick": 30
+          "tick": 31
         },
         "run_id": 4,
         "telemetry": {
-          "elapsed_ns": 1063189940,
+          "elapsed_ns": 1052636898,
           "faults": 0,
           "heatmap": [
             {
-              "avg_us": 3402.182387096774,
-              "calls": 31,
-              "max_us": 31403.647,
+              "avg_us": 7476.5124375,
+              "calls": 32,
+              "max_us": 31049.119,
               "node_id": "Stereo SBS Camera",
               "nodes": [
                 "Stereo SBS Camera"
               ],
-              "p50_us": 2359.296,
-              "p90_us": 4718.592,
-              "p99_us": 31403.647,
-              "pct_of_tick": 9.944179965205345,
-              "runs_per_sec": 29.157536987229207,
+              "p50_us": 7864.32,
+              "p90_us": 9437.184,
+              "p99_us": 31049.119,
+              "pct_of_tick": 22.76523925025056,
+              "runs_per_sec": 30.399846386536222,
               "step": 0,
-              "timed_runs": 31
+              "timed_runs": 32
             },
             {
-              "avg_us": 160.09525806451612,
-              "calls": 31,
-              "max_us": 597.212,
+              "avg_us": 99.50228125,
+              "calls": 32,
+              "max_us": 314.842,
               "node_id": "Split Side-by-Side",
               "nodes": [
                 "Split Side-by-Side"
               ],
-              "p50_us": 122.88,
-              "p90_us": 212.992,
-              "p99_us": 589.824,
-              "pct_of_tick": 0.46793965655911685,
-              "runs_per_sec": 29.157536987229207,
+              "p50_us": 90.112,
+              "p90_us": 147.456,
+              "p99_us": 294.912,
+              "pct_of_tick": 0.3029745830743788,
+              "runs_per_sec": 30.399846386536222,
               "step": 1,
-              "timed_runs": 31
+              "timed_runs": 32
             },
             {
-              "avg_us": 30116.286774193548,
-              "calls": 31,
-              "max_us": 34572.102,
+              "avg_us": 24899.318875,
+              "calls": 32,
+              "max_us": 29149.376,
               "node_id": "Stereo Depth (SGBM)",
               "nodes": [
                 "Stereo Depth (SGBM)"
               ],
-              "p50_us": 31457.28,
-              "p90_us": 31457.28,
-              "p99_us": 34572.102,
-              "pct_of_tick": 88.02637292525478,
-              "runs_per_sec": 29.157536987229207,
+              "p50_us": 23068.672,
+              "p90_us": 27262.976,
+              "p99_us": 27262.976,
+              "pct_of_tick": 75.81595778729078,
+              "runs_per_sec": 30.399846386536222,
               "step": 2,
-              "timed_runs": 31
+              "timed_runs": 32
             },
             {
-              "avg_us": 522.0606774193549,
-              "calls": 31,
-              "max_us": 731.025,
+              "avg_us": 360.30759375,
+              "calls": 32,
+              "max_us": 632.335,
               "node_id": "Depth Cloud JSON",
               "nodes": [
                 "Depth Cloud JSON"
               ],
-              "p50_us": 589.824,
-              "p90_us": 589.824,
-              "p99_us": 720.896,
-              "pct_of_tick": 1.5259221106735479,
-              "runs_per_sec": 29.157536987229207,
+              "p50_us": 360.448,
+              "p90_us": 425.984,
+              "p99_us": 589.824,
+              "pct_of_tick": 1.0971009068692976,
+              "runs_per_sec": 30.399846386536222,
               "step": 3,
-              "timed_runs": 31
+              "timed_runs": 32
             }
           ],
           "level": "detailed",
           "metrics": [
             {
-              "count": 31,
+              "count": 32,
               "max": 1,
               "name": "delivered",
               "node": "Stereo SBS Camera",
-              "sum": 31,
+              "sum": 32,
               "unit": "count"
             },
             {
@@ -42097,31 +42097,31 @@
               "unit": "count"
             },
             {
-              "count": 31,
-              "max": 381160,
+              "count": 32,
+              "max": 274410,
               "name": "split_ns",
               "node": "Split Side-by-Side",
-              "sum": 3949084,
+              "sum": 2371831,
               "unit": "ns"
             },
             {
-              "count": 31,
-              "max": 34251782,
+              "count": 32,
+              "max": 28911736,
               "name": "stereo_ns",
               "node": "Stereo Depth (SGBM)",
-              "sum": 927812286,
+              "sum": 792504046,
               "unit": "ns"
             },
             {
-              "count": 31,
+              "count": 32,
               "max": 22273,
               "name": "valid_pixels",
               "node": "Stereo Depth (SGBM)",
-              "sum": 690463,
+              "sum": 712736,
               "unit": "count"
             },
             {
-              "count": 31,
+              "count": 32,
               "max": 0,
               "name": "eyes_swapped",
               "node": "Stereo Depth (SGBM)",
@@ -42135,80 +42135,80 @@
               "auto_off": false,
               "backing_off": false,
               "bytes": 0,
-              "calls": 31,
+              "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 31403647,
+              "max_ns": 31049119,
               "nodes": [
                 "Stereo SBS Camera"
               ],
-              "p50_ns": 2359296,
-              "p90_ns": 4718592,
-              "p99_ns": 31403647,
+              "p50_ns": 7864320,
+              "p90_ns": 9437184,
+              "p99_ns": 31049119,
               "step": 0,
-              "time_ns": 105467654,
-              "timed_runs": 31
+              "time_ns": 239248398,
+              "timed_runs": 32
             },
             {
               "auto_off": false,
               "backing_off": false,
               "bytes": 0,
-              "calls": 31,
+              "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 597212,
+              "max_ns": 314842,
               "nodes": [
                 "Split Side-by-Side"
               ],
-              "p50_ns": 122880,
-              "p90_ns": 212992,
-              "p99_ns": 589824,
+              "p50_ns": 90112,
+              "p90_ns": 147456,
+              "p99_ns": 294912,
               "step": 1,
-              "time_ns": 4962953,
-              "timed_runs": 31
+              "time_ns": 3184073,
+              "timed_runs": 32
             },
             {
               "auto_off": false,
               "backing_off": false,
               "bytes": 0,
-              "calls": 31,
+              "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 34572102,
+              "max_ns": 29149376,
               "nodes": [
                 "Stereo Depth (SGBM)"
               ],
-              "p50_ns": 31457280,
-              "p90_ns": 31457280,
-              "p99_ns": 34572102,
+              "p50_ns": 23068672,
+              "p90_ns": 27262976,
+              "p99_ns": 27262976,
               "step": 2,
-              "time_ns": 933604890,
-              "timed_runs": 31
+              "time_ns": 796778204,
+              "timed_runs": 32
             },
             {
               "auto_off": false,
               "backing_off": false,
-              "bytes": 1783058,
-              "calls": 31,
+              "bytes": 1840576,
+              "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 731025,
+              "max_ns": 632335,
               "nodes": [
                 "Depth Cloud JSON"
               ],
-              "p50_ns": 589824,
-              "p90_ns": 589824,
-              "p99_ns": 720896,
+              "p50_ns": 360448,
+              "p90_ns": 425984,
+              "p99_ns": 589824,
               "step": 3,
-              "time_ns": 16183881,
-              "timed_runs": 31
+              "time_ns": 11529843,
+              "timed_runs": 32
             }
           ],
           "run": 4,
           "skipped": 0,
-          "step_calls": 124,
-          "tick": 31,
-          "timed_tick_ns": 1060596795
+          "step_calls": 128,
+          "tick": 32,
+          "timed_tick_ns": 1050937332
         }
       }
     },
@@ -42689,98 +42689,98 @@
         "graph": "stereo-mapping-3d-live",
         "heatmap": [
           {
-            "avg_us": 2846.1919375,
+            "avg_us": 4666.345625,
             "calls": 32,
-            "max_us": 5950.666,
+            "max_us": 14950.963,
             "node_id": "Stereo SBS Camera",
             "nodes": [
               "Stereo SBS Camera"
             ],
-            "p50_us": 2883.584,
-            "p90_us": 4718.592,
-            "p99_us": 5767.168,
-            "pct_of_tick": 8.533797517924341,
-            "runs_per_sec": 29.913642688192002,
+            "p50_us": 5767.168,
+            "p90_us": 7864.32,
+            "p99_us": 14950.963,
+            "pct_of_tick": 14.381547177266748,
+            "runs_per_sec": 30.76646767418535,
             "step": 0,
             "timed_runs": 32
           },
           {
-            "avg_us": 175.85525,
+            "avg_us": 163.4170625,
             "calls": 32,
-            "max_us": 527.571,
+            "max_us": 363.618,
             "node_id": "Split Side-by-Side",
             "nodes": [
               "Split Side-by-Side"
             ],
-            "p50_us": 180.224,
-            "p90_us": 245.76,
-            "p99_us": 527.571,
-            "pct_of_tick": 0.5272705175611385,
-            "runs_per_sec": 29.913642688192002,
+            "p50_us": 147.456,
+            "p90_us": 294.912,
+            "p99_us": 360.448,
+            "pct_of_tick": 0.5036468326141399,
+            "runs_per_sec": 30.76646767418535,
             "step": 1,
             "timed_runs": 32
           },
           {
-            "avg_us": 726.7384375,
+            "avg_us": 673.89446875,
             "calls": 32,
-            "max_us": 3259.689,
+            "max_us": 2794.512,
             "node_id": "Live 3D Mapper",
             "nodes": [
               "Live 3D Mapper"
             ],
             "p50_us": 589.824,
             "p90_us": 720.896,
-            "p99_us": 3259.689,
-            "pct_of_tick": 2.178995236549367,
-            "runs_per_sec": 29.913642688192002,
+            "p99_us": 2794.512,
+            "pct_of_tick": 2.0769239729916573,
+            "runs_per_sec": 30.76646767418535,
             "step": 2,
             "timed_runs": 32
           },
           {
-            "avg_us": 29063.66225,
+            "avg_us": 26523.0898125,
             "calls": 32,
-            "max_us": 35042.735,
+            "max_us": 35425.339,
             "node_id": "Stereo Depth (SGBM)",
             "nodes": [
               "Stereo Depth (SGBM)"
             ],
             "p50_us": 27262.976,
             "p90_us": 31457.28,
-            "p99_us": 35042.735,
-            "pct_of_tick": 87.1421935755664,
-            "runs_per_sec": 29.913642688192002,
+            "p99_us": 35425.339,
+            "pct_of_tick": 81.74342367221284,
+            "runs_per_sec": 30.76646767418535,
             "step": 3,
             "timed_runs": 32
           },
           {
-            "avg_us": 59.82325,
+            "avg_us": 41.5224375,
             "calls": 32,
-            "max_us": 99.63,
+            "max_us": 98.4,
             "node_id": "3D Map JSON",
             "nodes": [
               "3D Map JSON"
             ],
-            "p50_us": 53.248,
-            "p90_us": 90.112,
-            "p99_us": 99.63,
-            "pct_of_tick": 0.1793693164673183,
-            "runs_per_sec": 29.913642688192002,
+            "p50_us": 36.864,
+            "p90_us": 53.248,
+            "p99_us": 98.4,
+            "pct_of_tick": 0.127970995252063,
+            "runs_per_sec": 30.76646767418535,
             "step": 4,
             "timed_runs": 32
           },
           {
-            "avg_us": 467.86915625,
+            "avg_us": 370.8815,
             "calls": 32,
-            "max_us": 646.162,
+            "max_us": 610.106,
             "node_id": "Depth Cloud JSON",
             "nodes": [
               "Depth Cloud JSON"
             ],
-            "p50_us": 491.52,
-            "p90_us": 589.824,
+            "p50_us": 360.448,
+            "p90_us": 425.984,
             "p99_us": 589.824,
-            "pct_of_tick": 1.4028219923307985,
-            "runs_per_sec": 29.913642688192002,
+            "pct_of_tick": 1.1430464474918653,
+            "runs_per_sec": 30.76646767418535,
             "step": 5,
             "timed_runs": 32
           }
@@ -43149,102 +43149,102 @@
         },
         "run_id": 5,
         "telemetry": {
-          "elapsed_ns": 1069746013,
+          "elapsed_ns": 1040093401,
           "faults": 0,
           "heatmap": [
             {
-              "avg_us": 2846.1919375,
+              "avg_us": 4666.345625,
               "calls": 32,
-              "max_us": 5950.666,
+              "max_us": 14950.963,
               "node_id": "Stereo SBS Camera",
               "nodes": [
                 "Stereo SBS Camera"
               ],
-              "p50_us": 2883.584,
-              "p90_us": 4718.592,
-              "p99_us": 5767.168,
-              "pct_of_tick": 8.533797517924341,
-              "runs_per_sec": 29.913642688192002,
+              "p50_us": 5767.168,
+              "p90_us": 7864.32,
+              "p99_us": 14950.963,
+              "pct_of_tick": 14.381547177266748,
+              "runs_per_sec": 30.76646767418535,
               "step": 0,
               "timed_runs": 32
             },
             {
-              "avg_us": 175.85525,
+              "avg_us": 163.4170625,
               "calls": 32,
-              "max_us": 527.571,
+              "max_us": 363.618,
               "node_id": "Split Side-by-Side",
               "nodes": [
                 "Split Side-by-Side"
               ],
-              "p50_us": 180.224,
-              "p90_us": 245.76,
-              "p99_us": 527.571,
-              "pct_of_tick": 0.5272705175611385,
-              "runs_per_sec": 29.913642688192002,
+              "p50_us": 147.456,
+              "p90_us": 294.912,
+              "p99_us": 360.448,
+              "pct_of_tick": 0.5036468326141399,
+              "runs_per_sec": 30.76646767418535,
               "step": 1,
               "timed_runs": 32
             },
             {
-              "avg_us": 726.7384375,
+              "avg_us": 673.89446875,
               "calls": 32,
-              "max_us": 3259.689,
+              "max_us": 2794.512,
               "node_id": "Live 3D Mapper",
               "nodes": [
                 "Live 3D Mapper"
               ],
               "p50_us": 589.824,
               "p90_us": 720.896,
-              "p99_us": 3259.689,
-              "pct_of_tick": 2.178995236549367,
-              "runs_per_sec": 29.913642688192002,
+              "p99_us": 2794.512,
+              "pct_of_tick": 2.0769239729916573,
+              "runs_per_sec": 30.76646767418535,
               "step": 2,
               "timed_runs": 32
             },
             {
-              "avg_us": 29063.66225,
+              "avg_us": 26523.0898125,
               "calls": 32,
-              "max_us": 35042.735,
+              "max_us": 35425.339,
               "node_id": "Stereo Depth (SGBM)",
               "nodes": [
                 "Stereo Depth (SGBM)"
               ],
               "p50_us": 27262.976,
               "p90_us": 31457.28,
-              "p99_us": 35042.735,
-              "pct_of_tick": 87.1421935755664,
-              "runs_per_sec": 29.913642688192002,
+              "p99_us": 35425.339,
+              "pct_of_tick": 81.74342367221284,
+              "runs_per_sec": 30.76646767418535,
               "step": 3,
               "timed_runs": 32
             },
             {
-              "avg_us": 59.82325,
+              "avg_us": 41.5224375,
               "calls": 32,
-              "max_us": 99.63,
+              "max_us": 98.4,
               "node_id": "3D Map JSON",
               "nodes": [
                 "3D Map JSON"
               ],
-              "p50_us": 53.248,
-              "p90_us": 90.112,
-              "p99_us": 99.63,
-              "pct_of_tick": 0.1793693164673183,
-              "runs_per_sec": 29.913642688192002,
+              "p50_us": 36.864,
+              "p90_us": 53.248,
+              "p99_us": 98.4,
+              "pct_of_tick": 0.127970995252063,
+              "runs_per_sec": 30.76646767418535,
               "step": 4,
               "timed_runs": 32
             },
             {
-              "avg_us": 467.86915625,
+              "avg_us": 370.8815,
               "calls": 32,
-              "max_us": 646.162,
+              "max_us": 610.106,
               "node_id": "Depth Cloud JSON",
               "nodes": [
                 "Depth Cloud JSON"
               ],
-              "p50_us": 491.52,
-              "p90_us": 589.824,
+              "p50_us": 360.448,
+              "p90_us": 425.984,
               "p99_us": 589.824,
-              "pct_of_tick": 1.4028219923307985,
-              "runs_per_sec": 29.913642688192002,
+              "pct_of_tick": 1.1430464474918653,
+              "runs_per_sec": 30.76646767418535,
               "step": 5,
               "timed_runs": 32
             }
@@ -43285,18 +43285,18 @@
             },
             {
               "count": 32,
-              "max": 494260,
+              "max": 314640,
               "name": "split_ns",
               "node": "Split Side-by-Side",
-              "sum": 4668331,
+              "sum": 4246184,
               "unit": "ns"
             },
             {
               "count": 32,
-              "max": 34861452,
+              "max": 35233349,
               "name": "stereo_ns",
               "node": "Stereo Depth (SGBM)",
-              "sum": 924568524,
+              "sum": 844042544,
               "unit": "ns"
             },
             {
@@ -43325,15 +43325,15 @@
               "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 5950666,
+              "max_ns": 14950963,
               "nodes": [
                 "Stereo SBS Camera"
               ],
-              "p50_ns": 2883584,
-              "p90_ns": 4718592,
-              "p99_ns": 5767168,
+              "p50_ns": 5767168,
+              "p90_ns": 7864320,
+              "p99_ns": 14950963,
               "step": 0,
-              "time_ns": 91078142,
+              "time_ns": 149323060,
               "timed_runs": 32
             },
             {
@@ -43343,15 +43343,15 @@
               "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 527571,
+              "max_ns": 363618,
               "nodes": [
                 "Split Side-by-Side"
               ],
-              "p50_ns": 180224,
-              "p90_ns": 245760,
-              "p99_ns": 527571,
+              "p50_ns": 147456,
+              "p90_ns": 294912,
+              "p99_ns": 360448,
               "step": 1,
-              "time_ns": 5627368,
+              "time_ns": 5229346,
               "timed_runs": 32
             },
             {
@@ -43361,15 +43361,15 @@
               "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 3259689,
+              "max_ns": 2794512,
               "nodes": [
                 "Live 3D Mapper"
               ],
               "p50_ns": 589824,
               "p90_ns": 720896,
-              "p99_ns": 3259689,
+              "p99_ns": 2794512,
               "step": 2,
-              "time_ns": 23255630,
+              "time_ns": 21564623,
               "timed_runs": 32
             },
             {
@@ -43379,15 +43379,15 @@
               "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 35042735,
+              "max_ns": 35425339,
               "nodes": [
                 "Stereo Depth (SGBM)"
               ],
               "p50_ns": 27262976,
               "p90_ns": 31457280,
-              "p99_ns": 35042735,
+              "p99_ns": 35425339,
               "step": 3,
-              "time_ns": 930037192,
+              "time_ns": 848738874,
               "timed_runs": 32
             },
             {
@@ -43397,15 +43397,15 @@
               "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 99630,
+              "max_ns": 98400,
               "nodes": [
                 "3D Map JSON"
               ],
-              "p50_ns": 53248,
-              "p90_ns": 90112,
-              "p99_ns": 99630,
+              "p50_ns": 36864,
+              "p90_ns": 53248,
+              "p99_ns": 98400,
               "step": 4,
-              "time_ns": 1914344,
+              "time_ns": 1328718,
               "timed_runs": 32
             },
             {
@@ -43415,15 +43415,15 @@
               "calls": 32,
               "disabled": false,
               "failures": 0,
-              "max_ns": 646162,
+              "max_ns": 610106,
               "nodes": [
                 "Depth Cloud JSON"
               ],
-              "p50_ns": 491520,
-              "p90_ns": 589824,
+              "p50_ns": 360448,
+              "p90_ns": 425984,
               "p99_ns": 589824,
               "step": 5,
-              "time_ns": 14971813,
+              "time_ns": 11868208,
               "timed_runs": 32
             }
           ],
@@ -43431,7 +43431,7 @@
           "skipped": 0,
           "step_calls": 192,
           "tick": 32,
-          "timed_tick_ns": 1067263921
+          "timed_tick_ns": 1038296215
         }
       }
     }

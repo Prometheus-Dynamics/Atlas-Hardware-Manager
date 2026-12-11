@@ -49,6 +49,18 @@ export const SETTING_CHOICES: Record<string, readonly string[]> = {
   swap_eyes: ["true", "false"],
 };
 
+/** Whether a slider over `min`..`max` can set a value (the coordinator's rule, 2026-12-11): no more than about a
+ *  thousand positions at its step (with no step, at the precision the value is shown at), and the default inside the
+ *  travel, not in its outer two percent. A declared range that is a validity bound (Tag size 0 to 1000 m, 0.1651 by
+ *  default: three metres a pixel, the knob pinned at the left) is a number box with its limits instead. */
+export function sliderCanSet(min: number, max: number, step: number, given: unknown): boolean {
+  if (!Number.isFinite(min) || !Number.isFinite(max) || !(max > min) || !(step > 0)) return false;
+  if ((max - min) / step > 1000) return false;
+  if (typeof given !== "number" || !Number.isFinite(given)) return true;
+  const at = (given - min) / (max - min);
+  return at >= 0.02 && at <= 0.98;
+}
+
 const words = (name: string) => name.replace(/[_-]+/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 
 /** A catalog entry's settings (`config[].fields`) as the page's parameters, each at its default. A choice of the
@@ -72,10 +84,11 @@ export function paramsFromConfig(config: unknown): CatalogParam[] {
         out.push({ key, label, value: Math.max(0, options.indexOf(choice)), min: 0, max: options.length - 1, step: 1, options, choice, boardType: type, boardDefault: given });
       } else if (typeof given === "number" && /^(u|i)\d+$|^f\d+$/.test(type)) {
         // A slider runs over exactly the range the board declares: the port's `min` and `max` (HeliOS 9cbe8105),
-        // else a run setting's checked range (`SETTING_RANGES`). A number the board gives no range for is a number
-        // box, kept within what it does declare (a range made up from the default, 0 to 4 times it, put a setting's
-        // real values out of reach: Contrast Stretch's High, 0 to 255, on a 0 to 940 slider). `step` is the
-        // control's step, not a limit; `odd` keeps the value odd.
+        // else a run setting's checked range (`SETTING_RANGES`), and only where it can set the value
+        // (`sliderCanSet`). Otherwise a number box, kept within what is declared and showing it (a range made up from
+        // the default, 0 to 4 times it, put a setting's real values out of reach: Contrast Stretch's High, 0 to 255,
+        // on a 0 to 940 slider; a declared validity bound, Tag size 0 to 1000, left its slider unable to set it).
+        // `step` is the control's step, not a limit; `odd` keeps the value odd.
         const whole = type.startsWith("u") || type.startsWith("i");
         const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
         const [low, high, hint] = [num(f.min), num(f.max), num(f.step)];
@@ -91,6 +104,7 @@ export function paramsFromConfig(config: unknown): CatalogParam[] {
           if (Number.isFinite(max)) max = Math.floor(max) % 2 === 0 ? Math.floor(max) - 1 : Math.floor(max);
           step = 2;
         }
+        const slider = range !== undefined && sliderCanSet(min, max, step, given);
         out.push({
           key,
           label,
@@ -98,7 +112,7 @@ export function paramsFromConfig(config: unknown): CatalogParam[] {
           min,
           max,
           step,
-          ...(range ? {} : { unranged: true }),
+          ...(slider ? {} : { unranged: true }),
           ...(odd ? { odd: true } : {}),
           boardType: type,
           boardDefault: given,
@@ -189,7 +203,41 @@ export function refusalText(diagnostics: unknown): string {
   return "The board did not store the graph, and did not say why.";
 }
 
+/** Made-up titles that read wrong with the family first, fixed by eye (coordinator, 2026-12-11). These and every
+ *  title made from an id go once Eidos declares its labels. */
+const FIXED_TITLES: Record<string, string> = {
+  "eidos:features.orb": "ORB Features",
+  "eidos:features.fast": "FAST Features",
+  "eidos:features.brief": "BRIEF Features",
+  "eidos:features.match": "Match Features",
+  "eidos:features.track": "Track Features",
+  "eidos:filter.canny": "Canny Edges",
+  "eidos:filter.sobel": "Sobel Filter",
+  "eidos:filter.edges": "Edge Filter",
+  "eidos:filter.gradient": "Gradient Filter",
+  "eidos:filter.local": "Local Filter",
+  "eidos:filter.pyramid": "Pyramid Filter",
+  "eidos:contour.find": "Find Contours",
+  "eidos:contour.filter": "Filter Contours",
+  "eidos:contour.rank": "Rank Contours",
+  "eidos:contour.largest": "Largest Contour",
+  "eidos:contour.analyze": "Analyze Contours",
+  "eidos:contour.measure": "Measure Contours",
+  "eidos:contour.simplify": "Simplify Contours",
+  "eidos:color.convert": "Convert Color",
+  "eidos:color.adjust": "Adjust Color",
+  "eidos:calibration.camera": "Camera Calibration",
+  "eidos:aruco.decode": "ArUco Decode",
+  "eidos:aruco.quads": "ArUco Quads",
+  "eidos:aruco.validate": "ArUco Validate",
+  "eidos:mask.combine": "Combine Masks",
+  "eidos:mask.copy": "Copy Mask",
+  "eidos:mask.fill": "Fill Mask",
+  "eidos:mask.invert": "Invert Mask",
+};
+
 export function readableKind(id: string): string {
+  if (FIXED_TITLES[id]) return FIXED_TITLES[id];
   const parts = id.split(":").pop()!.split(".");
   const rest = parts.length > 1 ? parts.slice(1) : parts;
   let words = rest.join("_").split(/[_-]+/).filter(Boolean);

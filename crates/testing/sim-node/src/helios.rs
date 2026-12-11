@@ -147,7 +147,7 @@ pub const GRAPHS: [&str; 7] = [
 /// its run report gives its nodes ([`FIXTURE`]).
 pub const STEPS: [(&str, f64); 2] = [("Camera Input", 1200.0), ("AprilTag Pose", 800.0)];
 /// The board.pipeline answers of a host built as daedalusd builds one, with the plugins an image loads, kept as
-/// HeliOS wrote them (`board-pipeline.json`, helios-api `conformance::simulator_fixture` at HeliOS 8ed2c62e; its
+/// HeliOS wrote them (`board-pipeline.json`, helios-api `conformance::simulator_fixture` at HeliOS aa0ba5c9; its
 /// `from` names each library's commit and that it was built on a PC, not a board): the catalog's pages, the list,
 /// and for each preset its document (`board.pipeline.graph`) and a run's report (`board.pipeline.heatmap` `run`).
 pub const FIXTURE: &str = include_str!("board-pipeline.json");
@@ -848,12 +848,10 @@ impl Journal {
                 "put_graph failed: graph `{name}` was not stored: not a daedalus.graph document"
             ));
         }
-        // A setting outside the limits its kind declares is refused, nothing stored (HeliOS 8ed2c62e: `ok` false,
-        // the first diagnostic naming the node, the port and the limit).
-        if let Some(message) = self.range_refusal(&document) {
-            return Ok(
-                json!({ "ok": false, "graph": name, "diagnostics": [{ "message": message }] }),
-            );
+        // A setting outside the limits its kind declares is refused as the call's error in daedalusd's words, and
+        // what was stored under the name stays (HeliOS aa0ba5c9, Daedalus e2c0a8fb).
+        if let Some(refused) = self.range_refusal(&document) {
+            return Err(format!("graph `{name}` was not stored: {refused}"));
         }
         self.stored.retain(|(kept, _)| *kept != name);
         self.stored.push((name.clone(), document));
@@ -871,7 +869,8 @@ impl Journal {
         Ok(json!({ "ok": true, "graph": name, "run_id": started["run_id"] }))
     }
 
-    /// The first setting in `document` outside its kind's declared `min`/`max` (or even where `odd`), in words.
+    /// The first setting in `document` outside its kind's declared `min`/`max` (or even where `odd`), in daedalusd's
+    /// words: "const `<kind>#<index>.<key>` was refused: node `<kind>` port `<key>`: <v> breaks max <max>".
     fn range_refusal(&self, document: &Value) -> Option<String> {
         let nodes = document["graph"]["nodes"].as_array()?;
         for (index, node) in nodes.iter().enumerate() {
@@ -896,15 +895,17 @@ impl Journal {
                 let Some(value) = consts.get(key).and_then(|c| c["value"].as_f64()) else {
                     continue;
                 };
-                let at = format!("node {index} ({kind}) port `{key}`");
+                let at = format!(
+                    "const `{kind}#{index}.{key}` was refused: node `{kind}` port `{key}`: {value}"
+                );
                 if let Some(min) = port["min"].as_f64().filter(|min| value < *min) {
-                    return Some(format!("{at}: {value} is below its minimum {min}"));
+                    return Some(format!("{at} breaks min {min}"));
                 }
                 if let Some(max) = port["max"].as_f64().filter(|max| value > *max) {
-                    return Some(format!("{at}: {value} is above its maximum {max}"));
+                    return Some(format!("{at} breaks max {max}"));
                 }
                 if port["odd"] == true && value.rem_euclid(2.0) != 1.0 {
-                    return Some(format!("{at}: {value} must be odd"));
+                    return Some(format!("{at} breaks odd"));
                 }
             }
         }
@@ -2396,8 +2397,8 @@ mod tests {
         }
     }
 
-    /// A graph whose setting is outside its kind's declared limits is refused whole and nothing is stored (HeliOS
-    /// 8ed2c62e); every preset's own document is within them.
+    /// A graph whose setting is outside its kind's declared limits is refused as the call's error, in daedalusd's
+    /// words, and nothing is stored (HeliOS aa0ba5c9); every preset's own document is within them.
     #[test]
     fn a_deploy_outside_a_declared_range_is_refused_naming_the_node_port_and_limit() {
         let mut journal = Journal {
@@ -2420,14 +2421,13 @@ mod tests {
         document["graph"]["nodes"][index]["consts"]["num_disparities"]["value"] = json!(999);
         let args =
             json!({ "name": "too-wide", "graph_json": document.to_string(), "activate": true });
-        let answer = journal
+        let refused = journal
             .answer("board.pipeline.deploy", args.to_string().as_bytes())
-            .unwrap();
-        assert_eq!(answer["ok"], false);
+            .unwrap_err();
         assert_eq!(
-            answer["diagnostics"][0]["message"],
+            refused,
             format!(
-                "node {index} (eidos:depth.stereo) port `num_disparities`: 999 is above its maximum 256"
+                "graph `too-wide` was not stored: const `eidos:depth.stereo#{index}.num_disparities` was refused: node `eidos:depth.stereo` port `num_disparities`: 999 breaks max 256"
             )
         );
         assert!(journal.stored_document("too-wide").is_none());

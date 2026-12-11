@@ -286,3 +286,26 @@ test("a pipeline is marked running or stopped only on the board's word", async (
   await expect(card.locator(".state-pill.running")).toBeVisible();
   await bridge.call("sim.node", { pipeline_fault: "none" });
 });
+
+// A graph with a constant outside its port's declared limits is refused as the call's error in daedalusd's words
+// (HeliOS aa0ba5c9), and those words reach the page whole: Apply shows the error's text as it came.
+test("a deploy outside a declared range fails with daedalusd's words, whole", async ({ app, bridge }) => {
+  await demoSettled(app);
+  const id = DEMO.running.id;
+  await bridge.call("sim.node", { helios_catalog: true });
+  await expect
+    .poll(async () => ((await bridge.call("board.helios.offers", { id })) as { calls: string[] }).calls, SETTLE)
+    .toContain("board.pipeline.deploy");
+  const held = (await bridge.call("board.pipeline.graph", { id, name: "stereo-depth-live" })) as {
+    document: { graph: { nodes: { id: string; consts?: Record<string, { value: unknown }> }[] } };
+  };
+  const document = structuredClone(held.document);
+  const index = document.graph.nodes.findIndex((n) => n.id === "eidos:depth.stereo");
+  document.graph.nodes[index]!.consts!.num_disparities!.value = 999;
+  const refused = await bridge
+    .call("board.pipeline.deploy", { id, name: "too wide", graph_json: JSON.stringify(document), activate: true })
+    .then(() => "", (e: Error) => e.message);
+  expect(refused).toBe(
+    `graph \`too wide\` was not stored: const \`eidos:depth.stereo#${index}.num_disparities\` was refused: node \`eidos:depth.stereo\` port \`num_disparities\`: 999 breaks max 256`,
+  );
+});

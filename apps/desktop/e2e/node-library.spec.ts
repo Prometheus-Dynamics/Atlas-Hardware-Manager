@@ -8,7 +8,7 @@
 // `odd`, sent as typed constants; and a graph's card counts its nodes as its canvas draws them.
 import type { Locator, Page } from "@playwright/test";
 import { DEMO, SETTLE, demoSettled, expect, test } from "./bridge";
-import { fitSetting, paramsFromConfig, refusalText } from "../src/lib/vision/boardPipeline";
+import { fitSetting, paramsFromConfig, refusalText, sliderCanSet } from "../src/lib/vision/boardPipeline";
 
 /** Sets a node setting as a user types it: a slider's value typed in its value box, or a number box. */
 async function setSetting(ws: Locator, key: string, value: string) {
@@ -32,6 +32,18 @@ async function settingShown(ws: Locator, key: string): Promise<string | undefine
   if ((await row.locator(".sc-val").count()) > 0) return (await row.locator(".sc-val").textContent())?.trim();
   return row.locator("input").inputValue();
 }
+
+test("a slider is drawn only where it can set the value: a thousand positions at most, the default inside", () => {
+  expect(sliderCanSet(0, 1000, 1, 500), "0 to 1000 in steps of 1, 500 by default").toBe(true);
+  expect(sliderCanSet(0, 255, 1, 16), "Contrast Low").toBe(true);
+  expect(sliderCanSet(0, 255, 1, 235), "Contrast High").toBe(true);
+  expect(sliderCanSet(0.000001, 1000, 0.0001, 0.1651), "Tag size").toBe(false);
+  expect(sliderCanSet(0, 1000, 0.01, 2), "no step: the shown precision, 100,000 positions").toBe(false);
+  expect(sliderCanSet(0, 1e12, 1e9, 0), "a default at the end of its travel").toBe(false);
+  const [size] = paramsFromConfig([{ fields: [{ name: "tag_size_m", type: "f64", default: 0.1651, min: 0.000001, max: 1000, step: 0.0001 }] }]);
+  expect(size).toMatchObject({ unranged: true, min: 0.000001, max: 1000 });
+  expect(fitSetting(size!, 5000)).toBe(1000);
+});
 
 test("a refused deploy is shown in the board's words, whole", () => {
   const said = "node 3 (eidos:depth.stereo) port `num_disparities`: 999 is above its maximum 256";
@@ -129,11 +141,11 @@ test("a card is titled as the canvas titles its node, never by the raw id", asyn
   await card.click();
   await expect(head("Triangle Threshold")).toHaveCount(1);
 
-  // Acronyms in capitals, joining words in lower case; a one-word name with its family first.
+  // Acronyms in capitals, joining words in lower case; a one-word name with its family, read as a name.
   for (const [id, title] of [
     ["eidos:color.hls_to_rgb", "HLS to RGB"],
-    ["eidos:features.orb", "Features ORB"],
-    ["eidos:features.fast", "Features FAST"],
+    ["eidos:features.orb", "ORB Features"],
+    ["eidos:features.fast", "FAST Features"],
     ["eidos:pyramid.build", "Pyramid Build"],
     ["eidos:sampling.grid", "Sampling Grid"],
     ["eidos:io.decode_pgm", "Decode PGM"],
