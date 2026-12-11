@@ -1,5 +1,7 @@
 import { CameraResults, tagCamera } from "../src/lib/vision/cameraResults";
 import { mountTransform } from "../src/lib/vision/calibrationMath";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { type Bridge, DEMO, SETTLE, demoSettled, expect, test } from "./bridge";
 
@@ -187,4 +189,29 @@ test("each camera's newest result is kept, by the camera whose tags it carries",
   expect(results.all()).toEqual(["rear 7"]);
   results.take({ camera: "front.isp1", apriltag_camera: null, runs }, "no tags", 4020, name);
   expect(results.all()).toEqual(["no tags"]);
+});
+
+test("each camera's view cone is its lens's: the nominal 150° fisheye, said to be nominal, and none for a camera with no lens", async ({ app, bridge }) => {
+  const field = await twoCameras(app, bridge);
+  // The angles OpenCV gives the board's nominal lens (fixtures/lens): the middles of the sides, and two corners.
+  const { per_side: q, lenses } = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures/lens/lens-rays.json"), "utf8"));
+  const rays: number[][] = lenses["fisheye-nominal"].rays.map((r: { ray: number[] }) => r.ray);
+  const deg = (a: number[], b: number[]) => (Math.acos(a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]!) * 180) / Math.PI;
+  const want = [deg(rays[3 * q + q / 2]!, rays[q + q / 2]!), deg(rays[q / 2]!, rays[2 * q + q / 2]!), deg(rays[0]!, rays[2 * q]!)];
+  expect(want[2]).toBeCloseTo(150, 0);
+
+  const host = field.locator(".three-host");
+  await expect(host).toHaveAttribute("data-cones", /=/, SETTLE);
+  const cones = (await host.getAttribute("data-cones"))!.split(";");
+  // The front camera (cam0) has the board's nominal lens; the rear one (cam1) has no lens, so no cone is guessed.
+  expect(cones).toHaveLength(1);
+  const [, angles, nominal] = /^[^=]+=([\d.x]+)(:nominal)?$/.exec(cones[0]!)!;
+  expect(nominal).toBe(":nominal");
+  angles!.split("x").map(Number).forEach((drawn, i) => expect(Math.abs(drawn - want[i]!)).toBeLessThan(0.1));
+
+  // Seen from the front camera, the POV takes its lens's angle and says the lens is nominal.
+  await field.locator('[data-space="pov"]').click();
+  const source = field.locator("[data-pov-panel] [data-pov-cam]");
+  await source.selectOption((await source.locator("option", { hasText: FRONT }).getAttribute("value"))!);
+  await expect(field.locator("[data-pov-fov]")).toHaveText(`VFOV ${want[1]!.toFixed(0)}° · nominal`, SETTLE);
 });

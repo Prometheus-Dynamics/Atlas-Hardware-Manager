@@ -53,7 +53,6 @@
     depthCellLut,
     detectPayloadFrame,
     getColormapFloatLut,
-    verticalFovDegFromIntrinsics,
     isMapDelta,
   } from "./depthMath";
   import ActivePipelinesBar, { type ResultTab } from "./ActivePipelinesBar.svelte";
@@ -91,6 +90,7 @@
     type TagKey,
   } from "./localizationMath";
   import { CameraResults } from "./cameraResults";
+  import { fieldOfView, lensFromAnswer, viewCone, type Lens } from "./lensModel";
 
   let {
     boardId = "",
@@ -176,7 +176,13 @@
   let povOverlayOpacity = $state<number>(0.86);
   let povLiveSrc = $state<string | null>(null);
   let povLiveFps = $state<number>(0);
-  let camFovs = $state<Record<string, number>>({});
+  // Each camera's lens (`board.calibration.get`), by its id and its Styx id: its view cone and POV angle come from it.
+  let camLenses = $state.raw<Record<string, Lens>>({});
+  const camFovs = $derived(
+    Object.fromEntries(Object.entries(camLenses).map(([key, lens]) => [key, fieldOfView(lens).v])) as Record<string, number>,
+  );
+  // The view cones as drawn, for the page's tests: `id=H×V×D` (degrees, measured on the drawn outline) and `:nominal`.
+  let drawnCones = $state("");
   let isolatedCamId = $state<string | null>(null);
   // Nothing is selected until the user picks a tag; a click on anything else, or Escape, clears it. The Tag viewpoint
   // frames `focusedTagKey`, which is not a selection.
@@ -854,9 +860,10 @@
     }
   }
 
-  // Keep 3D camera meshes & frustums synced whenever cameras, saved extrinsics or the robot's CAD cameras change.
+  // Keep 3D camera meshes & frustums synced whenever cameras, saved extrinsics, lenses or the robot's CAD cameras change.
   $effect(() => {
     const list = drawnCams;
+    void camLenses;
     rebuildCamsFn?.(list);
   });
 
@@ -1692,6 +1699,7 @@
     const id = activePovCam?.id ?? "";
     return camFovs[id] ?? null;
   });
+  const activePovLens = $derived(camLenses[activePovCam?.id ?? ""] ?? null);
 
   $effect(() => {
     if (rigCams.length > 0 && !rigCams.some((c) => c.id === povCamId)) {
@@ -1699,9 +1707,10 @@
     }
   });
 
-  // Load real vertical FOV from saved camera calibration (`2 * atan(h / (2 * fy))`), once per board and set of cameras:
-  // `board.calibration.get` (HeliOS board.toml `calibration.get`; width and height 0: the newest), answering
-  // `{camera, width, height, calibration: {fx, fy, ...}}`. A camera with none keeps the default field of view.
+  // Load each camera's lens, once per board and set of cameras: `board.calibration.get` (HeliOS board.toml
+  // `calibration.get`; width and height 0: the newest), answering `{camera, width, height, calibration, nominal,
+  // nominal_from}`: the saved calibration, else the lens's nominal one (`nominal: true`). A camera with neither has no
+  // view cone and keeps the current POV angle: none is guessed.
   $effect(() => {
     const bid = boardId;
     void realCameraKey;
@@ -1709,27 +1718,21 @@
     if (!bid || list.length === 0) return;
     let alive = true;
     void (async () => {
-      const nextFovs: Record<string, number> = {};
+      const next: Record<string, Lens> = {};
       for (const cam of list) {
         const sid = styxIdOf(cam);
         if (sid.startsWith("topic:")) continue;
         try {
-          const cal = await call<{
-            height?: number;
-            calibration?: { fy?: number } | null;
-          } | null>("board.calibration.get", { id: bid, camera: sid, width: 0, height: 0 });
-          const fy = cal?.calibration?.fy;
-          const h = cal?.height;
-          const fov = verticalFovDegFromIntrinsics(h, fy, Number.NaN);
-          if (Number.isFinite(fov)) {
-            nextFovs[cam.id] = fov;
-            nextFovs[sid] = fov;
+          const lens = lensFromAnswer(await call<unknown>("board.calibration.get", { id: bid, camera: sid, width: 0, height: 0 }));
+          if (lens) {
+            next[cam.id] = lens;
+            next[sid] = lens;
           }
         } catch {
-          // No calibration: no field of view for this camera.
+          // No calibration and no nominal lens: no view for this camera.
         }
       }
-      if (alive) camFovs = nextFovs;
+      if (alive) camLenses = next;
     })();
     return () => {
       alive = false;
@@ -3295,12 +3298,37 @@
         const camPickables: InstanceType<typeof THREE.Object3D>[] = [];
         const camMountsGroup = new THREE.Group();
         robot.add(camMountsGroup);
-        const frustumDepth = 4.6;
-        const frustumGeo = new THREE.ConeGeometry(1.75, frustumDepth, 4, 1, true);
-        frustumGeo.rotateX(-Math.PI / 2);
-        frustumGeo.rotateZ(Math.PI / 4);
-        frustumGeo.translate(0, 0, frustumDepth / 2);
-        const frustumEdgesGeo = new THREE.EdgesGeometry(frustumGeo);
+        // How far a view cone reaches along its rays: far enough to read across the field, short of crossing it.
+        const CONE_REACH_M = 3;
+        const coneGeos: { dispose(): void }[] = [];
+        const nominalMats: { dispose(): void }[] = [];
+        // The words beside a cone whose lens is nominal: a sprite, so it faces the viewer.
+        const nominalSprite = (text: string) => {
+          const c = document.createElement("canvas");
+          c.width = 512;
+          c.height = 48;
+          const ctx = c.getContext("2d")!;
+          ctx.fillStyle = "rgba(10, 14, 20, 0.82)";
+          ctx.beginPath();
+          ctx.roundRect(2, 2, c.width - 4, 44, 6);
+          ctx.fill();
+          ctx.fillStyle = "#f5c451";
+          ctx.font = "600 22px ui-monospace, monospace";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(text, c.width / 2, 25);
+          const tex = new THREE.CanvasTexture(c);
+          tex.colorSpace = THREE.SRGBColorSpace;
+          const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+          nominalMats.push(tex, mat);
+          const sprite = new THREE.Sprite(mat);
+          sprite.scale.set(1.6, 0.15, 1);
+          return sprite;
+        };
+        const ray = (xyz: number[], at: number) => [xyz[at]!, xyz[at + 1]!, xyz[at + 2]!];
+        const between = (a: number[], b: number[]) =>
+          (Math.acos(Math.max(-1, Math.min(1, (a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]!) / (Math.hypot(a[0]!, a[1]!, a[2]!) * Math.hypot(b[0]!, b[1]!, b[2]!))))) * 180) / Math.PI;
+        const CONE_PER_SIDE = 12;
         const camOutlineGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(0.115, 0.088, 0.075));
 
         let camBuildGen = 0;
@@ -3312,6 +3340,9 @@
               camMountsGroup.remove(old);
             }
             frustums.clear();
+            for (const g of coneGeos.splice(0)) g.dispose();
+            for (const m of nominalMats.splice(0)) m.dispose();
+            const cones: string[] = [];
             camAnchors.clear();
             camOutlines.clear();
             camPickables.length = 0;
@@ -3350,27 +3381,52 @@
               mount.add(outline);
               camOutlines.set(c.id, outline);
 
-              const frustumGrp = new THREE.Group();
-              const frustumMesh = new THREE.Mesh(
-                frustumGeo,
-                new THREE.MeshBasicMaterial({
-                  color: c.colorInt,
-                  transparent: true,
-                  opacity: 0.048,
-                  side: THREE.DoubleSide,
-                  depthWrite: false,
-                }),
-              );
-              const frustumLines = new THREE.LineSegments(
-                frustumEdgesGeo,
-                new THREE.LineBasicMaterial({ color: c.colorInt, transparent: true, opacity: 0.32 }),
-              );
-              frustumGrp.add(frustumMesh, frustumLines);
-              mount.add(frustumGrp);
-              frustums.set(c.id, frustumGrp);
+              // The view cone from the camera's lens: its picture's border carried out along its own rays (curved for a
+              // fisheye). A camera with no lens known has none: no angle is guessed.
+              const lens = untrack(() => camLenses[c.id] ?? camLenses[c.styxId]);
+              if (lens) {
+                const cone = viewCone(lens, CONE_REACH_M, CONE_PER_SIDE);
+                const fanGeo = new THREE.BufferGeometry();
+                fanGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(cone.fan), 3));
+                const lineGeo = new THREE.BufferGeometry();
+                lineGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(cone.lines), 3));
+                coneGeos.push(fanGeo, lineGeo);
+                const frustumGrp = new THREE.Group();
+                const frustumMesh = new THREE.Mesh(
+                  fanGeo,
+                  new THREE.MeshBasicMaterial({
+                    color: c.colorInt,
+                    transparent: true,
+                    opacity: 0.048,
+                    side: THREE.DoubleSide,
+                    depthWrite: false,
+                  }),
+                );
+                const frustumLines = new THREE.LineSegments(
+                  lineGeo,
+                  new THREE.LineBasicMaterial({ color: c.colorInt, transparent: true, opacity: 0.32 }),
+                );
+                frustumGrp.add(frustumMesh, frustumLines);
+                if (lens.nominal) {
+                  const words = nominalSprite("nominal lens, not calibrated");
+                  words.position.set(cone.top[0], cone.top[1] + 0.12, cone.top[2]);
+                  frustumGrp.add(words);
+                }
+                mount.add(frustumGrp);
+                frustums.set(c.id, frustumGrp);
+                // The angles of the cone as drawn: the outline starts after the four apex lines; its rays at the
+                // middle of the right and left sides, the top and bottom, and two opposite corners.
+                const at = (i: number) => ray(cone.lines, 24 + 6 * i);
+                const q = CONE_PER_SIDE;
+                const h = between(at(q + q / 2), at(3 * q + q / 2));
+                const v = between(at(q / 2), at(2 * q + q / 2));
+                const d = between(at(0), at(2 * q));
+                cones.push(`${c.id}=${h.toFixed(1)}x${v.toFixed(1)}x${d.toFixed(1)}${lens.nominal ? ":nominal" : ""}`);
+              }
               camAnchors.set(c.id, mount);
               camMountsGroup.add(mount);
             }
+            drawnCones = cones.join(";");
             markDirty(true);
           })();
         };
@@ -4798,6 +4854,7 @@
             class:measure-cursor={workspaceMode === "live" && measureMode}
             data-robot-model={robotDrawn}
             data-cad-cameras={cadCams.length}
+            data-cones={drawnCones}
             bind:this={hostEl}
           ></div>
 
@@ -4952,7 +5009,7 @@
               <span class="faint">· Origin (0,0,0) facing +X · {pose.visibleTags.length} live tag{pose.visibleTags.length === 1 ? "" : "s"}</span>
             {:else if coordSpace === "pov"}
               <b>CAMERA POV · {activePovCam?.label ?? "Camera"}</b>
-              <span class="faint">· VFOV {fmtOr(activePovFovDeg, 0, "°")} · {povVideoMode === "overlay" ? "3D Overlay" : povVideoMode === "split" ? "Split Video" : "3D Only"}</span>
+              <span class="faint">· VFOV {fmtOr(activePovFovDeg, 0, "°")}{activePovLens?.nominal ? " · nominal lens, not calibrated" : ""} · {povVideoMode === "overlay" ? "3D Overlay" : povVideoMode === "split" ? "Split Video" : "3D Only"}</span>
             {:else}
               <b>TAG #{focusedTag?.id ?? 1}{focusedTag && focusedTag.family !== "36h11" ? ` (${tagFamilyLabel(focusedTag.family)})` : ""} FRAME</b>
               {#if hasLivePose}
@@ -5079,7 +5136,7 @@
             <div class="fd-head">
               <b>Camera Perspective (POV)</b>
               <span class="sp"></span>
-              <span class="chip acc mono" data-pov-fov>VFOV {fmtOr(activePovFovDeg, 0, "°")}</span>
+              <span class="chip acc mono" data-pov-fov>VFOV {fmtOr(activePovFovDeg, 0, "°")}{activePovLens?.nominal ? " · nominal" : ""}</span>
             </div>
             <select
               class="sel mono"

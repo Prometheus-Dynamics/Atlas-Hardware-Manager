@@ -311,28 +311,82 @@ impl Calibration {
         }
     }
 
-    /// `calibration.get`: a saved calibration at `width` x `height` (0 and 0: the newest), in helios-api's words.
+    /// `calibration.get`: a saved calibration at `width` x `height` (0 and 0: the newest), in helios-api's words; with
+    /// none saved, the camera's nominal lens when its description gives one (`nominal: true`, [`nominal`]).
     fn get(&self, args: &Value) -> Result<Value, String> {
         let size = |key: &str| {
             u32::try_from(args.get(key).and_then(Value::as_u64).unwrap_or(0)).unwrap_or(0)
         };
         let (width, height) = (size("width"), size("height"));
-        let found = if width == 0 && height == 0 {
+        let camera = args.get("camera").and_then(Value::as_str).unwrap_or("");
+        // What is saved is the first camera's (`save` keeps it under its stream): the second camera has none.
+        let stream = stream_for(camera);
+        let found = if stream != STREAM {
+            None
+        } else if width == 0 && height == 0 {
             self.saved.last()
         } else {
             self.saved.iter().find(|(s, _)| *s == (width, height))
         };
+        if found.is_none()
+            && has_nominal(camera)
+            && let Some(answer) = nominal(width, height)
+        {
+            return Ok(answer);
+        }
         let (_, calibration) = found.ok_or_else(|| {
             if width == 0 && height == 0 {
-                format!("no calibration is saved for `{STREAM}`")
+                format!("no calibration is saved for `{stream}`")
             } else {
-                format!("no calibration is saved for `{STREAM}` at {width}x{height}")
+                format!("no calibration is saved for `{stream}` at {width}x{height}")
             }
         })?;
         Ok(json!({
             "camera": STREAM, "width": calibration["width"], "height": calibration["height"], "calibration": calibration,
+            "nominal": false, "nominal_from": null,
         }))
     }
+}
+
+/// The size the simulated cam0's nominal lens is stated for, and its stated field of view corner to corner: the board's
+/// own nominal for a camera whose description gives one (HeliOS 2026-12-11: the Raze's cam0, 1280x800, the user's
+/// 150° diagonal). Not a measurement: the answer says `nominal`.
+const NOMINAL_SIZE: (u32, u32) = (1280, 800);
+const NOMINAL_DIAGONAL_DEG: f64 = 150.0;
+
+/// Whether the simulated board's description gives `camera` a nominal lens: its first camera (under any of its names,
+/// or none named), not its second.
+fn has_nominal(camera: &str) -> bool {
+    stream_for(camera) == STREAM
+}
+
+/// The nominal lens at `width` x `height` (0 and 0: its own size; the same aspect: scaled; any other: none), as the
+/// board answers it: an equal-angle fisheye (Kannala-Brandt, k = 0) whose half diagonal spans half the stated angle.
+fn nominal(width: u32, height: u32) -> Option<Value> {
+    let (w, h) = if width == 0 && height == 0 {
+        NOMINAL_SIZE
+    } else {
+        (width, height)
+    };
+    if u64::from(w) * u64::from(NOMINAL_SIZE.1) != u64::from(h) * u64::from(NOMINAL_SIZE.0) {
+        return None;
+    }
+    let half_diagonal = f64::from(w).hypot(f64::from(h)) / 2.0;
+    let f = (half_diagonal / (NOMINAL_DIAGONAL_DEG / 2.0).to_radians() * 10.0).round() / 10.0;
+    // Scaled about pixel centres, as the board does (HeliOS d55819d5): (639.5 + 0.5)·s − 0.5, the middle.
+    let (cx, cy) = ((f64::from(w) - 1.0) / 2.0, (f64::from(h) - 1.0) / 2.0);
+    Some(json!({
+        "camera": STREAM, "width": w, "height": h,
+        "calibration": {
+            "lens": "fisheye", "width": w, "height": h, "fx": f, "fy": f, "cx": cx, "cy": cy, "skew": 0.0,
+            "k1": 0.0, "k2": 0.0, "k3": 0.0, "k4": 0.0, "k5": 0.0, "k6": 0.0, "p1": 0.0, "p2": 0.0,
+        },
+        "nominal": true,
+        "nominal_from": format!(
+            "equal-angle fisheye from the lens's stated {NOMINAL_DIAGONAL_DEG:.0}° diagonal: half diagonal {half_diagonal:.1} px over {:.0}°",
+            NOMINAL_DIAGONAL_DEG / 2.0
+        ),
+    }))
 }
 
 impl Calibration {
@@ -760,4 +814,34 @@ fn base64(bytes: &[u8]) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod nominal_tests {
+    use super::*;
+
+    #[test]
+    fn the_nominal_lens_is_the_stated_diagonal_and_says_it_is_nominal() {
+        let answer = nominal(0, 0).expect("cam0 has a nominal lens");
+        assert_eq!(
+            (answer["width"].as_u64(), answer["height"].as_u64()),
+            (Some(1280), Some(800))
+        );
+        assert_eq!(answer["nominal"], true);
+        let c = &answer["calibration"];
+        assert_eq!(c["lens"], "fisheye");
+        // Equal-angle: the half diagonal (754.7 px) over 75° is f = 576.6 (HeliOS's nominal for the Raze's cam0).
+        assert_eq!(c["fx"].as_f64(), Some(576.6));
+        let half_diagonal = 1280f64.hypot(800.0) / 2.0;
+        let diagonal = 2.0 * (half_diagonal / c["fx"].as_f64().unwrap_or(0.0)).to_degrees();
+        assert!((diagonal - 150.0).abs() < 0.05, "{diagonal}");
+        // The same aspect is the same lens scaled; another aspect has none.
+        assert_eq!(
+            nominal(640, 400).map(|a| a["calibration"]["fx"].clone()),
+            Some(json!(288.3))
+        );
+        assert!(nominal(160, 120).is_none());
+        assert!(has_nominal("lemnos:cam0") && has_nominal(STREAM) && has_nominal(""));
+        assert!(!has_nominal("lemnos:cam1") && !has_nominal(STREAM_1));
+    }
 }

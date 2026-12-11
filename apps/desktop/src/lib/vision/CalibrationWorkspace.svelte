@@ -12,6 +12,7 @@
   //    Brown-Conrady 2D Distortion Heatmap + Vector Field, Detected Marker Overlay & Reprojection Error Vectors,
   //    Per-Frame RMSE chart, and OpenCV / PhotonVision / HeliOS JSON Export.
   import { untrack } from "svelte";
+  import { fieldOfView, lensFromAnswer, lensWords, viewCone, viewOutline, type Lens } from "./lensModel";
   import { call } from "../api/client";
   import { followBoardTopic } from "../api/live";
   import { IS_WEB_MODE } from "../api/mode";
@@ -809,11 +810,14 @@
     savedKnown = false;
     void (async () => {
       try {
-        const answer = await ask<{ calibration?: unknown }>("get", { camera, width: w, height: h });
-        savedCalibration = answer.calibration ?? null;
+        const answer = await ask<{ calibration?: unknown; nominal?: boolean }>("get", { camera, width: w, height: h });
+        // A nominal lens is the board's word for one nothing calibrated: none is kept, and it is drawn as nominal.
+        nominalLens = answer.nominal === true ? lensFromAnswer(answer) : null;
+        savedCalibration = answer.nominal === true ? null : (answer.calibration ?? null);
         savedKnown = true;
       } catch (e) {
         savedCalibration = null;
+        nominalLens = null;
         if (words(e).includes(NOT_SAVED)) savedKnown = true;
         else notice = { tone: "err", text: words(e) };
       }
@@ -846,6 +850,18 @@
 
   // ---- The calibration shown: the last solve, else the one the board keeps ----
   const calib = $derived(readCalibration(result?.calibration) ?? readCalibration(savedCalibration));
+  /** The lens's nominal model when the board gives one and nothing is calibrated (`calibration.get`'s `nominal`). */
+  let nominalLens = $state.raw<Lens | null>(null);
+  /** The lens the page draws: the calibration shown, else the nominal one. */
+  const shownLens = $derived(
+    calib ? lensFromAnswer({ width: calib.width, height: calib.height, calibration: calib.raw }) : nominalLens,
+  );
+  /** Redraws the mount view's cone for a lens; set while the mount view is drawn. */
+  let drawMountCone: ((lens: Lens | null) => void) | null = null;
+  $effect(() => {
+    const lens = shownLens;
+    untrack(() => drawMountCone)?.(lens);
+  });
   const calibSource = $derived(readCalibration(result?.calibration) ? "solve" : calib ? "saved" : null);
   /** k1 as the board reported it, or "—". */
   const k1Text = $derived(calib && calib.k.k1 !== undefined ? calib.k.k1.toFixed(4) : "—");
@@ -986,11 +1002,11 @@
           : reasonText(liveFrame.reason) || "No target in view",
   );
 
-  // The field of view: the solve's own (Eidos works it out for the lens it fitted); for a kept pinhole calibration,
-  // from its focal lengths; a kept fisheye's needs its model, so none is shown.
-  const pinholeFov = (size: number, f: number) => Number(((2 * Math.atan(size / (2 * Math.max(1, f))) * 180) / Math.PI).toFixed(1));
-  const fovH = $derived(report?.fov_horizontal_deg ?? (calib?.lens === "pinhole" ? pinholeFov(calib.width, calib.fx) : null));
-  const fovV = $derived(report?.fov_vertical_deg ?? (calib?.lens === "pinhole" ? pinholeFov(calib.height, calib.fy) : null));
+  // The field of view: the solve's own (Eidos works it out for the lens it fitted); for a kept calibration, measured
+  // between the rays through the picture's edges by its own lens model (a fisheye's too: lensModel.ts).
+  const shownFov = $derived(shownLens ? fieldOfView(shownLens) : null);
+  const fovH = $derived(report?.fov_horizontal_deg ?? (calib ? (shownFov?.h ?? null) : null));
+  const fovV = $derived(report?.fov_vertical_deg ?? (calib ? (shownFov?.v ?? null) : null));
   const fovText = $derived(fovH !== null && fovV !== null ? `FOV ${Number(fovH).toFixed(1)}°×${Number(fovV).toFixed(1)}°` : "FOV —");
   const exportFile = $derived(calib ? buildCalibExportPayload(exportFormat) : null);
 
@@ -1909,7 +1925,7 @@
             lastSig = "";
             return false;
           }
-          const sig = `${safeCols}x${safeRows}:${safeSquareMm}:${pattern}:${cal.fx.toFixed(1)}:${cal.fy.toFixed(1)}:${cal.width}x${cal.height}:${selectedFrameId}:${frames.map((f) => `${f.id}:${f.reprojPx}:${f.pose.tz}`).join(",")}`;
+          const sig = `${safeCols}x${safeRows}:${safeSquareMm}:${pattern}:${cal.fx.toFixed(1)}:${cal.fy.toFixed(1)}:${cal.cx.toFixed(1)}:${cal.cy.toFixed(1)}:${cal.k1}:${cal.k2}:${cal.width}x${cal.height}:${shownLens?.calibration.lens ?? ""}:${selectedFrameId}:${frames.map((f) => `${f.id}:${f.reprojPx}:${f.pose.tz}`).join(",")}`;
           if (sig === lastSig) return false;
           lastSig = sig;
 
@@ -1918,34 +1934,21 @@
           boardTex?.dispose();
           boardTex = makeBoardTex(safeCols, safeRows);
 
-          // Build exact optical frustum pyramid from solved (fx, fy, width, height)
+          // The camera's view as its lens sees it, in the views' own frame (x right, y down, z out of the lens): the
+          // rays through the picture's border, carried out past the farthest view (curved for a fisheye).
           const depth = Math.max(1.25, ...frames.map((f) => f.pose.tz + 0.22));
-          const hw = (depth * cal.width) / (2 * Math.max(100, cal.fx));
-          const hh = (depth * cal.height) / (2 * Math.max(100, cal.fy));
-
-          const fPts = [
-            new THREE.Vector3(0, 0, 0),
-            new THREE.Vector3(-hw, hh, depth),
-            new THREE.Vector3(0, 0, 0),
-            new THREE.Vector3(hw, hh, depth),
-            new THREE.Vector3(0, 0, 0),
-            new THREE.Vector3(hw, -hh, depth),
-            new THREE.Vector3(0, 0, 0),
-            new THREE.Vector3(-hw, -hh, depth),
-            new THREE.Vector3(-hw, hh, depth),
-            new THREE.Vector3(hw, hh, depth),
-            new THREE.Vector3(hw, hh, depth),
-            new THREE.Vector3(hw, -hh, depth),
-            new THREE.Vector3(hw, -hh, depth),
-            new THREE.Vector3(-hw, -hh, depth),
-            new THREE.Vector3(-hw, -hh, depth),
-            new THREE.Vector3(-hw, hh, depth),
-          ];
-          const frustumLines = new THREE.LineSegments(
-            new THREE.BufferGeometry().setFromPoints(fPts),
-            new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.56 }),
-          );
-          frustumGroup.add(frustumLines);
+          const lens = untrack(() => shownLens);
+          if (lens) {
+            const outline = viewOutline(lens, 12).map(([x, y, z]) => new THREE.Vector3(x, y, z).multiplyScalar(depth / Math.max(0.2, z)));
+            const fPts: InstanceType<typeof THREE.Vector3>[] = [];
+            for (let side = 0; side < 4; side++) fPts.push(new THREE.Vector3(0, 0, 0), outline[side * 12]!);
+            outline.forEach((p, i) => fPts.push(p, outline[(i + 1) % outline.length]!));
+            const frustumLines = new THREE.LineSegments(
+              new THREE.BufferGeometry().setFromPoints(fPts),
+              new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.56 }),
+            );
+            frustumGroup.add(frustumLines);
+          }
 
           // Render every captured 3D board pose (reuse single plane & border geometry per rebuild)
           const bw = Math.max(0.12, Math.min(0.42, (safeCols * safeSquareMm) / 1000));
@@ -2537,21 +2540,32 @@
         if (gone) return;
         camVisual.add(razeCam);
 
-        // FIXED FOV Frustum: rotateX(-PI/2) puts apex at z=0 (camera lens) and widens outward along +Z!
-        const coneDepth = 0.85;
-        const coneGeo = new THREE.ConeGeometry(0.36, coneDepth, 4, 1, true);
-        coneGeo.rotateX(-Math.PI / 2);
-        coneGeo.rotateZ(Math.PI / 4);
-        coneGeo.translate(0, 0, coneDepth / 2);
-        const cone = new THREE.Mesh(
-          coneGeo,
-          new THREE.MeshBasicMaterial({ color: 0xe5484d, transparent: true, opacity: 0.08, side: THREE.DoubleSide, depthWrite: false }),
-        );
-        const coneEdges = new THREE.LineSegments(
-          new THREE.EdgesGeometry(coneGeo),
-          new THREE.LineBasicMaterial({ color: 0xff7b80, transparent: true, opacity: 0.36 }),
-        );
-        camVisual.add(cone, coneEdges);
+        // The view cone from the camera's lens (apex at the lens, along +Z): the calibration shown, else the nominal
+        // lens; none without either.
+        const coneGroup = new THREE.Group();
+        camVisual.add(coneGroup);
+        drawMountCone = (lens) => {
+          for (const child of [...coneGroup.children]) {
+            coneGroup.remove(child);
+            disposeStudioObject(child);
+          }
+          if (lens) {
+            const cone = viewCone(lens, 0.85);
+            const fanGeo = new THREE.BufferGeometry();
+            fanGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(cone.fan), 3));
+            const lineGeo = new THREE.BufferGeometry();
+            lineGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(cone.lines), 3));
+            coneGroup.add(
+              new THREE.Mesh(
+                fanGeo,
+                new THREE.MeshBasicMaterial({ color: 0xe5484d, transparent: true, opacity: 0.08, side: THREE.DoubleSide, depthWrite: false }),
+              ),
+              new THREE.LineSegments(lineGeo, new THREE.LineBasicMaterial({ color: 0xff7b80, transparent: true, opacity: 0.36 })),
+            );
+          }
+          needsRender = true;
+        };
+        drawMountCone(untrack(() => shownLens));
         camMount.add(camVisual);
         scene.add(camMount);
 
@@ -2679,6 +2693,7 @@
 
     return () => {
       gone = true;
+      drawMountCone = null;
       teardown();
     };
   });
@@ -2784,6 +2799,7 @@
           </div>
           <div class="mount-hud mono">
             <b>{boardName}</b>{#if teamNumber} · Team {teamNumber}{/if} · Pose ({mountText(mountX)}, {mountText(mountY)}, {mountText(mountZ)}) {prefs.unitLength}
+            {#if shownLens}<span data-mount-lens={shownLens.nominal ? "nominal" : "calibrated"}> · {lensWords(shownLens)}</span>{/if}
           </div>
         {/if}
       </div>
