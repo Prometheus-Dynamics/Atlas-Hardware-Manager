@@ -101,3 +101,30 @@ test("a mapping run's followed points move over its camera's picture, each with 
   await expect.poll(place, SETTLE).not.toBe(before);
   expect(errors).toEqual([]);
 });
+
+test("a mapping run's mesh grows in 3D Depth as the board sends its pieces", async ({ app, bridge }) => {
+  const errors: string[] = [];
+  app.on("pageerror", (e) => errors.push(e.message));
+  await demoSettled(app);
+  const id = DEMO.running.id;
+  await bridge.call("sim.node", { helios_catalog: 3, styx: true });
+  await expect
+    .poll(async () => ((await bridge.call("board.helios.offers", { id })) as { calls: string[] }).calls, SETTLE)
+    .toContain("board.pipeline.mesh");
+  await app.locator("aside.side").getByText(DEMO.running.name, { exact: true }).click();
+  await app.locator('[data-ws="results"]').click();
+  await app.locator('[data-results-mode="depth"]').click();
+  const depth = app.locator('[data-workspace="depth3d"]');
+  await depth.locator('[data-depth-preset="mapping-3d-live"]').click();
+  await depth.locator('[data-depth-view="cloud"]').click();
+  await depth.locator("[data-depth-mesh-mode] button", { hasText: "Solid" }).click();
+  const pieces = async () => Number((await depth.getAttribute("data-board-mesh-pieces")) ?? 0);
+  await expect.poll(pieces, SETTLE).toBeGreaterThan(0);
+  const first = await pieces();
+  const firstTris = Number((await depth.getAttribute("data-mesh-tris")) ?? 0);
+  expect(firstTris).toBeGreaterThan(0);
+  // The simulated board adds a wall piece a second or so, and refines each.
+  await expect.poll(pieces, SETTLE).toBeGreaterThan(first);
+  await expect.poll(async () => Number((await depth.getAttribute("data-mesh-tris")) ?? 0), SETTLE).toBeGreaterThan(firstTris);
+  expect(errors).toEqual([]);
+});

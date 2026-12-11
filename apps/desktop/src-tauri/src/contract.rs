@@ -437,6 +437,13 @@ pub const READS: &[(&str, &[&str])] = &[
     ("board.pipeline.patch", &[]),
     ("board.pipeline.delete", &[]),
     ("board.pipeline.heatmap", &["active", "heatmap"]),
+    // Depth3DWorkspace.svelte with boardMesh.ts: the board's mesh, a page at a time.
+    (
+        "board.pipeline.mesh",
+        &[
+            "epoch", "seq", "next", "more", "pieces", "submaps", "dropped",
+        ],
+    ),
 ];
 
 /// The fields Atlas reads from a board's update topics: `(topic, fields)`, checked against the topic's data shape.

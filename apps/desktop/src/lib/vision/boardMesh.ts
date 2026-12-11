@@ -1,4 +1,4 @@
-// The board's mesh, as a mapping run builds it (HeliOS, 2026-12-11). Each result's `map.mesh` says how far the
+// The board's mesh, as a mapping run builds it (HeliOS api/board.toml `board.pipeline.mesh`). Each result's `mesh` says how far the
 // board's mesh has got (`{epoch, seq, pieces, submaps, bytes}`); what is newer than what is held is asked for with
 // `board.pipeline.mesh {since, max_bytes}`, a page at a time. Pieces are kept by (submap, part), a newer one in the
 // place of the older; a submap that has fewer parts than before loses its higher ones. Vertices are in their
@@ -25,7 +25,7 @@ export type MeshSubmap = {
 
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
-/** A result's `map.mesh`, or null when it has none (or not in this shape). */
+/** A result's `mesh`, or null when it has none (or not in this shape). */
 export function meshSummaryOf(raw: unknown): MeshSummary | null {
   if (!raw || typeof raw !== "object") return null;
   const m = raw as Record<string, unknown>;

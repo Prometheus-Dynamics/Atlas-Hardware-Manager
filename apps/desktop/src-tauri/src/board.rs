@@ -3513,7 +3513,8 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         | "board.pipeline.deploy"
         | "board.pipeline.rename"
         | "board.pipeline.delete"
-        | "board.pipeline.heatmap" => {
+        | "board.pipeline.heatmap"
+        | "board.pipeline.mesh" => {
             let OnBoard { id } = args(name, arguments.clone())?;
             let target = target(core, &id)?;
             let handle = connected(core, &target)?;

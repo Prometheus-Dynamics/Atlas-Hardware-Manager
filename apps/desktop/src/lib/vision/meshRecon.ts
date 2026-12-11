@@ -120,7 +120,7 @@ export type TriangulateGridParams = {
 /**
  * Progressive real-time 3D surface mesh accumulator (ring-buffered up to `maxTris` triangles).
  * Supports both:
- * 1. Direct board-published `map.mesh` / `depth.mesh` triangles, and
+ * 1. The board's own mesh in pieces (boardMesh.ts), merged, and
  * 2. Live client-side triangulation of incoming `grid_b64` depth frames in world space
  *    (skipping depth discontinuities `|dz| > 0.12 m` so zero stretched webs appear!).
  */

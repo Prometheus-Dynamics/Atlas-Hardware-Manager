@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use helios_addons::package::{self, TrustedKey};
+use helios_addons::starts::Starts;
 use helios_addons::store::{BoardFacts, Store, System, UnitSpec};
 use orion::actions::{ActionDecl, Outcome, Registration, Request, Target};
 use orion::types::ResourceName;
@@ -165,6 +166,16 @@ impl System for SimSystem {
         Ok(())
     }
     fn resource_live(&self, _: &str) -> bool {
+        false
+    }
+    // One boot, a good one, as the simulated board has; its security switch is off (Atlas turns it on nowhere yet).
+    fn boot_id(&self) -> String {
+        "sim-boot".to_owned()
+    }
+    fn boot_good(&self) -> bool {
+        true
+    }
+    fn security_on(&self) -> bool {
         false
     }
 }
@@ -498,9 +509,12 @@ impl SimAddons {
                 root: dir.join("addons"),
                 run_dir: dir.join("run"),
                 keys: trusted_keys(),
+                secured: Default::default(),
                 facts: facts(),
                 arch: ARCH.to_owned(),
                 sys: SimSystem::default(),
+                starts: Starts::new(&dir.join("addons")).into(),
+                seen: Default::default(),
             },
             socket: socket.to_path_buf(),
             providers: BTreeMap::new(),

@@ -1,6 +1,7 @@
-//! A mapping run's map, as a board sends it (HeliOS, 2026-12-11): the result's `map` (`eidos:export.map_json`:
-//! the camera's pose, the landmarks, the keyframes that are the camera's path, the features it follows in the frame)
-//! and its mesh, which the board keeps in pieces and gives on `board.pipeline.mesh`.
+//! A mapping run's map, as a board sends it (HeliOS ec9dcdc7, api/board.toml): the result's `map`
+//! (`eidos:export.map_json`: the camera's pose, the landmarks, the keyframes that are the camera's path, the features
+//! it follows in the frame), the result's `mesh` (how far the mesh has got), and the mesh itself, which the board
+//! keeps in pieces and gives on `board.pipeline.mesh`.
 //!
 //! The scene: a camera that sways and turns slowly in a room of three walls (optical axes: x right, y down, z
 //! forward from where the run started). The features are the landmarks that fall in the frame, each with its own id,
@@ -50,7 +51,7 @@ fn quat_y(angle: f64) -> [f64; 4] {
 
 /// The result's `map` at `elapsed_ns` into the run, for a frame of `width` x `height`.
 #[must_use]
-pub fn map_json(camera: &str, elapsed_ns: u64, width: u32, height: u32, run_id: u64) -> Value {
+pub fn map_json(camera: &str, elapsed_ns: u64, width: u32, height: u32) -> Value {
     let t = elapsed_ns as f64 / 1e9;
     let ([cx, cy, cz], yaw) = camera_at(t);
     let (w, h) = (f64::from(width), f64::from(height));
@@ -76,7 +77,7 @@ pub fn map_json(camera: &str, elapsed_ns: u64, width: u32, height: u32, run_id: 
             json!({ "frame": k * 30, "translation": at.map(r), "quat": quat_y(turn).map(r) })
         })
         .collect();
-    let mut out = json!({
+    json!({
         "camera": camera,
         "state": "tracking",
         "pose": {
@@ -91,24 +92,24 @@ pub fn map_json(camera: &str, elapsed_ns: u64, width: u32, height: u32, run_id: 
         "keyframes": keyframes,
         "features": features,
         "tags": [],
-    });
+    })
+}
+
+/// The result's `mesh` at `elapsed_ns` into run `run_id`: how far the mesh has got, or None before its first piece.
+#[must_use]
+pub fn mesh_json(elapsed_ns: u64, run_id: u64) -> Option<Value> {
     let done = updates_done(elapsed_ns);
-    if done > 0 {
+    (done > 0).then(|| {
         let pieces = pieces_at(done);
         let bytes: usize = pieces.iter().map(Piece::bytes).sum();
-        out["mesh"] = json!({
-            "epoch": epoch(run_id),
+        json!({
+            "epoch": run_id,
             "seq": done,
             "pieces": pieces.len(),
             "submaps": pieces.iter().map(|p| p.submap).max().map_or(0, |m| m + 1),
             "bytes": bytes,
-        });
-    }
-    out
-}
-
-fn epoch(run_id: u64) -> String {
-    format!("sim-{run_id}")
+        })
+    })
 }
 
 fn updates_done(elapsed_ns: u64) -> u64 {
@@ -251,7 +252,7 @@ pub fn mesh_page(run: Option<(u64, u64)>, args: &Value) -> Value {
         })
         .collect();
     json!({
-        "epoch": epoch(run_id),
+        "epoch": run_id,
         "seq": done,
         "next": next,
         "more": more,
@@ -267,8 +268,8 @@ mod tests {
 
     #[test]
     fn features_follow_the_landmarks_in_the_frame() {
-        let a = map_json("cam", 0, 1280, 800, 1);
-        let b = map_json("cam", 2_000_000_000, 1280, 800, 1);
+        let a = map_json("cam", 0, 1280, 800);
+        let b = map_json("cam", 2_000_000_000, 1280, 800);
         let ids = |m: &Value| {
             m["features"]
                 .as_array()
@@ -297,8 +298,8 @@ mod tests {
             same.iter().any(|&id| (at(&a, id) - at(&b, id)).abs() > 1.0),
             "they move"
         );
-        assert!(a.get("mesh").is_none(), "no mesh before the first update");
-        assert_eq!(b["mesh"]["seq"], 2);
+        assert!(mesh_json(0, 1).is_none(), "no mesh before the first update");
+        assert_eq!(mesh_json(2_000_000_000, 1).unwrap()["seq"], 2);
         assert_eq!(b["keyframes"].as_array().unwrap().len(), 3);
     }
 

@@ -55,7 +55,7 @@ use serde_json::{Value, json};
 /// The program name it connects as (a board's is `helios-api`).
 pub const PROGRAM: &str = "helios-api";
 /// The calls it offers.
-pub const CALLS: [&str; 59] = [
+pub const CALLS: [&str; 60] = [
     "board.journal",
     "board.journal.units",
     "board.software.restart",
@@ -69,6 +69,7 @@ pub const CALLS: [&str; 59] = [
     "board.pipeline.activate",
     "board.pipeline.heatmap",
     "board.pipeline.detections",
+    "board.pipeline.mesh",
     "board.pipeline.stop",
     "calibration.start",
     "calibration.frames",
@@ -901,8 +902,10 @@ impl Journal {
             });
         }
         if let Some((run_id, elapsed_ns)) = self.mapping_run(timestamp_ns) {
-            out["map"] =
-                crate::map::map_json(CALIBRATION_STREAM, elapsed_ns, width, height, run_id);
+            out["map"] = crate::map::map_json(CALIBRATION_STREAM, elapsed_ns, width, height);
+            if let Some(mesh) = crate::map::mesh_json(elapsed_ns, run_id) {
+                out["mesh"] = mesh;
+            }
         }
         out
     }
@@ -1132,7 +1135,6 @@ impl Journal {
             "board.pipeline.activate" => self.activate(&args),
             "board.pipeline.heatmap" => Ok(self.heatmap(&args)),
             "board.pipeline.detections" => Ok(self.detections()),
-            // Not offered until the pinned API has it (HeliOS, landing): what the app is tested against is that.
             "board.pipeline.mesh" => Ok(crate::map::mesh_page(
                 self.mapping_run(crate::calibration::newest_frame_ns()),
                 &args,

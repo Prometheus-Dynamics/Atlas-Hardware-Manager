@@ -1113,10 +1113,6 @@
     keyframeCount = kfOut;
     uploadTrajFn?.(kfOut);
 
-    // The board's own mesh: the result says how far it has got, and what is newer is asked for (boardMesh.ts).
-    const meshSummary = meshSummaryOf(m.mesh);
-    if (meshSummary) void pullBoardMesh(meshSummary, frameKind);
-
     const mp = m.pose as Record<string, unknown> | undefined;
     if (mp && typeof mp === "object" && mp.valid !== false) {
       // A pose needs both its position and its rotation; without both there is no sensor to draw.
@@ -1427,6 +1423,11 @@
         }
         if (s.depth && typeof s.depth === "object") ingestDepthSample(s.depth);
         if (s.map && typeof s.map === "object") ingestMapSample(s.map);
+        // The board's own mesh: the result says how far it has got, and what is newer is asked for (boardMesh.ts).
+        const meshSummary = meshSummaryOf(s.mesh);
+        if (meshSummary && s.map && typeof s.map === "object") {
+          void pullBoardMesh(meshSummary, frameForPayload(s.map as Record<string, unknown>, "optical"));
+        }
       }
     });
 
