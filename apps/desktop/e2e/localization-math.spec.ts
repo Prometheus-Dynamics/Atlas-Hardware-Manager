@@ -319,3 +319,28 @@ test("a board's result is matched to the camera Styx lists, whichever of its nam
   expect(from("lemnos_cam1-sensor-0011223344556677.isp1", cams).hasPose).toBe(false);
   expect(from("lemnos_cam0-sensor-b46698758b984a67.isp1", [{ ...RAZE_CAM, id: "rig:b:cam0", styxId: "lemnos:cam0-sensor" }]).hasPose).toBe(false);
 });
+
+test("a pose the board refused (HeliOS's ambiguity floor) places no robot: not its numbers, not one solved from its tags", () => {
+  const sample = {
+    active: true,
+    camera: "lemnos_cam0-sensor-b46698758b984a67.isp1",
+    family: "apriltag_36h11",
+    detections: [{ id: 1, decision_margin: 62.4 }],
+    poses: [{ id: 1, translation: [0.05, -0.02, 1.5], quat: [0.9659258, 0.0, 0.258819, 0.0], ambiguity: 0.94 }],
+    robot_pose: {
+      valid: false,
+      refused: "ambiguity",
+      why: "ambiguity 0.94 is 0.4 or more: its tags may be solved as their mirror",
+      ambiguity: 0.94,
+      translation: [14.2, 4.1, 0.0],
+      quat: [1, 0, 0, 0],
+      inlier_tags: 1,
+    },
+  };
+  const res = solveDetectionSample(sample, [RAZE_CAM], [TAG_1], { x: 1, y: 2, headingDeg: 0 });
+  expect(res.hasPose).toBe(false);
+  expect([res.x, res.y]).toEqual([1, 2]);
+  // The tag itself is still listed, from the robot.
+  expect(res.detections).toHaveLength(1);
+  expect(res.detections[0]!.robotX).toBeCloseTo(1.8, 2);
+});

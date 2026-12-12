@@ -223,3 +223,30 @@ test("each camera's view cone is its lens's: the nominal 150° fisheye, said to 
   await source.selectOption((await source.locator("option", { hasText: FRONT }).getAttribute("value"))!);
   await expect(field.locator("[data-pov-fov]")).toHaveText(`VFOV ${want[1]!.toFixed(0)}° · nominal`, SETTLE);
 });
+
+test("a pose the board refused as ambiguous places no robot on the field, and Results says it is not valid and why", async ({ app, bridge }) => {
+  const field = await twoCameras(app, bridge);
+  const status = field.locator("[data-loc-status]");
+  await expect(status).toHaveText(/^X \d+\.\d+m/, SETTLE);
+
+  // The tag graph solves a pose from one far tag that may be its mirror: HeliOS sends it not valid, with why.
+  const pose = (ambiguity: number) => ({ valid: true, ambiguity, translation: [3.1, 2.4, 0], quat: [1, 0, 0, 0], inlier_tags: 1 });
+  await bridge.call("sim.node", { robot_pose: pose(0.94) });
+  await expect(status).toHaveAttribute("data-loc-status", "standby", SETTLE);
+  await expect(status).toHaveText("1 tag · No field pose");
+  await app.locator('[data-results-mode="detections"]').click();
+  const kpi = app.locator(".det-kpi").filter({ hasText: "Robot Pose" });
+  await expect(kpi.locator("b")).toHaveText("Not valid", SETTLE);
+  await expect(kpi.locator("[data-results-pose-refused]")).toHaveText(
+    "ambiguity 0.94 is 0.4 or more: its tags may be solved as their mirror",
+  );
+  // No live-pose chip for a pose that is not valid.
+  await expect(app.locator("[data-results-status-pills]")).not.toContainText("m ·");
+
+  // Below the floor it is the robot's place again.
+  await bridge.call("sim.node", { robot_pose: pose(0.12) });
+  await expect(kpi.locator("b")).toHaveText("X 3.10 · Y 2.40 m", SETTLE);
+  await expect(kpi.locator("[data-results-pose-refused]")).toHaveCount(0);
+  await app.locator('[data-results-mode="field"]').click();
+  await expect(status).toHaveText(/^X 3\.10m · Y 2\.40m/, SETTLE);
+});

@@ -114,8 +114,10 @@
   let activeGraph = $state<string | null>(null);
   let detRateHz = $state<number | null>(null);
   /** What each of the board's cameras found last. */
-  const cameraResults = new CameraResults<{ pose: LivePoseSummary | null; rows: LiveTagRow[] }>();
+  const cameraResults = new CameraResults<{ pose: LivePoseSummary | null; refused: string | null; rows: LiveTagRow[] }>();
   let livePose = $state<LivePoseSummary | null>(null);
+  /** Why the board did not call the robot's pose valid (its `why`), when no camera gives a valid one. */
+  let refusedPose = $state<string | null>(null);
   let tagRows = $state<LiveTagRow[]>([]);
   let mlPayload = $state<MlPayload | null>(null);
   let mlDetections = $state<MlDetection[]>([]);
@@ -138,6 +140,7 @@
     detRateHz = null;
     cameraResults.clear();
     livePose = null;
+    refusedPose = null;
     tagRows = [];
     mlPayload = null;
     mlDetections = [];
@@ -169,6 +172,7 @@
   /** Shows what all the cameras found last: the robot's place from one that gives it, every camera's tags. */
   function showCameraResults() {
     livePose = cameraResults.lead((result) => result.pose !== null)?.pose ?? null;
+    refusedPose = livePose ? null : (cameraResults.lead((result) => result.refused !== null)?.refused ?? null);
     tagRows = cameraResults
       .all()
       .flatMap((result) => result.rows)
@@ -213,6 +217,12 @@
     // Robot pose summary
     let pose: LivePoseSummary | null = null;
     const rp = (s.robot_pose ?? s.field_to_robot ?? s.field_pose) as Record<string, unknown> | undefined;
+    const refused =
+      rp && typeof rp === "object" && rp.valid === false && typeof rp.refused === "string"
+        ? typeof rp.why === "string" && rp.why.trim()
+          ? rp.why.trim()
+          : rp.refused
+        : null;
     if (rp && typeof rp === "object" && rp.valid !== false) {
       const tr = extractVec3(rp.translation ?? rp);
       if (tr) {
@@ -297,7 +307,7 @@
         margin,
       });
     }
-    cameraResults.take(s, { pose, rows }, now, (name) => (camerasMatch(name, camName) ? (camName ?? name) : name));
+    cameraResults.take(s, { pose, refused, rows }, now, (name) => (camerasMatch(name, camName) ? (camName ?? name) : name));
     showCameraResults();
 
     // ML / AI detections & classifications
@@ -549,6 +559,8 @@
                 —
               {:else if livePose}
                 X {livePose.x.toFixed(2)} · Y {livePose.y.toFixed(2)} m
+              {:else if refusedPose}
+                Not valid
               {:else}
                 Standby
               {/if}
@@ -558,6 +570,8 @@
                 —
               {:else if livePose}
                 Yaw {livePose.headingDeg !== null ? `${livePose.headingDeg}°` : "—"} · {livePose.source ?? "—"}{livePose.rmsPx !== null ? ` · ${livePose.rmsPx}px RMS` : ""}
+              {:else if refusedPose}
+                <span data-results-pose-refused>{refusedPose}</span>
               {:else}
                 Awaiting fiducial / fusion pose
               {/if}

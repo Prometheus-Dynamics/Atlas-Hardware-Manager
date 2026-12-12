@@ -309,6 +309,9 @@ struct InView {
     tag_at: (u64, f64),
     /// What single cameras see instead, by their streams; `None` for one that gives no results.
     cameras: BTreeMap<String, Option<Vec<PlacedTag>>>,
+    /// The robot pose the tag graph solves from what it sees, as a test gives it (the sim solves none of its own);
+    /// it goes out through HeliOS's ambiguity floor ([`refuse_ambiguous`]).
+    robot_pose: Option<Value>,
 }
 
 impl Default for InView {
@@ -316,8 +319,27 @@ impl Default for InView {
         Self {
             tag_at: TAG_AT,
             cameras: BTreeMap::new(),
+            robot_pose: None,
         }
     }
+}
+
+/// The robot pose ambiguity at and above which HeliOS does not call the pose valid (helios-api `pipeline_bridge.rs`
+/// `AMBIGUITY_REFUSED`, HeliOS 1ba356c5).
+const AMBIGUITY_REFUSED: f64 = 0.4;
+
+/// `pose` as HeliOS sends it on (helios-api `pipeline_bridge.rs` `refuse_ambiguous`, HeliOS 1ba356c5): with `valid`
+/// false, `refused` "ambiguity" and `why` when its `ambiguity` is [`AMBIGUITY_REFUSED`] or more; its numbers kept.
+fn refuse_ambiguous(mut pose: Value) -> Value {
+    let ambiguity = pose["ambiguity"].as_f64().unwrap_or(0.0);
+    if pose["valid"] == true && ambiguity >= AMBIGUITY_REFUSED {
+        pose["valid"] = json!(false);
+        pose["refused"] = json!("ambiguity");
+        pose["why"] = json!(format!(
+            "ambiguity {ambiguity:.2} is {AMBIGUITY_REFUSED} or more: its tags may be solved as their mirror"
+        ));
+    }
+    pose
 }
 
 /// The stream a camera socket carries (helios-api `calibration.rs` `stream_of`).
@@ -1228,6 +1250,9 @@ impl Journal {
             "detections": detections,
             "poses": poses,
         });
+        if let Some(pose) = &self.in_view.robot_pose {
+            out["robot_pose"] = refuse_ambiguous(pose.clone());
+        }
         if self.active_runs.len() > 1 {
             let runs: Vec<Value> = self
                 .active_runs
@@ -1854,6 +1879,15 @@ impl SimHelios {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .cameras
             .insert(stream, tags);
+    }
+
+    /// Sets the robot pose the tag pipeline gives (`None`: none), as the tag graph solves it; HeliOS's ambiguity floor
+    /// applies to it on the way out.
+    pub fn set_robot_pose(&self, pose: Option<Value>) {
+        self.in_view
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .robot_pose = pose;
     }
 
     /// Puts a calibration target in view of the simulated camera, or takes it away.
@@ -2554,9 +2588,6 @@ mod tests {
         assert_eq!(get(&mut journal)["uncertainty_from"], "given");
     }
 
-    /// The live topics and `calibration.view` give helios-api's shapes (HeliOS aad1ad1b): a tag result stamped with
-    /// its frame's capture time and sequence; a calibration frame message per frame, its kept views listed with
-    /// their frames' times; a solve's result with each view's pose; a kept view's corners as kept and reprojected,
     /// The tag count the app's tests set: a fixed number, or 0 to max and again one step a second, every result still
     /// in the board API's shape with its tags in id order and a pose for each.
     #[test]
@@ -2607,6 +2638,47 @@ mod tests {
         );
     }
 
+    /// A robot pose goes out through HeliOS's ambiguity floor (HeliOS 1ba356c5): at 0.4 or more it is not valid,
+    /// `refused` "ambiguity", with `why`, its numbers kept; below it, or already not valid, as it came; and the result
+    /// still fits the board API.
+    #[test]
+    fn an_ambiguous_robot_pose_goes_out_refused_with_its_numbers() {
+        let api = board_api();
+        let mut journal = Journal {
+            catalog: catalog_nodes(1),
+            ..Journal::new()
+        };
+        journal
+            .answer("board.pipeline.activate", br#"{"name":"apriltag-live"}"#)
+            .unwrap();
+        let period = crate::styx::frame_period_ns(crate::styx::CAM0_FPS_MILLI);
+        assert!(
+            journal
+                .detections_at(40 * period)
+                .get("robot_pose")
+                .is_none()
+        );
+        let pose = |a: f64| json!({ "valid": true, "ambiguity": a, "translation": [3.1, 2.4, 0.0], "inlier_tags": 1 });
+        journal.in_view.robot_pose = Some(pose(0.94));
+        let result = journal.detections_at(40 * period);
+        assert_fits(&api, "pipeline_detections", &result);
+        let refused = &result["robot_pose"];
+        assert_eq!(refused["valid"], false);
+        assert_eq!(refused["refused"], "ambiguity");
+        assert_eq!(
+            refused["why"],
+            "ambiguity 0.94 is 0.4 or more: its tags may be solved as their mirror"
+        );
+        assert_eq!(refused["translation"], json!([3.1, 2.4, 0.0]));
+        assert_eq!(refuse_ambiguous(pose(0.4))["valid"], false);
+        assert_eq!(refuse_ambiguous(pose(0.39)), pose(0.39));
+        let invalid = json!({ "valid": false, "ambiguity": 0.9 });
+        assert_eq!(refuse_ambiguous(invalid.clone()), invalid);
+    }
+
+    /// The live topics and `calibration.view` give helios-api's shapes (HeliOS aad1ad1b): a tag result stamped with
+    /// its frame's capture time and sequence; a calibration frame message per frame, its kept views listed with
+    /// their frames' times; a solve's result with each view's pose; a kept view's corners as kept and reprojected,
     /// with its frame's image.
     #[test]
     fn the_live_topics_and_a_kept_view_fit_the_board_api() {

@@ -776,6 +776,18 @@ impl SimNode {
         Ok(())
     }
 
+    /// Sets the robot pose the tag pipeline gives (see [`crate::helios::SimHelios::set_robot_pose`]).
+    ///
+    /// # Errors
+    ///
+    /// When no simulated helios-api runs.
+    pub fn set_robot_pose(&self, pose: Option<serde_json::Value>) -> Result<(), String> {
+        let helios = lock(&self.helios);
+        let helios = helios.as_ref().ok_or("no simulated helios-api runs")?;
+        helios.set_robot_pose(pose);
+        Ok(())
+    }
+
     /// Sets what one camera sees (see [`crate::helios::SimHelios::set_camera_tags`]).
     ///
     /// # Errors

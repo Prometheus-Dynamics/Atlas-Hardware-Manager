@@ -1705,6 +1705,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 /// What one camera sees: `{camera, tags: [{id, translation, quat}]}`, or `tags` null for a camera that
                 /// gives no results.
                 camera_tags: Option<CameraTags>,
+                /// The robot pose the tag pipeline gives, as the tag graph solves it (`{valid, ambiguity,
+                /// translation, quat, ...}`); HeliOS's ambiguity floor applies (atlas-sim-node `helios::refuse_ambiguous`).
+                robot_pose: Option<serde_json::Value>,
                 /// How the simulated board takes a pipeline start or stop: `none`, `refuse` (refused with a reason)
                 /// or `silent` (never answered) (atlas-sim-node `helios::PipelineFault`).
                 pipeline_fault: Option<String>,
@@ -1867,6 +1870,10 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                             });
                             node.set_camera_tags(&seen.camera, tags)
                         })
+                    });
+                    let helios = helios.and_then(|()| {
+                        hook.robot_pose
+                            .map_or(Ok(()), |pose| node.set_robot_pose(Some(pose)))
                     });
                     let helios = helios.and_then(|()| {
                         pipeline_fault.map_or(Ok(()), |fault| node.set_pipeline_fault(fault))

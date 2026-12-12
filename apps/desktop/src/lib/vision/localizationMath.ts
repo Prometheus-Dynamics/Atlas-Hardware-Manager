@@ -292,6 +292,8 @@ const NO_CAM_COLOR_INT = 0x94a3b8;
 /**
  * Parses one live detection/pose payload from Raze (`eidos:export.apriltag_json`) or ESP32 (`helios-mcu`).
  * A pose the board reports (`robot_pose`) always wins. Tags solve a pose only through a camera with a known mount.
+ * A pose the board refused (`valid` false with `refused`, e.g. an ambiguous one) places no robot: not its own numbers,
+ * and not one solved here from the same tags.
  */
 export function solveDetectionSample(
   sample: Record<string, unknown>,
@@ -330,6 +332,8 @@ export function solveDetectionSample(
     rms: number | null;
   } | null = null;
 
+  const refused =
+    !!explicitRobot && typeof explicitRobot === "object" && explicitRobot.valid === false && typeof explicitRobot.refused === "string";
   if (explicitRobot && typeof explicitRobot === "object" && explicitRobot.valid !== false) {
     const tr = extractVec3(explicitRobot.translation ?? explicitRobot);
     if (tr) {
@@ -427,7 +431,7 @@ export function solveDetectionSample(
         }
 
         const mapTag = tagLookup.get(tagKey);
-        if (!explicit && mapTag && tagToRobotQuat && tagToRobotPos) {
+        if (!explicit && !refused && mapTag && tagToRobotQuat && tagToRobotPos) {
           const fqObj = rpyDegToWpiQuat(mapTag.roll, mapTag.pitch, mapTag.yaw);
           const qFieldTag: Quat = [fqObj.W, fqObj.X, fqObj.Y, fqObj.Z];
           const qFieldRobot = quatMul(qFieldTag, tagToRobotQuat);
