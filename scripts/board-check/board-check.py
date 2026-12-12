@@ -73,6 +73,16 @@ Items:
   robot       the running tag pipeline places the robot from the tags it sees (`robot_pose`, what Atlas's field page
               draws), and every tag seen has its own pose. Not checked when no tag is in view, or when the tags in view
               do not stand as the board's field layout has them, so there is no one place to find. Read-only.
+  coral       (on a board whose Orion resources include lemnos.npu:*) the Coral classifies (coordinator 2026-12-11, after
+              every image from 2026-12-10 had a broken Coral: Eidos's lemnos-client predated Lemnos's core-hash change, so
+              each inference failed "the NPU link to lemnosd failed" while lemnos.npu:usb:4-1 read Ready). The running
+              pipeline is noted; the classifier and its labels are put in /data/models when the board lacks them
+              (PUT :5800/api/models/<name>, from --ml-models, checked by SHA-256); ml-classify-live runs on the NPU on a
+              streaming camera's isp0 socket. GREEN only when within CORAL_DEADLINE_S (30 s; the first result can take
+              about 20 s while the model loads onto the chip) the detections carry `ml` with classes and the heatmap's
+              "AI Image Classifier" node's calls rise with runs_per_sec > 0; its rate and p50 are the figure. RED with
+              no `ml`, or when the run's faults keep growing: the fault's reason (`daedalus-ctl --json watch <run>
+              --kinds fault --count 1`) is the evidence. The noted pipeline is put back after, also on a RED.
   addons      every add-on that is on does its job: addon.list says running with nothing refused, its own page answers
               (HTTP 200 on the board's address), each camera it holds streams and is held by it, PhotonVision's page
               lists a camera, and the NetworkTables topics it was giving values on go on giving them. Read-only.
@@ -820,6 +830,174 @@ def check_robot(rep, board, resource):
         rep.skip("robot", text)
     else:
         rep.add("robot", ok, [text])
+
+
+# The coral item: the classifier HeliOS's bench runs on the Coral (Coral's MobileNet v1 0.5 160, compiled for the Edge
+# TPU) and its labels, by name, size and SHA-256 (HeliOS 2026-12-11); the preset that runs it; the heatmap row it
+# times; how long a first result may take (the model loads onto the chip in about 20 s).
+CORAL_MODEL = ("mobilenet_v1_0.5_160_quant_edgetpu.tflite", 1_743_534,
+               "e8fc376452b2134637da71016e3d22a6013550bf40d032854c2cb5699da7c16e")
+CORAL_LABELS = ("imagenet_labels.txt", 21_686, "b8aaeb5630c62626a7d124a05c0e14230a7ffdd2136a31d0190a4fb71c1d82f1")
+CORAL_PRESET = "ml-classify-live"
+CORAL_NODE = "AI Image Classifier"
+CORAL_DEADLINE_S = 30.0
+CORAL_POLL_S = 1.0
+# The settings of a running pipeline that activate takes back (board.pipeline.list's active entry).
+RESTORE_KEYS = ("cameras", "family", "tracked", "pyramid_level", "tag_size_m", "model_path", "labels_path", "confidence",
+                "top_k", "accelerator")
+
+
+def npu_resources(listing):
+    """The lemnos.npu:* resources `orion-run --resources lemnos.npu` lists."""
+    return re.findall(r"^(lemnos\.npu:\S+)\s", listing, re.M)
+
+
+def restore_args(runs):
+    """board.pipeline.activate's arguments that put back `runs` (board.pipeline.list's active_runs), the first alone and
+    the rest beside it."""
+    out = []
+    for i, r in enumerate(runs):
+        args = {"name": r["graph"]}
+        args.update({k: r[k] for k in RESTORE_KEYS if r.get(k) is not None})
+        if i:
+            args["additive"] = True
+        out.append(args)
+    return out
+
+
+def classifier_row(heatmap):
+    """The heatmap row of the classifier node, or None."""
+    return next((r for r in heatmap or [] if r.get("node_id") == CORAL_NODE or CORAL_NODE in (r.get("nodes") or [])),
+                None)
+
+
+def coral_verdict(samples):
+    """(ok, line) over `samples`, each (seconds since activate, the detections' `ml`, the classifier's heatmap row or
+    None, the run's fault count or None), oldest first."""
+    classed = [s for s in samples if isinstance(s[1], dict) and s[1].get("classes")]
+    rows = [(t, row) for t, _ml, row, _f in samples if row]
+    faults = [(t, f) for t, _ml, _row, f in samples if isinstance(f, int)]
+    growing = len(faults) >= 3 and faults[-1][1] > faults[-2][1] > faults[0][1]
+    rising = any(b["calls"] > a["calls"] for (_t, a), (_u, b) in zip(rows, rows[1:]))
+    last = rows[-1][1] if rows else None
+    if classed and rising and last and last.get("runs_per_sec", 0) > 0 and not growing:
+        top = classed[-1][1]["classes"][0]
+        label = top.get("label", top.get("name", "?")) if isinstance(top, dict) else top
+        return True, (f"classes from {classed[0][0]:.1f} s ({label} first); {CORAL_NODE}: {last['runs_per_sec']:.1f} runs/s, "
+                      f"p50 {last.get('p50_us', 0) / 1000:.1f} ms, {last['calls']} calls")
+    why = []
+    if not classed:
+        why.append(f"no `ml` with classes in {samples[-1][0]:.0f} s" if samples else "no detections read")
+    if not rising:
+        why.append(f"{CORAL_NODE}'s calls do not rise" if rows else f"no {CORAL_NODE} row in the heatmap")
+    elif last and not last.get("runs_per_sec", 0) > 0:
+        why.append(f"{CORAL_NODE} runs 0/s")
+    if growing:
+        why.append(f"the run's faults keep growing ({faults[0][1]} → {faults[-1][1]})")
+    return False, "; ".join(why)
+
+
+def board_models(host):
+    """The names the board's /api/models lists, or None with why."""
+    try:
+        _status, body = http(f"http://{host}:5800/api/models")
+        return {m["name"] for m in json.loads(body).get("models", [])}, None
+    except (OSError, ValueError, KeyError) as e:
+        return None, f"GET /api/models: {e}"
+
+
+def put_model(host, folder, spec):
+    """Puts the file `spec` names from `folder` on the board; None, or why it could not."""
+    name, size, want = spec
+    path = os.path.join(folder, name) if folder else None
+    if not path or not os.path.isfile(path):
+        return f"{name} is not on the board, and not in --ml-models ({folder or 'not given'})"
+    data = open(path, "rb").read()
+    got = hashlib.sha256(data).hexdigest()
+    if len(data) != size or got != want:
+        return f"{path} is not the classifier HeliOS names ({len(data)} B, SHA-256 {got[:8]}…; want {size} B, {want[:8]}…)"
+    req = urllib.request.Request(f"http://{host}:5800/api/models/{name}", data=data, method="PUT",
+                                 headers={"Content-Type": "application/octet-stream"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return None if r.status in (200, 201, 204) else f"PUT /api/models/{name}: HTTP {r.status}"
+    except OSError as e:
+        return f"PUT /api/models/{name}: {e}"
+
+
+def check_coral(rep, board, family, serial, host, folder):
+    """The coral item: the classifier runs on the board's NPU, then the pipeline that ran before is put back."""
+    p = subprocess.run([ORION_RUN, board, "--resources", "lemnos.npu"], capture_output=True, text=True, timeout=60)
+    npus = npu_resources(p.stdout)
+    if not npus:
+        rep.skip("coral", "the board's Orion lists no lemnos.npu resource")
+        return
+    resource = helios_resource(family, serial)
+    lines = [f"NPU: {', '.join(npus)}"]
+    listed, why = orion_call_on(board, resource, "board.pipeline.list", {})
+    if listed is None:
+        rep.add("coral", False, lines + [f"board.pipeline.list on {resource}: {why} (owner HeliOS)"])
+        return
+    before = listed.get("active_runs") or ([listed["active"]] if listed.get("active") else [])
+    lines.append(f"running before: {', '.join(str(r.get('graph')) for r in before) or 'none'}")
+    have, why = board_models(host)
+    if have is None:
+        rep.add("coral", False, lines + [f"{why} (owner HeliOS)"])
+        return
+    for spec in (CORAL_MODEL, CORAL_LABELS):
+        if spec[0] not in have:
+            fault = put_model(host, folder, spec)
+            if fault:
+                rep.add("coral", False, lines + [fault])
+                return
+            lines.append(f"put {spec[0]} in /data/models")
+    cameras, why = styx_list(board)
+    socket = next((c.get("isp0_socket") for c in cameras or [] if c.get("state") == "streaming" and c.get("isp0_socket")),
+                  None)
+    if not socket:
+        rep.add("coral", False, lines + [f"no streaming camera with an isp0 socket ({why or 'styx.list lists none'}) (owner Styx)"])
+        return
+    ok, run_id, started = False, None, None
+    try:
+        started, why = orion_call_on(board, resource, "board.pipeline.activate", {
+            "name": CORAL_PRESET, "cameras": [socket], "accelerator": "npu", "model_path": CORAL_MODEL[0],
+            "labels_path": CORAL_LABELS[0], "top_k": 3})
+        if started is None:
+            lines.append(f"activate {CORAL_PRESET}: {why} (owner HeliOS)")
+            return
+        run_id = started.get("run_id")
+        lines.append(f"{CORAL_PRESET} run {run_id} on {socket}")
+        samples, t0 = [], time.monotonic()
+        while True:
+            t = time.monotonic() - t0
+            got, _ = orion_call_on(board, resource, "board.pipeline.detections", {"parts": "ml"})
+            heat, _ = orion_call_on(board, resource, "board.pipeline.heatmap", {"name": CORAL_PRESET})
+            run = (heat or {}).get("run") or {}
+            samples.append((t, (got or {}).get("ml"), classifier_row((heat or {}).get("heatmap")),
+                            run.get("faults") if isinstance(run.get("faults"), int) else None))
+            ok, line = coral_verdict(samples)
+            if ok or t >= CORAL_DEADLINE_S:
+                break
+            time.sleep(CORAL_POLL_S)
+        lines.append(line)
+        if not ok and run_id is not None:
+            _rc, out = run(board, f"timeout 10 daedalus-ctl --json watch {int(run_id)} --kinds fault --count 1")
+            lines.append(f"the run's fault: {out.strip()[:400] or 'none within 10 s'} (owner Eidos/Lemnos)")
+        else:
+            row = next(s[2] for s in reversed(samples) if s[2])
+            rep.telemetry["coral"] = {"runs_per_sec": row["runs_per_sec"], "p50_us": row["p50_us"]}
+    finally:
+        if started is None:
+            lines.append("nothing was started, so nothing is put back")
+        elif before:
+            for args in restore_args(before):
+                back, why = orion_call_on(board, resource, "board.pipeline.activate", args)
+                lines.append(f"put back {args['name']}" if back is not None else f"putting back {args['name']}: {why}")
+                ok = ok and back is not None
+        else:
+            stopped, why = orion_call_on(board, resource, "board.pipeline.stop", {"name": CORAL_PRESET})
+            lines.append("stopped it: none ran before" if stopped is not None else f"stopping {CORAL_PRESET}: {why}")
+        rep.add("coral", ok, lines)
 
 
 def check_restart(rep, board, item, unit, how="systemctl restart", results=None):
@@ -2418,7 +2596,36 @@ def self_test():
     trie = "  |-- 127.0.0.1\n     /32 host LOCAL\n  |-- 172.31.12.80\n     /30 link UNICAST\n  |-- 172.31.12.81\n     /32 host LOCAL\n"
     assert local_addresses(trie + trie) == ["172.31.12.81"]
 
-    print("board-check: self-test passed (5.0 V floor, AVG/P50/P90/P99/MAX stats, zero-min guard, slot-init KNOWN, plain-line table, acceleration, slot's app items, camera frames advancing (each camera read while counted), restart frames, pipeline results, add-ons, the robot from tags, /data clean, bench supply verdict)")
+    # coral: the NPU as Raze #2's Orion lists it; a working Coral; the 2026-12-10 fault (every inference failed while
+    # the NPU read Ready: faults climbing, no `ml`); a model still loading at the deadline; the pipeline put back.
+    listing = ("lemnos.npu:usb:4-1 kind=lemnos.device node=raze-e5226d57 state=Ready\n  action lemnos.npu:usb:4-1.call\n"
+               "  topic lemnos.npu:usb:4-1.status\n[1 resources]\n")
+    assert npu_resources(listing) == ["lemnos.npu:usb:4-1"], npu_resources(listing)
+    assert npu_resources("[0 resources]\n") == []
+    row = lambda calls, rps=29.8, p50=6100.0: {"node_id": CORAL_NODE, "nodes": [CORAL_NODE], "calls": calls,
+                                              "runs_per_sec": rps, "p50_us": p50}
+    assert classifier_row([{"node_id": "Camera Input", "nodes": ["Camera Input"]}, row(5)]) == row(5)
+    ml = {"classes": [{"label": "water bottle", "score": 0.61}]}
+    good = [(1.0, None, None, 0), (19.5, None, row(0, 0.0), 0), (20.6, ml, row(31), 0), (21.7, ml, row(64), 0)]
+    ok, line = coral_verdict(good)
+    assert ok and "water bottle" in line and "29.8 runs/s" in line and "p50 6.1 ms" in line, line
+    broken = [(float(t), None, row(3 * t, 0.0), 3 * t) for t in range(0, 31, 3)]
+    ok, line = coral_verdict(broken)
+    assert not ok and "no `ml` with classes" in line and "faults keep growing (0 → 90)" in line, line
+    loading = [(float(t), None, None, 0) for t in range(0, 31, 3)]
+    ok, line = coral_verdict(loading)
+    assert not ok and f"no {CORAL_NODE} row" in line, line
+    ok, line = coral_verdict([(1.0, None, None, 0), (20.6, ml, row(31), 0), (21.7, ml, row(31), 0)])
+    assert not ok and "calls do not rise" in line, line
+    before = [{"graph": "mapping-3d-live", "cameras": ["/run/styx/cameras/a.sock"], "family": "apriltag_36h11",
+               "tracked": True, "model_path": None, "top_k": 5, "run_id": 5},
+              {"graph": "stereo-depth-live", "cameras": ["/run/styx/cameras/b.sock"]}]
+    assert restore_args(before) == [
+        {"name": "mapping-3d-live", "cameras": ["/run/styx/cameras/a.sock"], "family": "apriltag_36h11", "tracked": True,
+         "top_k": 5},
+        {"name": "stereo-depth-live", "cameras": ["/run/styx/cameras/b.sock"], "additive": True}], restore_args(before)
+
+    print("board-check: self-test passed (coral verdict, 5.0 V floor, AVG/P50/P90/P99/MAX stats, zero-min guard, slot-init KNOWN, plain-line table, acceleration, slot's app items, camera frames advancing (each camera read while counted), restart frames, pipeline results, add-ons, the robot from tags, /data clean, bench supply verdict)")
     return 0
 
 
@@ -2439,6 +2646,8 @@ def main():
                                      "(the camera item), and on a PV slot the app's nickname for it (app-info)")
     ap.add_argument("--ssh-key", help="an OpenSSH private key of an operator the board has enrolled, for the ssh item "
                                       "on a board whose security switch is on")
+    ap.add_argument("--ml-models", help="a folder holding the coral item's classifier and labels, put on a board that "
+                                        "lacks them (default <state>/ml-models)")
     ap.add_argument("--json-out", help="write a structured zero-min Gaia-compatible JSON report to this path")
     a = ap.parse_args()
     if a.self_test:
@@ -2494,8 +2703,10 @@ def checks(rep, a, host):
             asked = ["app-info"] + (["nt", "app-version"] if a.nt_python else [])
             for name in asked:
                 rep.skip(name, not_pv)
-    # What changes the board's state comes after every read-only item: the capture first (the board as it was), then the
-    # restarts, then the settings item's reboot.
+    # What changes the board's state comes after every read-only item. The coral item runs a classifier and puts the
+    # pipeline back; then the capture (the board as it was), the restarts, and the settings item's reboot.
+    check_coral(rep, a.board, a.family, a.serial, host,
+                a.ml_models or (os.path.join(a.state, "ml-models") if a.state else None))
     if a.no_restarts:
         for name in RESTART_ITEMS:
             rep.skip(name, "--no-restarts")
