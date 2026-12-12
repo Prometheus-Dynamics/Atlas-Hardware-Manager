@@ -344,3 +344,27 @@ test("a pose the board refused (HeliOS's ambiguity floor) places no robot: not i
   expect(res.detections).toHaveLength(1);
   expect(res.detections[0]!.robotX).toBeCloseTo(1.8, 2);
 });
+
+test("Eidos's ambiguous verdict places no robot either; a pose the board simply did not find still falls back to the tags", () => {
+  const base = {
+    camera: "lemnos_cam0-sensor-b46698758b984a67.isp1",
+    family: "apriltag_36h11",
+    detections: [{ id: 1, decision_margin: 62.4 }],
+    poses: [{ id: 1, translation: [0.05, -0.02, 1.5], quat: [0.9659258, 0.0, 0.258819, 0.0] }],
+  };
+  const ambiguous = {
+    ...base,
+    robot_pose: {
+      valid: false,
+      status: "ambiguous",
+      translation: [14.2, 4.1, 0.0],
+      quat: [1, 0, 0, 0],
+      inlier_tags: 1,
+      alternative: { translation: [14.6, 3.2, 0.0], quat: [0.98, 0, 0, 0.2], rms_px: 0.4 },
+      mirror_ratio: 1.1,
+    },
+  };
+  expect(solveDetectionSample(ambiguous, [RAZE_CAM], [TAG_1], { x: 1, y: 2, headingDeg: 0 }).hasPose).toBe(false);
+  const notFound = { ...base, robot_pose: { valid: false, status: "calibrated", inlier_tags: 0 } };
+  expect(solveDetectionSample(notFound, [RAZE_CAM], [TAG_1], { x: 1, y: 2, headingDeg: 0 }).hasPose).toBe(true);
+});

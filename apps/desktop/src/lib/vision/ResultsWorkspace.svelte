@@ -102,6 +102,7 @@
     source: string | null;
     inliers: number | null;
     rmsPx: number | null;
+    disambiguated: boolean;
   };
 
   type LiveRunSummary = {
@@ -217,11 +218,16 @@
     // Robot pose summary
     let pose: LivePoseSummary | null = null;
     const rp = (s.robot_pose ?? s.field_to_robot ?? s.field_pose) as Record<string, unknown> | undefined;
+    // A pose the board did not call valid, and why: HeliOS's ambiguity floor (`refused`, `why`) or Eidos's mirror
+    // verdict (`status` "ambiguous", HeliOS 2026-12-11: its status is the reason when there is no `why`). A
+    // not-valid pose with any other status (the board found none) is no reason to show.
     const refused =
-      rp && typeof rp === "object" && rp.valid === false && typeof rp.refused === "string"
+      rp && typeof rp === "object" && rp.valid === false && (typeof rp.refused === "string" || rp.status === "ambiguous")
         ? typeof rp.why === "string" && rp.why.trim()
           ? rp.why.trim()
-          : rp.refused
+          : typeof rp.refused === "string"
+            ? rp.refused
+            : "ambiguous"
         : null;
     if (rp && typeof rp === "object" && rp.valid !== false) {
       const tr = extractVec3(rp.translation ?? rp);
@@ -247,6 +253,8 @@
                 ? rp.inlier_ids.length
                 : null,
           rmsPx: typeof rp.rms_px === "number" && Number.isFinite(rp.rms_px) ? Math.round(rp.rms_px * 100) / 100 : null,
+          // Eidos's mirror verdict on a valid pose: its mirrored solve was ruled out.
+          disambiguated: rp.mirror === "disambiguated",
         };
       }
     }
@@ -569,7 +577,7 @@
               {#if !detLive}
                 —
               {:else if livePose}
-                Yaw {livePose.headingDeg !== null ? `${livePose.headingDeg}°` : "—"} · {livePose.source ?? "—"}{livePose.rmsPx !== null ? ` · ${livePose.rmsPx}px RMS` : ""}
+                Yaw {livePose.headingDeg !== null ? `${livePose.headingDeg}°` : "—"} · {livePose.source ?? "—"}{livePose.rmsPx !== null ? ` · ${livePose.rmsPx}px RMS` : ""}{#if livePose.disambiguated}<span data-results-pose-disambiguated>&nbsp;· disambiguated</span>{/if}
               {:else if refusedPose}
                 <span data-results-pose-refused>{refusedPose}</span>
               {:else}

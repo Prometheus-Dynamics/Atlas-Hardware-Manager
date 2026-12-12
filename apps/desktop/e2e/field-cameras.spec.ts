@@ -250,3 +250,34 @@ test("a pose the board refused as ambiguous places no robot on the field, and Re
   await app.locator('[data-results-mode="field"]').click();
   await expect(status).toHaveText(/^X 3\.10m · Y 2\.40m/, SETTLE);
 });
+
+test("Eidos's mirror verdict: an ambiguous pose places no robot and Results says ambiguous; a disambiguated one says so", async ({ app, bridge }) => {
+  const field = await twoCameras(app, bridge);
+  const status = field.locator("[data-loc-status]");
+  await expect(status).toHaveText(/^X \d+\.\d+m/, SETTLE);
+  // As Eidos 023c328e's AprilTag JSON gives it, through HeliOS: not valid, `status` "ambiguous", both solves' numbers.
+  await bridge.call("sim.node", {
+    robot_pose: {
+      valid: false,
+      status: "ambiguous",
+      translation: [3.1, 2.4, 0],
+      quat: [1, 0, 0, 0],
+      inlier_tags: 1,
+      alternative: { translation: [3.4, 1.9, 0], quat: [0.98, 0, 0, 0.2], rms_px: 0.4 },
+      mirror_ratio: 1.1,
+    },
+  });
+  await expect(status).toHaveAttribute("data-loc-status", "standby", SETTLE);
+  await app.locator('[data-results-mode="detections"]').click();
+  const kpi = app.locator(".det-kpi").filter({ hasText: "Robot Pose" });
+  await expect(kpi.locator("b")).toHaveText("Not valid", SETTLE);
+  await expect(kpi.locator("[data-results-pose-refused]")).toHaveText("ambiguous");
+
+  // Its mirror ruled out: a valid pose, and the line says so.
+  await bridge.call("sim.node", { robot_pose: { valid: true, mirror: "disambiguated", translation: [3.1, 2.4, 0], quat: [1, 0, 0, 0], inlier_tags: 1 } });
+  await expect(kpi.locator("b")).toHaveText("X 3.10 · Y 2.40 m", SETTLE);
+  await expect(kpi.locator("[data-results-pose-disambiguated]")).toHaveText("· disambiguated");
+  // A pose the board found with no mirror verdict says nothing of it.
+  await bridge.call("sim.node", { robot_pose: { valid: true, translation: [3.1, 2.4, 0], quat: [1, 0, 0, 0], inlier_tags: 1 } });
+  await expect(kpi.locator("[data-results-pose-disambiguated]")).toHaveCount(0, SETTLE);
+});

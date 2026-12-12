@@ -292,8 +292,8 @@ const NO_CAM_COLOR_INT = 0x94a3b8;
 /**
  * Parses one live detection/pose payload from Raze (`eidos:export.apriltag_json`) or ESP32 (`helios-mcu`).
  * A pose the board reports (`robot_pose`) always wins. Tags solve a pose only through a camera with a known mount.
- * A pose the board refused (`valid` false with `refused`, e.g. an ambiguous one) places no robot: not its own numbers,
- * and not one solved here from the same tags.
+ * A pose the board refused (`valid` false with HeliOS's `refused`, or Eidos's `status` "ambiguous") places no robot:
+ * not its own numbers, and not one solved here from the same tags (it could be the same mirror).
  */
 export function solveDetectionSample(
   sample: Record<string, unknown>,
@@ -333,7 +333,10 @@ export function solveDetectionSample(
   } | null = null;
 
   const refused =
-    !!explicitRobot && typeof explicitRobot === "object" && explicitRobot.valid === false && typeof explicitRobot.refused === "string";
+    !!explicitRobot &&
+    typeof explicitRobot === "object" &&
+    explicitRobot.valid === false &&
+    (typeof explicitRobot.refused === "string" || explicitRobot.status === "ambiguous");
   if (explicitRobot && typeof explicitRobot === "object" && explicitRobot.valid !== false) {
     const tr = extractVec3(explicitRobot.translation ?? explicitRobot);
     if (tr) {
