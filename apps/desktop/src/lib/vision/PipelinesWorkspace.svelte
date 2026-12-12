@@ -50,6 +50,7 @@
   } from "./eidosCatalog";
   import { PATCH_APPLIES, besideNeighbours, boardGroup, codeSpans, documentValues, editedDocument, fitSetting, paramsFromEntry, refusalText, patchArg, readableKind, runGraph, runIsDocument, runSettings, settingInputs } from "./boardPipeline";
   import { camShown, camText } from "./camUnits";
+  import { npuStatus } from "../board/npuStatus";
 
   let {
     boardId,
@@ -3591,6 +3592,14 @@
       .filter((s): s is { key: string; label: string; us: number } => s.us !== null && s.us >= 0)
       .map((s) => ({ key: s.key, label: s.label, ms: s.us / 1000 }));
   });
+  // The board's NPU as Lemnos reports it, for an ML pipeline that may run on it (accelerator npu or auto): a chip
+  // whose runs fail stays Degraded with how it failed, so the pipeline never reads Ready over a failing NPU.
+  const mlAccelSetting = $derived(
+    String(activePipe.nodes.flatMap((n) => n.params).find((p) => p.key === "accelerator")?.value ?? liveMlPayload?.accelerator ?? "auto")
+      .trim()
+      .toLowerCase(),
+  );
+  const mlNpu = $derived(isSelectedMlPipe && mlAccelSetting !== "cpu" ? npuStatus(hardware) : null);
   const liveMlAccelLabel = $derived.by(() => {
     const lo = (liveMlPayload?.accelerator ?? "").trim().toLowerCase();
     if (!lo) return "";
@@ -5453,6 +5462,13 @@
                     {/if}
                     </div>
                     <!-- Always one line, so the box below never moves. -->
+                    {#if mlNpu}
+                      {@const tone = mlNpu.state === "ready" ? "ok" : mlNpu.state === "absent" || mlNpu.state === "held" ? "neu" : mlNpu.state === "failed" ? "err" : "warn"}
+                      <div class="ml-npu out-foot mono" data-ml-npu={mlNpu.state}>
+                        <span class="chip {tone}"><span class="dot {tone}"></span>NPU {mlNpu.word}</span>
+                        {#if mlNpu.reason}<span class="ell" data-ml-npu-reason>{mlNpu.reason}</span>{/if}
+                      </div>
+                    {/if}
                     {#if isSelectedMlPipe && (liveMlAccelLabel || liveMlTimingStages.length > 0)}
                       <div class="ml-meta-foot out-foot mono" data-ml-timing>
                         {#if liveMlAccelLabel}
@@ -7567,6 +7583,19 @@
     border-top: 1px solid var(--hairline);
     font-size: 10px;
     color: var(--fg-faint);
+  }
+  .ml-npu {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    padding-top: 6px;
+    border-top: 1px solid var(--hairline);
+    font-size: 10px;
+    color: var(--fg-faint);
+  }
+  .ml-npu .chip {
+    flex: none;
   }
   .ml-accel-tag {
     padding: 1px 5px;

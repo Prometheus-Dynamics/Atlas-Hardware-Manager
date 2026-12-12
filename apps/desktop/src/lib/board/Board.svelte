@@ -34,6 +34,7 @@
   import { clock, dayTime, eventTime, size, uptime } from "../ui/format";
   import { isHosted, nameOf, pageOf, reachedBy, stateOf } from "../devices/state";
   import { clockPeersOf, type ClockPeer } from "./clockPeers";
+  import { npuStatus } from "./npuStatus";
   import { tree } from "../devices/tree";
   import type { BoardCamera, BoardHealth, BoardReading, BoardView, Slot } from "./types";
 
@@ -343,6 +344,9 @@
   });
 
   const boardHealth = $derived(board?.health);
+  // The board's NPU (Lemnos's `npu/1` device): a warning on the Overview while it is not Ready (degraded, failed,
+  // retrying or held), with Lemnos's reason; nothing while Ready or when the board has none.
+  const boardNpu = $derived(npuStatus(board?.hardware ?? []));
   /** A held stream in a person's words: the device and Lemnos's reason, each. */
   function heldWords(health: BoardHealth): string {
     return (health.held ?? []).map((h) => (h.reason ? `${h.device} (${h.reason})` : h.device)).join(", ");
@@ -2105,6 +2109,12 @@
                   <span class="chip info" data-board-held>Held: {heldWords(boardHealth)}</span>
                 {/if}
               {/if}
+              {#if online && !stale && boardNpu.state !== "ready" && boardNpu.state !== "absent"}
+                {@const tone = boardNpu.state === "failed" ? "err" : boardNpu.state === "held" ? "info" : "warn"}
+                <span class="chip {tone} npu-warn" data-board-npu={boardNpu.state}>
+                  <span class="dot {tone}"></span><span class="ell">NPU {boardNpu.word}{boardNpu.reason ? ` · ${boardNpu.reason}` : ""}</span>
+                </span>
+              {/if}
               {#each clockPeers as peer (peer.node)}
                 <span class="chip {peer.inSync ? 'ok' : 'warn'}" data-clock-peer={peer.node} data-clock-state={peer.inSync ? "in-sync" : "drifting"}>
                   <span class="dot {peer.inSync ? 'ok' : 'warn'}"></span>Clock vs {peer.node}: {peer.inSync ? "In sync" : "Drifting"} · {peer.offset} ± {peer.sigma}{peer.method ? ` · ${peer.method}` : ""}
@@ -3221,6 +3231,11 @@
     .ws-sys-btn {
       max-width: 148px;
     }
+  }
+  /* Lemnos's reason can be long: the NPU warning keeps one line and the row's width. */
+  .npu-warn {
+    max-width: 100%;
+    min-width: 0;
   }
   .board-meta {
     display: flex;

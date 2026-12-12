@@ -786,6 +786,23 @@ pub const DEVICES: &[Spec] = &[
         status: Some(("ok", "")),
         items: &[],
     },
+    // A neural accelerator, as Lemnos lists one (`npu/1`, kind compute): running and healthy until a test gives it
+    // another health (a chip whose runs fail stays degraded with how it failed, Lemnos 63891fc0). No values: the sim
+    // runs nothing on it.
+    Spec {
+        id: "npu",
+        label: "",
+        bus: "usb",
+        address: None,
+        location: "",
+        kind: "compute",
+        state: Some(0),
+        reason: "",
+        contract: Some(("npu/1", "compute", 0x6e70)),
+        methods: &[],
+        status: Some(("ok", "")),
+        items: &[],
+    },
 ];
 
 /// Valid 1x1 teal PNG (68 bytes) for simulated camera preview frames.
