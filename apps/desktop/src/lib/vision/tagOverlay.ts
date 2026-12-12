@@ -163,33 +163,41 @@ export function parseDetectionsResponse(raw: unknown): { items: LiveDetection[];
   };
 }
 
+/** A tag label pill on the picture; `dy` is how far it stands from its own spot above its tag (0, or a row up or down
+ *  where it gave way to another label). */
+export type LabelSpot = { x: number; y: number; w: number; h: number; dy: number };
+
 /** Where each tag's label pill stands on the picture, by tag id: above its box, clamped into the picture, and moved
  *  clear of the pills placed before it (left to right) so that no label hides another. A pill that meets one is
- *  stacked above it, or below it where the top of the picture leaves no room. `k` is the overlay's scale. */
+ *  stacked above it, or below it where the top of the picture leaves no room. `k` is the overlay's scale.
+ *
+ *  `previous` is what this gave for the frame before. Each label keeps the row it had there while the kept rows still
+ *  clear each other and a new layout is not better by half a row: a live camera's corners move by fractions of a
+ *  pixel every frame, and two tags side by side would otherwise trade rows each time their order flips. */
 export function placeTagLabels(
   tags: readonly { id: number; box: { x: number; y: number; w: number; h: number }; text: string }[],
   vw: number,
   vh: number,
   k: number,
-): Map<number, { x: number; y: number; w: number; h: number }> {
+  previous?: ReadonlyMap<number, LabelSpot>,
+): Map<number, LabelSpot> {
   const gap = 2 * k;
   const edge = 4 * k;
-  const placed: { id: number; x: number; y: number; w: number; h: number }[] = [];
-  const meets = (a: { x: number; y: number; w: number; h: number }, b: typeof a) =>
-    a.x < b.x + b.w + gap && b.x < a.x + a.w + gap && a.y < b.y + b.h + gap && b.y < a.y + a.h + gap;
-  for (const tag of [...tags].sort((a, b) => a.box.x - b.box.x || a.box.y - b.box.y)) {
+  const h = 22 * k;
+  type Pill = LabelSpot & { id: number };
+  const meets = (a: Pill, b: Pill, room: number) =>
+    a.x < b.x + b.w + room && b.x < a.x + a.w + room && a.y < b.y + b.h + room && b.y < a.y + a.h + room;
+  const natural = (tag: (typeof tags)[number]): Pill => {
     const w = Math.max(66, tag.text.length * 9.2 + 16) * k;
-    const h = 22 * k;
-    const pill = {
-      id: tag.id,
-      x: Math.max(edge, Math.min(vw - w - edge, tag.box.x)),
-      y: Math.max(edge, tag.box.y - 26 * k),
-      w,
-      h,
-    };
+    return { id: tag.id, x: Math.max(edge, Math.min(vw - w - edge, tag.box.x)), y: Math.max(edge, tag.box.y - 26 * k), w, h, dy: 0 };
+  };
+  const placed: Pill[] = [];
+  for (const tag of [...tags].sort((a, b) => a.box.x - b.box.x || a.box.y - b.box.y)) {
+    const pill = natural(tag);
+    const home = pill.y;
     let down = false;
     for (let tries = 0; tries <= placed.length * 2; tries += 1) {
-      const hit = placed.find((other) => meets(pill, other));
+      const hit = placed.find((other) => meets(pill, other, gap));
       if (!hit) break;
       if (!down && hit.y - h - gap >= edge) {
         pill.y = hit.y - h - gap;
@@ -198,7 +206,21 @@ export function placeTagLabels(
         pill.y = Math.min(vh - h - edge, hit.y + hit.h + gap);
       }
     }
+    pill.dy = pill.y - home;
     placed.push(pill);
   }
-  return new Map(placed.map(({ id, ...at }) => [id, at]));
+  const answer = (pills: Pill[]) => new Map(pills.map(({ id, ...at }) => [id, at]));
+  // A new tag, or a picture drawn at another scale: nothing to keep.
+  if (!previous || !tags.every((tag) => previous.get(tag.id)?.h === h)) return answer(placed);
+  const kept = tags.map((tag) => {
+    const pill = natural(tag);
+    const home = pill.y;
+    pill.y = Math.max(edge, Math.min(vh - h - edge, home + previous.get(tag.id)!.dy));
+    pill.dy = pill.y - home;
+    return pill;
+  });
+  // Kept rows may come a pixel or two closer than a new layout would set them, never onto each other.
+  const clear = kept.every((a, i) => kept.every((b, j) => j <= i || !meets(a, b, 0)));
+  const offRow = (pills: Pill[]) => pills.reduce((sum, p) => sum + Math.abs(p.dy), 0);
+  return clear && offRow(placed) > offRow(kept) - 12 * k ? answer(kept) : answer(placed);
 }

@@ -1,7 +1,7 @@
 <script lang="ts">
   // The AprilTag boxes on a camera's picture (`tagOverlay.ts`): each tag's box or corners, and a pill above it with its
   // label and distance. Only subtle geometric marks on the video, never a card.
-  import { placeTagLabels, type LiveDetection } from "./tagOverlay";
+  import { placeTagLabels, type LabelSpot, type LiveDetection } from "./tagOverlay";
 
   let {
     detections,
@@ -14,15 +14,19 @@
   const k = $derived(vw / (compact ? 380 : 640));
   const textOf = (det: LiveDetection) =>
     det.distM !== null && det.distM > 0 ? `${det.label} · ${det.distM.toFixed(2)}m` : det.label;
-  // Each label clear of the others: two tags side by side never hide each other's label.
-  const pills = $derived(
-    placeTagLabels(
+  // Each label clear of the others: two tags side by side never hide each other's label. Each keeps its row from the
+  // frame before unless a new layout is clearly better, so labels hold still while the corners jitter.
+  let lastPills: ReadonlyMap<number, LabelSpot> | undefined;
+  const pills = $derived.by(() => {
+    lastPills = placeTagLabels(
       detections.flatMap((det) => (det.box ? [{ id: det.id, box: det.box, text: textOf(det) }] : [])),
       vw,
       vh,
       k,
-    ),
-  );
+      lastPills,
+    );
+    return lastPills;
+  });
 </script>
 
 <svg class="annot-svg" viewBox="0 0 {vw} {vh}" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
