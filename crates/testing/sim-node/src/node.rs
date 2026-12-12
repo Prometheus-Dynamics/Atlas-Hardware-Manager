@@ -55,6 +55,19 @@ const OFFERS: &[&str] = &["system.identity/1", "system.reboot/1", "system.slots/
 /// How often the node logic moves runs on and publishes readings.
 const TICK: Duration = Duration::from_millis(20);
 
+/// When the tick after one due at `last` counts from, the node having woken for it at `now`: a fixed cadence of
+/// [`TICK`], so a 50 Hz feed is 50 a second. Counting from each wake made every period 20 ms plus the wake's lateness,
+/// and under load the IMU's 50 Hz sweep read 48 (gate 2026-12-12). A wake more than a tick late starts afresh from
+/// `now` instead of bursting the ticks it missed.
+fn next_tick(last: Instant, now: Instant) -> Instant {
+    let next = last + TICK;
+    if now.saturating_duration_since(next) >= TICK {
+        now
+    } else {
+        next
+    }
+}
+
 /// The comm core's heartbeat: Orion's default, a session is asked to ping every two seconds.
 const HEARTBEAT_MS: u32 = 2_000;
 /// How long a session may go unheard before the comm core drops it. Orion's default is three
@@ -1340,7 +1353,7 @@ impl Node {
                 Err(()) => break,
             }
             if last_tick.elapsed() >= TICK {
-                last_tick = Instant::now();
+                last_tick = next_tick(last_tick, Instant::now());
                 self.tick();
             }
         }
@@ -2185,4 +2198,24 @@ fn forward(
         sent += read as u64;
     }
     let _ = to.shutdown(Shutdown::Write);
+}
+
+#[cfg(test)]
+mod tick_tests {
+    use super::{TICK, next_tick};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn ticks_keep_their_cadence_when_woken_late() {
+        let t0 = Instant::now();
+        // Woken 0.9 ms late, as under load: the next tick still counts from t0 + 20 ms, so 50 ticks take 1 s.
+        let mut last = t0;
+        for n in 1..=50u32 {
+            last = next_tick(last, t0 + TICK * n + Duration::from_micros(900));
+        }
+        assert_eq!(last, t0 + Duration::from_secs(1));
+        // A stall longer than a tick starts afresh, no burst of missed ticks.
+        let woke = t0 + TICK * 4;
+        assert_eq!(next_tick(t0, woke), woke);
+    }
 }
