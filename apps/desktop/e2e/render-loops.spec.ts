@@ -55,19 +55,28 @@ async function orbit(app: Page, canvas: Locator) {
         requestAnimationFrame(tick);
       }),
   );
-  const draws = () => canvas.evaluate((c) => (c as unknown as { __draws?: number }).__draws ?? 0);
+  // The view's draws and the page's frames so far, read at one moment: each window's draws are bounded by the frames
+  // shown in that same window (a frame rate read before the drag, on a loaded machine, was 16 against 30 in it).
+  const draws = () =>
+    canvas.evaluate((c) => [
+      (c as unknown as { __draws?: number }).__draws ?? 0,
+      (window as unknown as { __frames: number }).__frames,
+    ] as [number, number]);
   const rafs = () => app.evaluate(() => (window as unknown as { __rafs: number }).__rafs);
   const rafsBefore = await rafs();
   const rafsAt = Date.now();
   await app.evaluate(() => {
-    const w = window as unknown as { __ft: number[]; __ftOn: boolean };
+    const w = window as unknown as { __ft: number[]; __ftOn: boolean; __frames: number; __framesOn: boolean };
     w.__ft = [];
     w.__ftOn = true;
+    w.__frames = 0;
+    w.__framesOn = true;
     let last = 0;
     const tick = (t: number) => {
-      if (last) w.__ft.push(t - last);
+      w.__frames += 1;
+      if (w.__ftOn && last) w.__ft.push(t - last);
       last = t;
-      if (w.__ftOn) requestAnimationFrame(tick);
+      if (w.__framesOn) requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
   });
@@ -76,7 +85,7 @@ async function orbit(app: Page, canvas: Locator) {
   const cy = box.y + box.height / 2;
   await app.mouse.move(cx, cy);
   await app.mouse.down();
-  const marks: [number, number][] = [[Date.now(), await draws()]];
+  const marks: [number, [number, number]][] = [[Date.now(), await draws()]];
   // A drag of 120 moves or 4 s, whichever ends first: each move waits for the page to take it, so where the view is
   // drawn in software (a CI runner: the field view at well under a frame a second) a set count of moves ran past
   // the test's time (ddff70cc, CI).
@@ -100,24 +109,26 @@ async function orbit(app: Page, canvas: Locator) {
   });
   await app.waitForTimeout(1000);
   marks.push([Date.now(), await draws()]);
-  const rates = marks.slice(1).map(([t, d], i) => ((d - marks[i]![1]) * 1000) / (t - marks[i]![0]));
+  await app.evaluate(() => ((window as unknown as { __framesOn: boolean }).__framesOn = false));
+  const rates = marks.slice(1).map(([t, [d]], i) => ((d - marks[i]![1][0]) * 1000) / (t - marks[i]![0]));
+  const frames = marks.slice(1).map(([t, [, f]], i) => ((f - marks[i]![1][1]) * 1000) / (t - marks[i]![0]));
   const requests = ((await rafs()) - rafsBefore) * 1000 / (Date.now() - rafsAt);
   const sorted = [...ft].sort((a, b) => a - b);
   const median = sorted[Math.floor(sorted.length / 2)] ?? 0;
   const p95 = sorted[Math.floor(sorted.length * 0.95)] ?? 0;
-  console.log(`ORBIT fps ${fps.toFixed(1)} draws/s ${rates.map((r) => r.toFixed(0)).join(" / ")} frame requests/s ${requests.toFixed(0)} frame median ${median.toFixed(1)} p95 ${p95.toFixed(1)}`);
-  return { fps, rates, requests };
+  console.log(`ORBIT fps ${fps.toFixed(1)} draws/s ${rates.map((r) => r.toFixed(0)).join(" / ")} frames/s ${frames.map((r) => r.toFixed(0)).join(" / ")} frame requests/s ${requests.toFixed(0)} frame median ${median.toFixed(1)} p95 ${p95.toFixed(1)}`);
+  return { fps, rates, frames, requests };
 }
 
-function expectOneDrawAFrame({ fps, rates, requests }: { fps: number; rates: number[]; requests: number }) {
-  const bound = fps * 1.1 + 5;
+function expectOneDrawAFrame({ fps, rates, frames, requests }: { fps: number; rates: number[]; frames: number[]; requests: number }) {
   // Every loop on the page asks once a frame (the board page has a few, its charts too): a loop that is doubled
   // after every pass asks thousands of times a second, though a frame cap keeps its draws down (the field view at
   // c95a49f1: 60 draws and 9,216 requests a second).
   expect(requests, `${requests.toFixed(0)} frame requests a second at ${fps.toFixed(0)} frames/s`).toBeLessThanOrEqual(fps * 10);
   expect(rates[0], "the view drew while it was dragged").toBeGreaterThan(0);
   for (const [at, rate] of rates.entries()) {
-    expect(rate, `${["first second of the drag", "second second of the drag", "the second after release"][at]}: ${rate.toFixed(0)} draws/s at ${fps.toFixed(0)} frames/s`).toBeLessThanOrEqual(bound);
+    const shown = frames[at]!;
+    expect(rate, `${["first second of the drag", "second second of the drag", "the second after release"][at]}: ${rate.toFixed(0)} draws/s at ${shown.toFixed(0)} frames/s`).toBeLessThanOrEqual(shown * 1.1 + 5);
   }
 }
 

@@ -164,16 +164,22 @@ export function parseDetectionsResponse(raw: unknown): { items: LiveDetection[];
 }
 
 /** A tag label pill on the picture; `dy` is how far it stands from its own spot above its tag (0, or a row up or down
- *  where it gave way to another label). */
-export type LabelSpot = { x: number; y: number; w: number; h: number; dy: number };
+ *  where it gave way to another label); `held` is how many frames its row has been kept since the labels were last laid
+ *  out afresh. */
+export type LabelSpot = { x: number; y: number; w: number; h: number; dy: number; held: number };
+
+/** At most this many frames go by between fresh layouts while the kept rows hold, to catch a better one. */
+const RELAYOUT_EVERY = 30;
 
 /** Where each tag's label pill stands on the picture, by tag id: above its box, clamped into the picture, and moved
  *  clear of the pills placed before it (left to right) so that no label hides another. A pill that meets one is
  *  stacked above it, or below it where the top of the picture leaves no room. `k` is the overlay's scale.
  *
  *  `previous` is what this gave for the frame before. Each label keeps the row it had there while the kept rows still
- *  clear each other and a new layout is not better by half a row: a live camera's corners move by fractions of a
- *  pixel every frame, and two tags side by side would otherwise trade rows each time their order flips. */
+ *  clear each other: a live camera's corners move by fractions of a pixel every frame, and two tags side by side would
+ *  otherwise trade rows each time their order flips. The labels are laid out afresh on a new tag, a new scale, a clash,
+ *  a label whose own spot has come free, or every RELAYOUT_EVERY frames; the fresh layout replaces the kept rows only
+ *  when it is better by half a row. */
 export function placeTagLabels(
   tags: readonly { id: number; box: { x: number; y: number; w: number; h: number }; text: string }[],
   vw: number,
@@ -184,43 +190,84 @@ export function placeTagLabels(
   const gap = 2 * k;
   const edge = 4 * k;
   const h = 22 * k;
-  type Pill = LabelSpot & { id: number };
-  const meets = (a: Pill, b: Pill, room: number) =>
-    a.x < b.x + b.w + room && b.x < a.x + a.w + room && a.y < b.y + b.h + room && b.y < a.y + a.h + room;
-  const natural = (tag: (typeof tags)[number]): Pill => {
-    const w = Math.max(66, tag.text.length * 9.2 + 16) * k;
-    return { id: tag.id, x: Math.max(edge, Math.min(vw - w - edge, tag.box.x)), y: Math.max(edge, tag.box.y - 26 * k), w, h, dy: 0 };
-  };
-  const placed: Pill[] = [];
-  for (const tag of [...tags].sort((a, b) => a.box.x - b.box.x || a.box.y - b.box.y)) {
-    const pill = natural(tag);
-    const home = pill.y;
-    let down = false;
-    for (let tries = 0; tries <= placed.length * 2; tries += 1) {
-      const hit = placed.find((other) => meets(pill, other, gap));
-      if (!hit) break;
-      if (!down && hit.y - h - gap >= edge) {
-        pill.y = hit.y - h - gap;
-      } else {
-        down = true;
-        pill.y = Math.min(vh - h - edge, hit.y + hit.h + gap);
+  const n = tags.length;
+  const meets = (ax: number, ay: number, aw: number, b: LabelSpot, room: number) =>
+    ax < b.x + b.w + room && b.x < ax + aw + room && ay < b.y + b.h + room && b.y < ay + h + room;
+  const width = (text: string) => Math.max(66, text.length * 9.2 + 16) * k;
+  const homeX = (x: number, w: number) => Math.max(edge, Math.min(vw - w - edge, x));
+  const homeY = (y: number) => Math.max(edge, y - 26 * k);
+
+  const fresh = (): LabelSpot[] => {
+    const order = tags.map((_, i) => i).sort((a, b) => tags[a]!.box.x - tags[b]!.box.x || tags[a]!.box.y - tags[b]!.box.y);
+    const out = new Array<LabelSpot>(n);
+    const placed: LabelSpot[] = [];
+    for (const i of order) {
+      const tag = tags[i]!;
+      const w = width(tag.text);
+      const home = homeY(tag.box.y);
+      const pill: LabelSpot = { x: homeX(tag.box.x, w), y: home, w, h, dy: 0, held: 0 };
+      let down = false;
+      for (let tries = 0; tries <= placed.length * 2; tries += 1) {
+        const hit = placed.find((other) => meets(pill.x, pill.y, w, other, gap));
+        if (!hit) break;
+        if (!down && hit.y - h - gap >= edge) {
+          pill.y = hit.y - h - gap;
+        } else {
+          down = true;
+          pill.y = Math.min(vh - h - edge, hit.y + hit.h + gap);
+        }
       }
+      pill.dy = pill.y - home;
+      placed.push(pill);
+      out[i] = pill;
     }
-    pill.dy = pill.y - home;
-    placed.push(pill);
-  }
-  const answer = (pills: Pill[]) => new Map(pills.map(({ id, ...at }) => [id, at]));
+    return out;
+  };
+  const answer = (pills: LabelSpot[]) => {
+    const map = new Map<number, LabelSpot>();
+    for (let i = 0; i < n; i += 1) map.set(tags[i]!.id, pills[i]!);
+    return map;
+  };
+
   // A new tag, or a picture drawn at another scale: nothing to keep.
-  if (!previous || !tags.every((tag) => previous.get(tag.id)?.h === h)) return answer(placed);
-  const kept = tags.map((tag) => {
-    const pill = natural(tag);
-    const home = pill.y;
-    pill.y = Math.max(edge, Math.min(vh - h - edge, home + previous.get(tag.id)!.dy));
-    pill.dy = pill.y - home;
-    return pill;
-  });
-  // Kept rows may come a pixel or two closer than a new layout would set them, never onto each other.
-  const clear = kept.every((a, i) => kept.every((b, j) => j <= i || !meets(a, b, 0)));
-  const offRow = (pills: Pill[]) => pills.reduce((sum, p) => sum + Math.abs(p.dy), 0);
-  return clear && offRow(placed) > offRow(kept) - 12 * k ? answer(kept) : answer(placed);
+  if (!previous) return answer(fresh());
+  const kept = new Array<LabelSpot>(n);
+  let held = 0;
+  for (let i = 0; i < n; i += 1) {
+    const tag = tags[i]!;
+    const before = previous.get(tag.id);
+    if (!before || before.h !== h) return answer(fresh());
+    const w = width(tag.text);
+    const home = homeY(tag.box.y);
+    const y = Math.max(edge, Math.min(vh - h - edge, home + before.dy));
+    kept[i] = { x: homeX(tag.box.x, w), y, w, h, dy: y - home, held: before.held + 1 };
+    held = Math.max(held, before.held + 1);
+  }
+  // Kept rows may come a pixel or two closer than a fresh layout would set them, never onto each other.
+  for (let i = 0; i < n; i += 1) {
+    const a = kept[i]!;
+    for (let j = i + 1; j < n; j += 1) if (meets(a.x, a.y, a.w, kept[j]!, 0)) return answer(fresh());
+  }
+  // A fresh layout can be better only where a label stands off its own spot, and at once only where that spot has come
+  // free (its tag moved away); else every RELAYOUT_EVERY frames.
+  let free = held >= RELAYOUT_EVERY;
+  for (let i = 0; i < n && !free; i += 1) {
+    const a = kept[i]!;
+    if (a.dy === 0) continue;
+    const y = a.y - a.dy;
+    free = kept.every((b, j) => j === i || !meets(a.x, y, a.w, b, gap));
+  }
+  if (!free) return answer(kept);
+  const placed = fresh();
+  let offFresh = 0;
+  let offKept = 0;
+  for (let i = 0; i < n; i += 1) {
+    offFresh += Math.abs(placed[i]!.dy);
+    offKept += Math.abs(kept[i]!.dy);
+  }
+  if (offFresh > offKept - 12 * k) {
+    for (const pill of kept) pill.held = 0;
+    return answer(kept);
+  }
+  return answer(placed);
 }
