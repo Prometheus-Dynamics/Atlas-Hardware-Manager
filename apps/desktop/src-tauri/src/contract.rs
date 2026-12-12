@@ -432,6 +432,11 @@ pub const READS: &[(&str, &[&str])] = &[
         ],
     ),
     ("board.pipeline.catalog", &["nodes", "next"]),
+    // The Overview's clock chips: each peer's offset, its sigma, and the method in use (none fresh: drifting).
+    (
+        "board.clock.peers",
+        &["node", "offset_ns", "sigma_ns", "using"],
+    ),
     ("board.pipeline.activate", &[]),
     ("board.pipeline.stop", &[]),
     ("board.pipeline.patch", &[]),

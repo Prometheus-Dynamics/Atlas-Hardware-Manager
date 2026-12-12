@@ -3606,6 +3606,16 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 .await
                 .map_err(CallError)
         }
+        // This board's clock against each peer it hears (HeliOS docs/two-board-sync.md): the Overview asks it once a
+        // second while it is open, so it leaves no breadcrumb each time.
+        "board.clock.peers" => {
+            let OnBoard { id } = args(name, arguments.clone())?;
+            let target = target(core, &id)?;
+            let handle = connected(core, &target)?;
+            crate::helios::call(&handle, &id, name, &arguments)
+                .await
+                .map_err(CallError)
+        }
         "board.live.watch" => crate::board_live::call(core, name, arguments),
         _ if name.starts_with("board.files.") => {
             crate::board_files::call(core, name, arguments).await

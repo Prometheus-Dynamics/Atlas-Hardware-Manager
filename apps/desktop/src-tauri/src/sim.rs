@@ -1708,6 +1708,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 /// The robot pose the tag pipeline gives, as the tag graph solves it (`{valid, ambiguity,
                 /// translation, quat, ...}`); HeliOS's ambiguity floor applies (atlas-sim-node `helios::refuse_ambiguous`).
                 robot_pose: Option<serde_json::Value>,
+                /// The boards the board's clock hears, as `board.clock.peers` answers them (`[{node, at_ns, offset_ns,
+                /// sigma_ns, drift_ppb, drift_sigma_ppb, using, methods}]`); none by default.
+                clock_peers: Option<Vec<serde_json::Value>>,
                 /// How the simulated board takes a pipeline start or stop: `none`, `refuse` (refused with a reason)
                 /// or `silent` (never answered) (atlas-sim-node `helios::PipelineFault`).
                 pipeline_fault: Option<String>,
@@ -1870,6 +1873,10 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                             });
                             node.set_camera_tags(&seen.camera, tags)
                         })
+                    });
+                    let helios = helios.and_then(|()| {
+                        hook.clock_peers
+                            .map_or(Ok(()), |peers| node.set_clock_peers(peers))
                     });
                     let helios = helios.and_then(|()| {
                         hook.robot_pose

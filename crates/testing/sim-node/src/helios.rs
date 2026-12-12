@@ -58,7 +58,7 @@ use serde_json::{Value, json};
 /// The program name it connects as (a board's is `helios-api`).
 pub const PROGRAM: &str = "helios-api";
 /// The calls it offers.
-pub const CALLS: [&str; 63] = [
+pub const CALLS: [&str; 64] = [
     "board.journal",
     "board.journal.units",
     "board.software.restart",
@@ -124,6 +124,7 @@ pub const CALLS: [&str; 63] = [
     "addon.nt4.set",
     "board.diagnostics.capture",
     "board.diagnostics.fetch",
+    "board.clock.peers",
 ];
 /// The stream a simulated calibration session reads, and its frame size (the simulated camera's).
 pub const CALIBRATION_STREAM: &str = crate::calibration::STREAM;
@@ -302,7 +303,8 @@ pub struct PlacedTag {
     pub quat: [f64; 4],
 }
 
-/// What the simulated cameras see.
+/// What the simulated board takes from a test: what its cameras see, the robot pose solved from it, and the boards
+/// its clock hears.
 #[derive(Debug, Clone)]
 struct InView {
     /// The first tag's id and how far ahead of the camera it is, in metres.
@@ -312,6 +314,9 @@ struct InView {
     /// The robot pose the tag graph solves from what it sees, as a test gives it (the sim solves none of its own);
     /// it goes out through HeliOS's ambiguity floor ([`refuse_ambiguous`]).
     robot_pose: Option<Value>,
+    /// `board.clock.peers`' answer, as a test gives it: none by default (the board hears no peer), so the sim makes
+    /// up no offset.
+    clock_peers: Vec<Value>,
 }
 
 impl Default for InView {
@@ -320,6 +325,7 @@ impl Default for InView {
             tag_at: TAG_AT,
             cameras: BTreeMap::new(),
             robot_pose: None,
+            clock_peers: Vec::new(),
         }
     }
 }
@@ -1550,6 +1556,7 @@ impl Journal {
                 self.leds.call(name, &args, !self.active_runs.is_empty())
             }
             "board.journal" => self.read(&args),
+            "board.clock.peers" => Ok(json!(self.in_view.clock_peers)),
             "board.journal.units" => Ok(self.units()),
             "board.software.restart" => {
                 self.lines.push(Line {
@@ -1888,6 +1895,14 @@ impl SimHelios {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .robot_pose = pose;
+    }
+
+    /// Sets `board.clock.peers`' answer: each peer as helios-api gives it (`clock_peer`).
+    pub fn set_clock_peers(&self, peers: Vec<Value>) {
+        self.in_view
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clock_peers = peers;
     }
 
     /// Puts a calibration target in view of the simulated camera, or takes it away.
@@ -2674,6 +2689,23 @@ mod tests {
         assert_eq!(refuse_ambiguous(pose(0.39)), pose(0.39));
         let invalid = json!({ "valid": false, "ambiguity": 0.9 });
         assert_eq!(refuse_ambiguous(invalid.clone()), invalid);
+    }
+
+    /// `board.clock.peers` hears no peer until a test gives one, and gives each as helios-api's `clock_peer`.
+    #[test]
+    fn the_clock_hears_no_peer_until_one_is_given() {
+        let api = board_api();
+        let mut journal = Journal::new();
+        assert_eq!(journal.answer("board.clock.peers", b"").unwrap(), json!([]));
+        let peer = json!({
+            "node": "raze-b", "at_ns": 5_000_000_000_u64, "offset_ns": 12_400.0, "sigma_ns": 800.0,
+            "drift_ppb": 3.1, "drift_sigma_ppb": 0.4, "using": "orion_exchange",
+            "methods": [{ "method": "orion_exchange", "accepted": 40, "refused": 2 }]
+        });
+        journal.in_view.clock_peers = vec![peer.clone()];
+        let answer = journal.answer("board.clock.peers", b"").unwrap();
+        assert_eq!(answer, json!([peer]));
+        assert_fits(&api, "clock_peer", &answer[0]);
     }
 
     /// The live topics and `calibration.view` give helios-api's shapes (HeliOS aad1ad1b): a tag result stamped with

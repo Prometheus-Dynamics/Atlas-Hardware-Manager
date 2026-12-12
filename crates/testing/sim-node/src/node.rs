@@ -776,6 +776,18 @@ impl SimNode {
         Ok(())
     }
 
+    /// Sets the peers the board's clock hears (see [`crate::helios::SimHelios::set_clock_peers`]).
+    ///
+    /// # Errors
+    ///
+    /// When no simulated helios-api runs.
+    pub fn set_clock_peers(&self, peers: Vec<serde_json::Value>) -> Result<(), String> {
+        let helios = lock(&self.helios);
+        let helios = helios.as_ref().ok_or("no simulated helios-api runs")?;
+        helios.set_clock_peers(peers);
+        Ok(())
+    }
+
     /// Sets the robot pose the tag pipeline gives (see [`crate::helios::SimHelios::set_robot_pose`]).
     ///
     /// # Errors

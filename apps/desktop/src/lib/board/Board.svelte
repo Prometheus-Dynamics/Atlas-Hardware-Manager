@@ -33,6 +33,7 @@
   import { go, goInPlace, route } from "../stores/route.svelte";
   import { clock, dayTime, eventTime, size, uptime } from "../ui/format";
   import { isHosted, nameOf, pageOf, reachedBy, stateOf } from "../devices/state";
+  import { clockPeersOf, type ClockPeer } from "./clockPeers";
   import { tree } from "../devices/tree";
   import type { BoardCamera, BoardHealth, BoardReading, BoardView, Slot } from "./types";
 
@@ -875,6 +876,43 @@
   // state is taken before a restart clears it.
   const captureOffered = $derived(online && heliosCalls.includes("board.diagnostics.capture"));
   const addonsOffered = $derived(heliosCalls.includes("addon.list"));
+  // This board's clock against each peer it hears (board.clock.peers, HeliOS docs/two-board-sync.md), read once a
+  // second while the Overview is open. In sync while the board leans on a fresh method (`using`); with none fresh, its
+  // offset is carried by the drift estimate alone: drifting (HeliOS 2026-12-11).
+  const clockOffered = $derived(online && heliosCalls.includes("board.clock.peers"));
+  let clockPeers = $state<ClockPeer[]>([]);
+  $effect(() => {
+    const targetId = id;
+    if (!clockOffered || workspace !== "overview" || !targetId) {
+      clockPeers = [];
+      return;
+    }
+    let live = true;
+    let asking = false;
+    let failed = "";
+    const read = async () => {
+      if (asking) return;
+      asking = true;
+      try {
+        const raw = await call<unknown>("board.clock.peers", { id: targetId });
+        if (live) clockPeers = clockPeersOf(raw);
+        failed = "";
+      } catch (error) {
+        if (live) clockPeers = [];
+        // Logged once per new error, not once a second.
+        if (String(error) !== failed) logUiError("board.clock.peers", error);
+        failed = String(error);
+      } finally {
+        asking = false;
+      }
+    };
+    void read();
+    const timer = window.setInterval(() => void read(), 1000);
+    return () => {
+      live = false;
+      window.clearInterval(timer);
+    };
+  });
   // Who drives the LED ring: the running add-on holding the `led-ring` hardware claim (HeliOS docs/addons.md 4.5),
   // from the board's add-on list (read when the Hardware page opens, then its `addons` topic). Atlas names no
   // add-on: the holder's title is the board's.
@@ -2067,6 +2105,11 @@
                   <span class="chip info" data-board-held>Held: {heldWords(boardHealth)}</span>
                 {/if}
               {/if}
+              {#each clockPeers as peer (peer.node)}
+                <span class="chip {peer.inSync ? 'ok' : 'warn'}" data-clock-peer={peer.node} data-clock-state={peer.inSync ? "in-sync" : "drifting"}>
+                  <span class="dot {peer.inSync ? 'ok' : 'warn'}"></span>Clock vs {peer.node}: {peer.inSync ? "In sync" : "Drifting"} · {peer.offset} ± {peer.sigma}{peer.method ? ` · ${peer.method}` : ""}
+                </span>
+              {/each}
               {#if runningSlot}
                 <span class="chip neu hide-narrow">{slotName(runningSlot.id, true)}</span>
               {/if}
