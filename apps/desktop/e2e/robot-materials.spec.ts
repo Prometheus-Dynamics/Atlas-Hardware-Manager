@@ -6,6 +6,7 @@
 // inside a clear shell (alpha 0.25), and a block of CAD's light grey (Jack's frame: what made the hopper read as a
 // solid white box), each seen in Calibration's mount view and judged by their pixels.
 import { DEMO, SETTLE, demoSettled, expect, test } from "./bridge";
+import { countScreenDraws, drawnAtRest, screenDraws } from "./frames";
 
 type Box = { min: number[]; max: number[]; rgb?: [number, number, number]; material?: number };
 
@@ -84,16 +85,21 @@ test("a robot model's own colours read, and its see-through parts are seen throu
   const calib = app.locator('[data-workspace="calibration"]');
   await calib.locator("[data-calib-flow]").getByRole("tab", { name: /Mount/ }).click();
   const host = calib.locator(".three-host");
+  const canvas = host.locator("canvas");
+  await countScreenDraws(app);
 
-  /** The view's pixels: how many are the block's green, and how many are blown out to near-white. */
+  /** Sends `glb_b64` as the robot model, and reads the view's pixels once it is drawn and still: how many are the
+   * block's green, and how many are blown out to near-white. */
   let drawn = "";
-  const look = async () => {
+  const look = async (glb_b64: string) => {
+    const since = await screenDraws(canvas);
+    await bridge.call("robot_model.put", { name: "look", glb_b64 });
     await expect.poll(async () => {
       const now = (await host.getAttribute("data-robot-model")) ?? "";
       return now.startsWith("look#") && now !== drawn ? now : "";
     }, SETTLE).not.toBe("");
     drawn = (await host.getAttribute("data-robot-model"))!;
-    await app.waitForTimeout(1500);
+    await drawnAtRest(app, canvas, since);
     const png = (await host.screenshot()).toString("base64");
     return app.evaluate(async (b64) => {
       const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
@@ -114,15 +120,13 @@ test("a robot model's own colours read, and its see-through parts are seen throu
     }, png);
   };
 
-  await bridge.call("robot_model.put", { name: "look", glb_b64: boxesGlb([GREEN], []) });
-  const plain = await look();
+  const plain = await look(boxesGlb([GREEN], []));
   console.log("plain", plain);
   // The block reads green: thousands of its pixels, and nothing blown out to white.
   expect(plain.green).toBeGreaterThan(plain.all * 0.01);
   expect(plain.white).toBeLessThan(plain.all * 0.002);
 
-  await bridge.call("robot_model.put", { name: "look", glb_b64: boxesGlb([GREEN, SHELL], [POLYCARBONATE]) });
-  const shelled = await look();
+  const shelled = await look(boxesGlb([GREEN, SHELL], [POLYCARBONATE]));
   console.log("shelled", shelled);
   // Seen through the clear shell, the block still reads green; an opaque shell would hide it entirely.
   expect(shelled.green).toBeGreaterThan(plain.green * 0.4);
@@ -131,8 +135,7 @@ test("a robot model's own colours read, and its see-through parts are seen throu
   // CAD's light grey (an uncoloured aluminium part) reads as grey metal, not blown out to white: the block covers
   // about a fifth of the view; drawn as paint under the studio's light it was 15% near-white, as metal under 2%
   // (the top's sheen).
-  await bridge.call("robot_model.put", { name: "look", glb_b64: boxesGlb([GREY], []) });
-  const grey = await look();
+  const grey = await look(boxesGlb([GREY], []));
   console.log("grey", grey);
   expect(grey.white).toBeLessThan(grey.all * 0.04);
   await bridge.call("robot_model.clear", {});

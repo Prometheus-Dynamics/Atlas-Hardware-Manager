@@ -4,6 +4,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEMO, SETTLE, demoSettled, expect, test } from "./bridge";
+import { countScreenDraws, drawnAtRest } from "./frames";
 import { facingOf, mountFacing, parseCadCameras } from "../src/lib/vision/cadCameras";
 import { mountTransform } from "../src/lib/vision/calibrationMath";
 import { parseLook } from "../src/lib/led/ledLook";
@@ -209,6 +210,7 @@ test("the mount view opens at the marked board's face, ring lit and clear of the
   });
   const front = parseCadCameras(cameras).find((c) => c.name === "Camera Case Front")!.mount;
   await bridge.call("board.camera.mount.set", { id, camera: "lemnos:cam0", transform: mountTransform(front) });
+  await countScreenDraws(app);
   await app.locator("aside.side").getByText(DEMO.running.name, { exact: true }).click();
   await app.locator('[data-ws="calibration"]').click();
   const calib = app.locator('[data-workspace="calibration"]');
@@ -217,7 +219,8 @@ test("the mount view opens at the marked board's face, ring lit and clear of the
   await expect(host).toHaveAttribute("data-robot-model", /^three#/, SETTLE);
   await expect(host).toHaveAttribute("data-cad-parts", "Camera Case Front,Camera Case Left,Camera Case Back", SETTLE);
   await expect(host).toHaveAttribute("data-marked-at", /\d/, SETTLE);
-  await app.waitForTimeout(1500);
+  // Judged once the view has eased to the board's face and stopped: the mark and the picture are of one frame.
+  await drawnAtRest(app, host.locator("canvas"), 0);
 
   // The pixels round the marked board: its ring's red, and the gizmo's pure axis colours.
   const [x, y, r] = (await host.getAttribute("data-marked-at"))!.split(",").map(Number) as [number, number, number];

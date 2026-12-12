@@ -32,7 +32,7 @@ test("the chart box is drawn only once a box is started: an opened page shows th
   await app.mouse.up();
   await expect(box).toHaveCount(1);
   // The chart's grid inside it (a vertical line has no width, so it is counted, not asked whether it shows).
-  expect(await box.locator("line").count()).toBeGreaterThan(0);
+  await expect.poll(() => box.locator("line").count(), SETTLE).toBeGreaterThan(0);
   await expect(box.locator("polygon")).toBeVisible();
   await expect(app.locator("[data-roi-corner]")).toHaveCount(4);
 

@@ -32,8 +32,7 @@ function collectTextFiles(dir: string, skipDirs: Set<string>, skipFiles: Set<str
 
 async function expectAllImagesLoaded(container: Locator) {
   const imgs = container.locator("img");
-  const count = await imgs.count();
-  expect(count).toBeGreaterThan(0);
+  await expect.poll(() => imgs.count(), SETTLE).toBeGreaterThan(0);
   await expect
     .poll(async () => {
       return await container.evaluate((el) => {
@@ -329,16 +328,16 @@ test("Tools -> Docs mounts directly with 1 hierarchical collapsible tree (6 sect
   // Verify 4-side Raze port renders (left BOOT+USB-A, right 100 Mbps RJ45, top Locking USB-C, bottom 2.5-36 V DC+Aux) + inner/outer mounting callouts
   await docs.locator('.pd-sidebar [data-nav-page="raze-ports-wiring"]').click();
   await expectAllImagesLoaded(docs.locator(".pd-article"));
-  expect(await docs.locator(".pd-callout-svg").count()).toBeGreaterThanOrEqual(4);
+  await expect.poll(() => docs.locator(".pd-callout-svg").count(), SETTLE).toBeGreaterThanOrEqual(4);
   await expect(docs.locator(".pd-article")).toContainText("Physical BOOT Button");
   await expect(docs.locator(".pd-article")).toContainText("2.5–36 V DC Power Input");
   await expect(docs.locator(".pd-article")).toContainText("100 Mbps Ethernet + Passive PoE");
 
   await docs.locator('.pd-sidebar [data-nav-page="raze-mounting"]').click();
   await expectAllImagesLoaded(docs.locator(".pd-article"));
-  expect(await docs.locator(".pd-callout-svg").count()).toBeGreaterThanOrEqual(1);
-  expect(await docs.locator(".pd-co-ok").count()).toBeGreaterThanOrEqual(1);
-  expect(await docs.locator(".pd-co-warn").count()).toBeGreaterThanOrEqual(1);
+  await expect.poll(() => docs.locator(".pd-callout-svg").count(), SETTLE).toBeGreaterThanOrEqual(1);
+  await expect.poll(() => docs.locator(".pd-co-ok").count(), SETTLE).toBeGreaterThanOrEqual(1);
+  await expect.poll(() => docs.locator(".pd-co-warn").count(), SETTLE).toBeGreaterThanOrEqual(1);
   await expect(docs.locator(".pd-article")).toContainText("#10-32");
   await expect(docs.locator(".pd-article")).toContainText("38.5 × 23.5 mm");
   await expect(docs.locator(".pd-article")).toContainText("DO NOT REMOVE");
@@ -375,7 +374,7 @@ test("Tools -> Docs mounts directly with 1 hierarchical collapsible tree (6 sect
 
   // PDLib SDK -> syntax highlighting tokens + multi-language tabs + zero code overflow
   await docs.locator('.pd-sidebar [data-nav-page="pdlib-cookbook-pose"]').click();
-  expect(await docs.locator(".pd-code-block code span.tok-kw").count()).toBeGreaterThan(3);
+  await expect.poll(() => docs.locator(".pd-code-block code span.tok-kw").count(), SETTLE).toBeGreaterThan(3);
   await docs.locator("[data-code-tab]").filter({ hasText: "Python" }).first().click();
   await expect(docs.locator("[data-code-panel]:not([hidden])").first()).toContainText("import pdlib");
 

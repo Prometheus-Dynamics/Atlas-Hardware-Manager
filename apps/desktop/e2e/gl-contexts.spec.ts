@@ -8,23 +8,14 @@
 import type { Locator, Page } from "@playwright/test";
 import { DEMO, SETTLE, demoSettled, expect, test } from "./bridge";
 
-/** Counts the WebGL contexts the page makes from now on (`__glMade`) and the draws that reach a canvas's screen
- *  (`canvas.__draws`: clears of its own framebuffer, one a render). */
+/** Counts the draws that reach a canvas's screen from now on (`canvas.__draws`: clears of its own framebuffer, one a
+ *  render). Whether a view made a new context is told by its canvas, not counted page-wide: a new context needs a new
+ *  canvas, and another view kept mounted makes its own whenever a slow runner gets to it (413b2d98's CI). */
 async function watchGl(app: Page) {
   await app.evaluate(() => {
-    const w = window as unknown as { __glWatched?: boolean; __glMade: number };
+    const w = window as unknown as { __glWatched?: boolean };
     if (w.__glWatched) return;
     w.__glWatched = true;
-    w.__glMade = 0;
-    const getContext = HTMLCanvasElement.prototype.getContext;
-    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement & { __gl?: boolean }, kind: string, ...rest: unknown[]) {
-      const made = (getContext as (...a: unknown[]) => RenderingContext | null).call(this, kind, ...rest);
-      if (made && /webgl/.test(kind) && !this.__gl) {
-        this.__gl = true;
-        w.__glMade += 1;
-      }
-      return made;
-    } as typeof HTMLCanvasElement.prototype.getContext;
     for (const C of [WebGLRenderingContext, WebGL2RenderingContext]) {
       const clear = C.prototype.clear;
       C.prototype.clear = function (this: WebGLRenderingContext, bits: number) {
@@ -38,7 +29,6 @@ async function watchGl(app: Page) {
   });
 }
 
-const made = (app: Page) => app.evaluate(() => (window as unknown as { __glMade: number }).__glMade);
 const draws = (canvas: Locator) => canvas.evaluate((c) => (c as unknown as { __draws?: number }).__draws ?? 0);
 
 /** Starts timing the page's frames; the returned call stops it and gives the median and p95 frame time (ms). */
@@ -77,8 +67,6 @@ test("the board's 3D view keeps one WebGL context while its motion stream pauses
   const view = app.locator("[data-panel-hardware] [data-imu-viewer]");
   const canvas = view.locator(".three-host canvas");
   await expect(canvas).toBeVisible(SETTLE);
-  await app.waitForTimeout(1000);
-  const before = await made(app);
   const first = await canvas.elementHandle();
   const stopTiming = await timeFrames(app);
   // Ten pauses, each shown stale (past the view's 2 s live window; how soon is the held test's measure below), each
@@ -104,10 +92,12 @@ test("the board's 3D view keeps one WebGL context while its motion stream pauses
     await expect(view.locator(".three-host")).toHaveAttribute("data-stale", "false", SETTLE);
   }
   const frames = await stopTiming();
-  const contexts = (await made(app)) - before;
-  console.log(`BOARD PAUSES contexts made ${contexts} stale shown ${staleShown.filter(Boolean).length}/10 frame median ${frames.median.toFixed(1)} p95 ${frames.p95.toFixed(1)}`);
-  expect(contexts, "WebGL contexts made over ten pauses").toBe(0);
-  expect(await first!.evaluate((c) => c.isConnected), "the view's first canvas is still the one shown").toBe(true);
+  // One context: the view still holds its first canvas and no other (a new context needs a new canvas). Counted on
+  // the view, not the page, where another view kept mounted may make its own at any time on a slow runner.
+  const canvases = await view.locator("canvas").count();
+  console.log(`BOARD PAUSES view canvases ${canvases} stale shown ${staleShown.filter(Boolean).length}/10 frame median ${frames.median.toFixed(1)} p95 ${frames.p95.toFixed(1)}`);
+  expect(canvases, "the view's canvases over ten pauses").toBe(1);
+  expect(await first!.evaluate((c, v) => c.isConnected && v.querySelector("canvas") === c, await view.elementHandle()), "the view's first canvas is still the one shown").toBe(true);
   expect(staleShown, "each pause shows the view stale").toEqual(Array(10).fill(true));
   await expect(view.locator(".three-host")).toHaveAttribute("data-stale", "false");
 
@@ -164,21 +154,19 @@ test("the field view draws again after its WebGL context is lost, untouched", as
   await app.waitForTimeout(1500);
   await watchGl(app);
   const first = await canvas.elementHandle();
-  // Taking the view's context to lose it (getContext gives the one it has) is not one more.
+  // Taking the view's context to lose it (getContext gives the one it has).
   await canvas.evaluate((c) => {
-    (c as HTMLCanvasElement & { __gl?: boolean }).__gl = true;
     const gl = (c as HTMLCanvasElement).getContext("webgl2") ?? (c as HTMLCanvasElement).getContext("webgl");
     const lose = gl!.getExtension("WEBGL_lose_context")!;
     (window as unknown as { __lose: WEBGL_lose_context }).__lose = lose;
     lose.loseContext();
   });
-  await app.waitForTimeout(1000);
-  const lostState = await host.getAttribute("data-gl");
+  // The view knows its context was lost (marked when the browser says so, which a slow runner says late).
+  await expect(host, "the view knew its context was lost").toHaveAttribute("data-gl", "lost", SETTLE);
   const lost = await draws(canvas);
   await app.evaluate(() => (window as unknown as { __lose: WEBGL_lose_context }).__lose.restoreContext());
   // Drawn again with nothing touched: a restored context starts blank.
   await expect.poll(() => draws(canvas), { message: "draws after the context is back", timeout: 3000 }).toBeGreaterThan(lost);
-  expect(lostState, "the view knew its context was lost").toBe("lost");
   await expect(host).toHaveAttribute("data-gl", "live");
   // No new context: the same one is restored. A new one would need a new canvas (getContext on a canvas gives the one
   // it has), so the view still holds its first canvas and no other. Counted on the field view, not the page: the

@@ -196,10 +196,13 @@ test("the 3D field reads each camera's calibration and mount once, by its Styx i
   await expect
     .poll(() => new Set(asked.filter((a) => a.name === "board.camera.mount.get").map((a) => a.camera)).size, SETTLE)
     .toBe(2);
-  // The board's camera listing is read again every second; six of those pass, and nothing is asked again.
+  // The board's camera listing is read again every second; six of those pass, and nothing is asked again. Judged by
+  // repeats, not by the page's count of calls: another page's first read of a camera, late on a slow runner, is not
+  // the 3D field asking again.
   const seen = asked.length;
   await app.waitForTimeout(6_000);
-  expect(asked.length, JSON.stringify(asked)).toBe(seen);
+  const again = asked.filter((a, i) => i >= seen && asked.slice(0, i).some((b) => b.name === a.name && b.camera === a.camera));
+  expect(again, JSON.stringify(asked)).toEqual([]);
   expect(asked.filter((a) => a.name === "board.camera.calibration.get")).toEqual([]);
   expect(asked.filter((a) => a.camera.startsWith("topic:"))).toEqual([]);
 });

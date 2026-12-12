@@ -442,7 +442,7 @@ test("an entry says who signed the package and all of what it says of itself and
   await expect(entry(app).locator("[data-addon-cameras]")).toContainText("Styx is not running on this board.", SETTLE);
   await choose(app, "keys-only");
   const claims = entry(app).locator("[data-addon-claim]");
-  expect(await claims.count()).toBeGreaterThan(0);
+  await expect.poll(() => claims.count(), SETTLE).toBeGreaterThan(0);
   const about = entry(app).locator(".aw-about");
   for (const cut of [about, claims.first().locator("> span").first(), claims.first().locator("[data-addon-claim-value]")]) {
     expect(await cut.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(false);
