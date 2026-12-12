@@ -53,6 +53,13 @@
   import {
     buildColormapLut,
     colorizeDepthGridInto,
+    colorizeRelativeGridInto,
+    DEPTH_SOURCE_LABEL,
+    depthKindOf,
+    depthRateOf,
+    depthSourceOf,
+    type DepthKind,
+    type DepthSource,
     colormapCssGradient,
     depthClip,
     depthLutOffset,
@@ -184,6 +191,14 @@
   let slamState = $state<string | null>(null);
   let cloudFps = $state<number>(0);
   let observedRangeM = $state<[number, number] | null>(null);
+  // What the depth's cells are (depthMath.depthKindOf): relative depth shows near/far order only, never metres.
+  let depthKind = $state<DepthKind>("metric");
+  // What made it, and its rate as the board measures it (that run's `rate_hz`); null when the board does not say.
+  let depthSource = $state<DepthSource | null>(null);
+  let boardDepthHz = $state<number | null>(null);
+  const depthSourceLabel = $derived(depthSource ? DEPTH_SOURCE_LABEL[depthSource] : null);
+  // The board's own rate when it gives one for this depth, else how often depth arrives here.
+  const depthFps = $derived(boardDepthHz ?? (cloudFps > 0 ? cloudFps : null));
   let hasDepthStream = $state(false);
   let hasMapStream = $state(false);
   let hasGridStream = $state(false);
@@ -420,8 +435,9 @@
     const imgData = cachedOverlayImgData;
     const px = imgData.data;
 
-    // The 3D cloud's own clip and colour per cell (depthMath.depthCellLut).
-    colorizeDepthGridInto(mm, w * h, nearClipM, farClipM, overlayColormap, px);
+    // The 3D cloud's own clip and colour per cell (depthMath.depthCellLut); relative depth by its order alone.
+    if (depthKind === "relative") colorizeRelativeGridInto(mm, w * h, overlayColormap, px);
+    else colorizeDepthGridInto(mm, w * h, nearClipM, farClipM, overlayColormap, px);
     octx.putImageData(imgData, 0, 0);
 
     ctx.imageSmoothingEnabled = true;
@@ -468,8 +484,8 @@
 
     const u = Math.max(0, Math.min(1, (ev.clientX - stageRect.left - offX) / Math.max(1, drawW)));
     const v = Math.max(0, Math.min(1, (ev.clientY - stageRect.top - offY) / Math.max(1, drawH)));
-    // No grid for this camera, or an invalid pixel: no metric to show, so no probe.
-    if (!depthCameraMatches || !latestGrid || latestGrid.w <= 0 || latestGrid.h <= 0) {
+    // No grid for this camera, relative depth (no metres), or an invalid pixel: no metric to show, so no probe.
+    if (depthKind === "relative" || !depthCameraMatches || !latestGrid || latestGrid.w <= 0 || latestGrid.h <= 0) {
       cursorReadout = null;
       return;
     }
@@ -895,6 +911,11 @@
     depthRxAtMs = performance.now();
     if (paused) return;
     hasDepthStream = true;
+    const kind = depthKindOf(d);
+    // Turned relative: the metric frames' cloud and mesh are dropped, never shown beside depth without metres.
+    if (kind === "relative" && depthKind !== "relative") dropMetricCloud();
+    depthKind = kind;
+    depthSource = depthSourceOf(d);
     if (typeof d.camera === "string" && d.camera.trim()) {
       depthSourceCamera = d.camera.trim();
     }
@@ -933,7 +954,8 @@
       }
       decodedGridLen = decodeDepthGridB64Into(d.grid_b64, scratchGridMm, gridNeed);
       if (decodedGridLen >= gridNeed) {
-        takeClipFromGrid(scratchGridMm, gridNeed);
+        // The clip is in metres: a relative grid sets none.
+        if (depthKind === "metric") takeClipFromGrid(scratchGridMm, gridNeed);
         latestGrid = { mm: scratchGridMm, w: gridW, h: gridH };
         hasGridStream = true;
         if (active && viewMode !== "cloud") {
@@ -967,7 +989,10 @@
         : null;
 
     let count = 0;
-    if (decodedGridLen >= gridNeed && gridNeed > 0 && intr) {
+    // Relative depth has no metres to place a point at: no cloud, no mesh (Eidos sends it no points either).
+    if (depthKind === "relative") {
+      observedRangeM = null;
+    } else if (decodedGridLen >= gridNeed && gridNeed > 0 && intr) {
       updateFrustumIntrinsicsFn?.(intr.width, intr.height, intr.fx, intr.fy, intr.cx, intr.cy);
       count = unprojectDepthGridInto(
         {
@@ -1175,6 +1200,21 @@
     markDirtyFn?.();
   }
 
+  /** Drops the depth frames' cloud and the mesh made from them (not the map, nor the board's own mesh). */
+  function dropMetricCloud() {
+    ringSlices = [];
+    ringWriteCursor = 0;
+    ringTotalPts = 0;
+    bufferFrameCount = 0;
+    voxelAcc.clear();
+    meshAcc.clear();
+    meshTriCount = 0;
+    lastFramePoints = 0;
+    observedRangeM = null;
+    uploadMeshFn?.(0);
+    rebuildAccumulatedCloud();
+  }
+
   function clearCloud() {
     ringSlices = [];
     ringWriteCursor = 0;
@@ -1222,6 +1262,9 @@
     hasGridStream = false;
     rxTimestamps = [];
     cloudFps = 0;
+    boardDepthHz = null;
+    depthSource = null;
+    depthKind = "metric";
     lastFramePoints = 0;
     cursorReadout = null;
     if (!voxelGrowMode) observedRangeM = null;
@@ -1449,7 +1492,10 @@
             depthSourceCamera = dr.camera.trim();
           }
         }
-        if (s.depth && typeof s.depth === "object") ingestDepthSample(s.depth);
+        if (s.depth && typeof s.depth === "object") {
+          boardDepthHz = depthRateOf(s);
+          ingestDepthSample(s.depth);
+        }
         if (s.map && typeof s.map === "object") ingestMapSample(s.map);
         // The board's own mesh: the result says how far it has got, and what is newer is asked for (boardMesh.ts).
         const meshSummary = meshSummaryOf(s.mesh);
@@ -2329,8 +2375,15 @@
               {/if}
               {#if liveCamFps > 0}<span class="faint"> · {liveCamFps} fps</span>{/if}
             </div>
-            <div class="faint">
-              Hover image to probe metric distance · Range {nearClipM.toFixed(2)}–{farClipM.toFixed(2)} m
+            {#if depthSourceLabel}
+              <div data-depth-source={depthSource}>{depthSourceLabel}{depthFps ? ` · ${depthFps.toFixed(1)} fps` : ""}</div>
+            {/if}
+            <div class="faint" data-depth-hud-kind={depthKind}>
+              {#if depthKind === "relative"}
+                Relative depth
+              {:else}
+                Hover image to probe metric distance · Range {nearClipM.toFixed(2)}–{farClipM.toFixed(2)} m
+              {/if}
             </div>
           </div>
 
@@ -2338,7 +2391,7 @@
             <div class="depth-mismatch-banner mono" data-depth-cam-mismatch>
               <span class="dot warn"></span>
               <span>
-                Stereo Depth is running on <b>{depthCameraTarget?.name ?? depthSourceCamera}</b>
+                {depthSourceLabel ?? "Depth"} is running on <b>{depthCameraTarget?.name ?? depthSourceCamera}</b>
               </span>
               {#if depthCameraTarget}
                 <button
@@ -2354,10 +2407,16 @@
           {/if}
 
           <!-- Min / Max Depth Color Legend Bar -->
-          <div class="depth-legend mono" data-depth-legend>
-            <span>{nearClipM.toFixed(2)} m</span>
-            <div class="legend-grad" style="background:{legendGradient}"></div>
-            <span>{farClipM.toFixed(2)} m</span>
+          <div class="depth-legend mono" data-depth-legend={depthKind}>
+            {#if depthKind === "relative"}
+              <span>Near</span>
+              <div class="legend-grad" style="background:{legendGradient}"></div>
+              <span>Far</span>
+            {:else}
+              <span>{nearClipM.toFixed(2)} m</span>
+              <div class="legend-grad" style="background:{legendGradient}"></div>
+              <span>{farClipM.toFixed(2)} m</span>
+            {/if}
           </div>
         </div>
       {/if}
@@ -2577,6 +2636,7 @@
           </div>
         </div>
 
+        {#if depthKind === "metric"}
         <label class="dd-field">
           <div class="dd-row">
             <span>Near Depth Clip</span>
@@ -2611,6 +2671,7 @@
             }}
           />
         </label>
+        {/if}
       </div>
 
       <div class="dd-sec">
@@ -2696,8 +2757,9 @@
           <span>Last Frame</span><b>{hasDepthStream || hasMapStream || lastFramePoints > 0 ? lastFramePoints.toLocaleString() : "—"}</b>
           <span>Map Landmarks</span><b data-depth-stat-map>{hasMapStream || mapLandmarkCount > 0 ? mapLandmarkCount.toLocaleString() : "—"}</b>
           <span>Keyframes</span><b data-depth-stat-kfs>{hasMapStream || keyframeCount > 0 ? keyframeCount.toLocaleString() : "—"}</b>
-          <span>Cloud Rate</span><b>{cloudFps > 0 ? `${cloudFps.toFixed(1)} Hz` : "—"}</b>
-          <span>Depth Span</span><b>{observedRangeM ? `${observedRangeM[0].toFixed(2)}–${observedRangeM[1].toFixed(2)} m` : "—"}</b>
+          <span>Depth Source</span><b data-depth-stat-source>{depthSourceLabel ?? "—"}</b>
+          <span>Depth Rate</span><b data-depth-stat-rate>{depthFps ? `${depthFps.toFixed(1)} fps` : "—"}</b>
+          <span>Depth Span</span><b data-depth-stat-span>{depthKind === "relative" ? "Relative" : observedRangeM ? `${observedRangeM[0].toFixed(2)}–${observedRangeM[1].toFixed(2)} m` : "—"}</b>
         </div>
       </div>
     </aside>

@@ -320,6 +320,9 @@ struct InView {
     /// Each run's latest daedalusd fault by its graph, as a test gives it (`{node, reason, consecutive}`): on its
     /// `runs[]` entry until the test clears it (HeliOS f3849c86: until the run's next result). None by default.
     run_faults: BTreeMap<String, Value>,
+    /// Whether mono depth runs an AI depth model (Eidos `ml.depth`): its depth goes out relative (`kind`
+    /// `relative_inverse`, source `ml`, no points) instead of the mapper's metric depth. Off by default.
+    ml_depth: bool,
 }
 
 impl Default for InView {
@@ -330,6 +333,7 @@ impl Default for InView {
             robot_pose: None,
             clock_peers: Vec::new(),
             run_faults: BTreeMap::new(),
+            ml_depth: false,
         }
     }
 }
@@ -1298,11 +1302,22 @@ impl Journal {
                 ]
             });
         }
-        let has_depth = self.active_runs.iter().any(|run| {
+        let depth_run = self.active_runs.iter().find(|run| {
             let g = run.graph.to_ascii_lowercase();
             g.contains("depth") || g.contains("mapping")
         });
-        if has_depth {
+        if let Some(depth_run) = depth_run {
+            // HeliOS `depth.source`, from the graph (2026-12-11): stereo graphs are stereo; mono depth is the
+            // mapper's, or an AI model's when the test says so, and then relative.
+            let stereo = depth_run.graph.to_ascii_lowercase().contains("stereo");
+            let relative = !stereo && self.in_view.ml_depth;
+            let source = if stereo {
+                "stereo"
+            } else if relative {
+                "ml"
+            } else {
+                "mapping"
+            };
             // Eidos's depth grid (f9fc85d6): at most 144 a side, the frame's aspect, each cell u16 little-endian
             // millimetres and 0 for none (the border here). A bowl, 0.8 m in the middle to 9 m at the edges.
             let gw = 144usize;
@@ -1315,8 +1330,17 @@ impl Journal {
                     let dx = (x as f32 - gw as f32 * 0.5) / (gw as f32 * 0.5);
                     let dy = (y as f32 - gh as f32 * 0.5) / (gh as f32 * 0.5);
                     let r = (dx * dx + dy * dy).sqrt().min(1.0);
-                    let mm: u16 = if edge { 0 } else { (800.0 + r * 8200.0) as u16 };
-                    grid.extend_from_slice(&mm.to_le_bytes());
+                    let depth_m = 0.8 + r * 8.2;
+                    // Relative: Eidos's `relative_inverse` cell, 1 + 65534 * r / r_max of the inverse depth (r_max at
+                    // the nearest, 0.8 m), so it grows toward the camera and carries no metres.
+                    let cell: u16 = if edge {
+                        0
+                    } else if relative {
+                        (1.0 + 65534.0 * (0.8 / depth_m)).round() as u16
+                    } else {
+                        (depth_m * 1000.0) as u16
+                    };
+                    grid.extend_from_slice(&cell.to_le_bytes());
                 }
             }
             // Minimal base64 encoder (avoids adding a crate dependency to sim-node)
@@ -1347,6 +1371,11 @@ impl Journal {
             let lens =
                 |key: &str, nominal: f64| saved.and_then(|c| c[key].as_f64()).unwrap_or(nominal);
             out["depth"] = json!({
+                "kind": if relative { "relative_inverse" } else { "metric" },
+                "scale": 1.0,
+                "shift": 0.0,
+                "source": source,
+                "run_id": depth_run.run_id,
                 "camera": CALIBRATION_STREAM,
                 "intrinsics": if saved.is_some() { "calibration" } else { "default" },
                 "min_m": 0.5,
@@ -1362,7 +1391,8 @@ impl Journal {
                 "fy": lens("fy", f64::from(width) * 0.9),
                 "cx": lens("cx", f64::from(width) * 0.5),
                 "cy": lens("cy", f64::from(height) * 0.5),
-                "points": [[0.0, 0.0, 1.4], [-0.3, 0.1, 1.8], [0.35, -0.1, 2.2]],
+                // Relative depth has no metres to unproject: no points (Eidos).
+                "points": if relative { json!([]) } else { json!([[0.0, 0.0, 1.4], [-0.3, 0.1, 1.8], [0.35, -0.1, 2.2]]) },
             });
         }
         if let Some((run_id, elapsed_ns)) = self.mapping_run(timestamp_ns) {
@@ -1909,6 +1939,14 @@ impl SimHelios {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clock_peers = peers;
+    }
+
+    /// Makes mono depth an AI depth model's (relative, source `ml`), or the mapper's again.
+    pub fn set_ml_depth(&self, on: bool) {
+        self.in_view
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .ml_depth = on;
     }
 
     /// Gives the run of `graph` its latest daedalusd fault (`{node, reason, consecutive}`), or clears it (`None`).
@@ -2707,6 +2745,41 @@ mod tests {
         assert_eq!(refuse_ambiguous(pose(0.39)), pose(0.39));
         let invalid = json!({ "valid": false, "ambiguity": 0.9 });
         assert_eq!(refuse_ambiguous(invalid.clone()), invalid);
+    }
+
+    /// Mono depth goes out metric from the mapper, or relative from an AI model when the test says so: Eidos's
+    /// `relative_inverse` grid (growing toward the camera), source `ml`, and no points.
+    #[test]
+    fn mono_depth_is_the_mappers_metric_depth_or_an_ai_models_relative_depth() {
+        let api = board_api();
+        let mut journal = Journal {
+            catalog: catalog_nodes(3),
+            ..Journal::new()
+        };
+        journal
+            .answer("board.pipeline.activate", br#"{"name":"mono-depth-live"}"#)
+            .unwrap();
+        let period = crate::styx::frame_period_ns(crate::styx::CAM0_FPS_MILLI);
+        let metric = journal.detections_at(40 * period);
+        assert_fits(&api, "pipeline_detections", &metric);
+        assert_eq!(metric["depth"]["kind"], "metric");
+        assert_eq!(metric["depth"]["source"], "mapping");
+        assert!(!metric["depth"]["points"].as_array().unwrap().is_empty());
+
+        journal.in_view.ml_depth = true;
+        let relative = journal.detections_at(41 * period);
+        assert_fits(&api, "pipeline_detections", &relative);
+        let depth = &relative["depth"];
+        assert_eq!(depth["kind"], "relative_inverse");
+        assert_eq!(depth["source"], "ml");
+        assert_eq!(depth["points"], json!([]));
+        assert_eq!(depth["run_id"], relative["run_id"]);
+        // The grid's middle (the nearest, 0.8 m) is the largest value; the edge cells say no depth.
+        let b64 = depth["grid_b64"].as_str().unwrap();
+        assert!(
+            b64.starts_with("AAAA"),
+            "the first cells are the border's 0"
+        );
     }
 
     /// A run's fault goes out on its `runs[]` entry as HeliOS f3849c86 gives it; a run without one says null.

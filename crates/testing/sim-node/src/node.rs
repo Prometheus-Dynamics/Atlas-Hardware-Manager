@@ -788,6 +788,18 @@ impl SimNode {
         Ok(())
     }
 
+    /// Makes mono depth an AI model's, relative (see [`crate::helios::SimHelios::set_ml_depth`]).
+    ///
+    /// # Errors
+    ///
+    /// When no simulated helios-api runs.
+    pub fn set_ml_depth(&self, on: bool) -> Result<(), String> {
+        let helios = lock(&self.helios);
+        let helios = helios.as_ref().ok_or("no simulated helios-api runs")?;
+        helios.set_ml_depth(on);
+        Ok(())
+    }
+
     /// Gives a run its latest fault, or clears it (see [`crate::helios::SimHelios::set_run_fault`]).
     ///
     /// # Errors

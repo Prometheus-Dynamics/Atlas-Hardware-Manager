@@ -52,8 +52,15 @@
   import { filterRealCameras, resolveMjpegUrl, startCameraStream } from "./cameraStream";
   import {
     buildColormapLut,
+    colorizeRelativeGridInto,
+    DEPTH_SOURCE_LABEL,
     decodeDepthGridB64Into,
     depthCellLut,
+    depthKindOf,
+    depthRateOf,
+    depthSourceOf,
+    type DepthKind,
+    type DepthSource,
     detectPayloadFrame,
     getColormapFloatLut,
     isMapDelta,
@@ -282,7 +289,19 @@
     }
     const imgData = depthPreviewImgData;
     const px = imgData.data;
-    for (let i = 0; i < grid.w * grid.h; i++) {
+    // Relative depth: coloured by its order alone (near warm, far cool), on the same dark ground.
+    if (depthKind === "relative") {
+      colorizeRelativeGridInto(grid.mm, grid.w * grid.h, "turbo", px);
+      for (let o = 0; o < grid.w * grid.h * 4; o += 4) {
+        if (px[o + 3] === 0) {
+          px[o] = 11;
+          px[o + 1] = 15;
+          px[o + 2] = 23;
+          px[o + 3] = 255;
+        }
+      }
+    }
+    for (let i = 0; i < grid.w * grid.h && depthKind === "metric"; i++) {
       const mm = grid.mm[i] ?? 0;
       const o = i * 4;
       if (mm === 0) {
@@ -311,6 +330,10 @@
     }
   });
   let hasDepthStream = $state(false);
+  // What the depth's cells are and what made it (depthMath): relative depth is never placed or labelled in metres.
+  let depthKind = $state<DepthKind>("metric");
+  let depthSource = $state<DepthSource | null>(null);
+  let depthHz = $state<number | null>(null);
 
   // Non-reactive live localization & mapping snapshot consumed directly by the 3D render loop (zero fake simulation!).
   const LIVE_STALE_MS = 2500;
@@ -1093,6 +1116,9 @@
     depthRxAtMs = 0;
     depthPointCount = 0;
     hasDepthStream = false;
+    depthKind = "metric";
+    depthSource = null;
+    depthHz = null;
     hasDepthGrid = false;
     latestDepthGrid = null;
     depthPreviewSrc = null;
@@ -1246,12 +1272,15 @@
     const d = raw as Record<string, unknown>;
     depthRxAtMs = performance.now();
     hasDepthStream = true;
+    depthKind = depthKindOf(d);
+    depthSource = depthSourceOf(d);
 
     // The board's colour range (Eidos colours its depth over `min_m`..`max_m`); the cells' depths need none.
     const minM = typeof d.min_m === "number" && Number.isFinite(d.min_m) ? d.min_m : Number.NaN;
     const maxM = typeof d.max_m === "number" && Number.isFinite(d.max_m) && d.max_m > minM ? d.max_m : Number.NaN;
     const hasRange = Number.isFinite(minM) && Number.isFinite(maxM);
-    depthRangeM = hasRange ? [round2(minM), round2(maxM)] : null;
+    // Metres only for metric depth (min_m/max_m mean nothing on relative depth).
+    depthRangeM = hasRange && depthKind === "metric" ? [round2(minM), round2(maxM)] : null;
     const boardRange: [number, number] | null = hasRange ? [minM, maxM] : null;
 
     // 1. The depth grid (`grid_b64`: `grid_w` x `grid_h` u16 LE millimetres, up to 144x108) -> zero-alloc decode + preview
@@ -1302,7 +1331,10 @@
     // 3. Prefer dense `grid_b64` unprojection when `fx/fy` are present (up to 15,552 points, zero allocs).
     const fxCam = typeof d.fx === "number" && Number.isFinite(d.fx) && d.fx > 0 ? d.fx : 0;
     const fyCam = typeof d.fy === "number" && Number.isFinite(d.fy) && d.fy > 0 ? d.fy : 0;
-    if (decodedGridLen >= gridNeed && gridNeed > 0 && fxCam > 0 && fyCam > 0) {
+    // Relative depth has no metres to place a point at: it is shown, coloured by order, and never placed on the field.
+    if (depthKind === "relative") {
+      // no points
+    } else if (decodedGridLen >= gridNeed && gridNeed > 0 && fxCam > 0 && fyCam > 0) {
       const fullW = typeof d.width === "number" && Number.isFinite(d.width) && d.width > 0 ? d.width : gridW;
       const fullH = typeof d.height === "number" && Number.isFinite(d.height) && d.height > 0 ? d.height : gridH;
       const cxCam = typeof d.cx === "number" && Number.isFinite(d.cx) ? d.cx : fullW * 0.5;
@@ -1505,7 +1537,10 @@
 
     // Also consume optional `map` and `depth` payloads forwarded inside `detections` by HeliOS (`Eidos b4fc12c5`).
     if (sample.map && typeof sample.map === "object") ingestMapSample(sample.map);
-    if (sample.depth && typeof sample.depth === "object") ingestDepthSample(sample.depth);
+    if (sample.depth && typeof sample.depth === "object") {
+      depthHz = depthRateOf(sample);
+      ingestDepthSample(sample.depth);
+    }
     markDirtyFn?.(true);
   }
 
@@ -5425,7 +5460,9 @@
                 {mapStateLabel}
               </span>
             {:else if hasDepthStream}
-              <span class="chip ok mono" data-map-state>depth live</span>
+              <span class="chip ok mono" data-map-state data-depth-source={depthSource}
+                >{depthSource ? DEPTH_SOURCE_LABEL[depthSource] : "depth"} live{depthHz ? ` · ${depthHz.toFixed(1)} fps` : ""}</span
+              >
             {:else}
               <span class="chip neu mono" data-map-state>Standby</span>
             {/if}
@@ -5439,25 +5476,37 @@
                 Clear
               </button>
             {:else}
-              <span class="faint" style="justify-self:end">{depthRangeM ? `${depthRangeM[0]}–${depthRangeM[1]}m` : "—"}</span>
+              <span class="faint" style="justify-self:end" data-depth-range>{depthKind === "relative" ? "Relative depth" : depthRangeM ? `${depthRangeM[0]}–${depthRangeM[1]}m` : "—"}</span>
             {/if}
           </div>
           {#if depthPreviewSrc}
             <div class="depth-preview-box" data-depth-preview>
-              <img class="depth-img" src={depthPreviewSrc} alt="Live stereo depth map" />
-              <div class="depth-scale mono">
-                <span>{depthRangeM ? `${depthRangeM[0]}m` : "—"}</span>
-                <span class="depth-bar"></span>
-                <span>{depthRangeM ? `${depthRangeM[1]}m` : "—"}</span>
+              <img class="depth-img" src={depthPreviewSrc} alt="Live depth map" />
+              <div class="depth-scale mono" data-depth-scale={depthKind}>
+                {#if depthKind === "relative"}
+                  <span>Near</span>
+                  <span class="depth-bar"></span>
+                  <span>Far</span>
+                {:else}
+                  <span>{depthRangeM ? `${depthRangeM[0]}m` : "—"}</span>
+                  <span class="depth-bar"></span>
+                  <span>{depthRangeM ? `${depthRangeM[1]}m` : "—"}</span>
+                {/if}
               </div>
             </div>
           {:else if hasDepthStream && (hasDepthGrid || depthPointCount > 0)}
             <div class="depth-preview-box" data-depth-preview>
               <canvas bind:this={depthCanvasEl} class="depth-img" width="320" height="200"></canvas>
-              <div class="depth-scale mono">
-                <span>{depthRangeM ? `${depthRangeM[0]}m` : "—"}</span>
-                <span class="depth-bar"></span>
-                <span>{depthRangeM ? `${depthRangeM[1]}m` : "—"}</span>
+              <div class="depth-scale mono" data-depth-scale={depthKind}>
+                {#if depthKind === "relative"}
+                  <span>Near</span>
+                  <span class="depth-bar"></span>
+                  <span>Far</span>
+                {:else}
+                  <span>{depthRangeM ? `${depthRangeM[0]}m` : "—"}</span>
+                  <span class="depth-bar"></span>
+                  <span>{depthRangeM ? `${depthRangeM[1]}m` : "—"}</span>
+                {/if}
               </div>
             </div>
           {:else}

@@ -1719,6 +1719,8 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 /// A run's latest daedalusd fault, `{graph, fault}` (`fault` `{node, reason, consecutive}`, or null to
                 /// clear it), on that run's `runs[]` entry (HeliOS f3849c86).
                 run_fault: Option<RunFault>,
+                /// Mono depth as an AI model's (true): relative depth, source `ml`, no points; false: the mapper's.
+                ml_depth: Option<bool>,
                 /// How the simulated board takes a pipeline start or stop: `none`, `refuse` (refused with a reason)
                 /// or `silent` (never answered) (atlas-sim-node `helios::PipelineFault`).
                 pipeline_fault: Option<String>,
@@ -1886,6 +1888,8 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                         hook.clock_peers
                             .map_or(Ok(()), |peers| node.set_clock_peers(peers))
                     });
+                    let helios = helios
+                        .and_then(|()| hook.ml_depth.map_or(Ok(()), |on| node.set_ml_depth(on)));
                     let helios = helios.and_then(|()| {
                         hook.run_fault.map_or(Ok(()), |given| {
                             node.set_run_fault(&given.graph, given.fault)

@@ -198,6 +198,81 @@ export function depthMmToMeters(mm: number): number | null {
   return mm > 0 ? mm / 1000 : null;
 }
 
+/**
+ * What a depth payload's cells are (Eidos `kind`, passed through by HeliOS; agreed 2026-12-11): `metric` millimetres,
+ * or `relative` (Eidos `relative_inverse`, a monocular model's: a cell `v` is `1 + 65534 * r / r_max` of its inverse
+ * depth `r`, so it grows toward the camera, with no metric scale). A payload without `kind` is metric (a board from
+ * before it); any other word is relative, so a value Atlas cannot read as millimetres never shows as metres. Its
+ * `scale`/`shift` fit is not trusted until HeliOS says so (a `fit` field): relative depth never shows a metre figure.
+ */
+export type DepthKind = "metric" | "relative";
+export function depthKindOf(d: Record<string, unknown>): DepthKind {
+  return d.kind === undefined || d.kind === null || d.kind === "metric" ? "metric" : "relative";
+}
+
+/** What made a depth (HeliOS `depth.source`, from the graph): an AI model, stereo matching, or the mapper's keyframes. */
+export type DepthSource = "ml" | "stereo" | "mapping";
+export const DEPTH_SOURCE_LABEL: Record<DepthSource, string> = { ml: "AI depth", stereo: "Stereo", mapping: "Mapping" };
+/** The depth's source, or null when the board does not say (a board from before `source`). */
+export function depthSourceOf(d: Record<string, unknown>): DepthSource | null {
+  return d.source === "ml" || d.source === "stereo" || d.source === "mapping" ? d.source : null;
+}
+
+/**
+ * A result's depth rate as the board measures it: the `rate_hz` of the run that made it (`depth.run_id` in `runs[]`),
+ * else the result's own `rate_hz` when at most one run runs (HeliOS 2026-12-11); null otherwise.
+ */
+export function depthRateOf(result: Record<string, unknown>): number | null {
+  const runs = Array.isArray(result.runs) ? (result.runs as Record<string, unknown>[]) : [];
+  const depth = result.depth && typeof result.depth === "object" ? (result.depth as Record<string, unknown>) : {};
+  const own = typeof depth.run_id === "number" ? runs.find((r) => r?.run_id === depth.run_id) : undefined;
+  const hz = own ? own.rate_hz : runs.length <= 1 ? result.rate_hz : undefined;
+  return typeof hz === "number" && Number.isFinite(hz) && hz > 0 ? hz : null;
+}
+
+let relativeSorted = new Uint16Array(0);
+
+/**
+ * The 2D overlay of a relative depth grid: each of `count` cells coloured into `rgba` by its order alone, the
+ * nearest (largest values) warm and the farthest cool, as metric depth is, over the frame's own 1st..99th percentile
+ * (a relative value has no fixed range). Transparent where there is no depth. Returns false when too few cells have
+ * depth to colour (the canvas is left clear).
+ */
+export function colorizeRelativeGridInto(
+  grid: Uint16Array,
+  count: number,
+  colormap: DepthColormap,
+  rgba: Uint8ClampedArray,
+): boolean {
+  if (relativeSorted.length < count) relativeSorted = new Uint16Array(count);
+  let n = 0;
+  for (let i = 0; i < count; i++) if (grid[i]! > 0) relativeSorted[n++] = grid[i]!;
+  if (n < 16) {
+    rgba.fill(0, 0, count * 4);
+    return false;
+  }
+  const seen = relativeSorted.subarray(0, n).sort();
+  const far = seen[Math.floor(n * 0.01)]!;
+  const near = seen[Math.min(n - 1, Math.floor(n * 0.99))]!;
+  const span = Math.max(1, near - far);
+  const lut = buildColormapLut(colormap);
+  for (let i = 0; i < count; i++) {
+    const v = grid[i] ?? 0;
+    const o = i * 4;
+    if (v === 0) {
+      rgba[o + 3] = 0;
+      continue;
+    }
+    // Near is the colormap's top, as depthCellLut has it for metric depth.
+    const li = Math.round(Math.max(0, Math.min(1, (v - far) / span)) * 255) * 3;
+    rgba[o] = lut[li]!;
+    rgba[o + 1] = lut[li + 1]!;
+    rgba[o + 2] = lut[li + 2]!;
+    rgba[o + 3] = 255;
+  }
+  return true;
+}
+
 /** The deepest a cell can say, in metres (65,535 mm): the Far Depth Clip goes this far. */
 export const DEPTH_MAX_M = 65.535;
 
