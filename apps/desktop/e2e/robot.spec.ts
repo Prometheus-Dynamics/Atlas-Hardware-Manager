@@ -225,12 +225,15 @@ for (const hz of [4, 50]) {
       const speed = (Math.abs(r1 - r0) / (t1 - t0)) * 1000;
       check(speed < 100, `ran away at ${speed.toFixed(0)}°/s at ${(t0 - rolls[0]![0]).toFixed(0)} ms`);
       const k = rolls.findIndex(([at]) => at - t0 >= 200);
-      // Away from a turn (more than a 4 Hz sample's 10° from ±30°, and not straddling a direction reversal),
-      // it is never still for 200 ms.
-      const prevStep = i > 0 ? rolls[i]![1] - rolls[i - 1]![1] : 0;
-      const nextStep = k >= 0 && k + 1 < rolls.length ? rolls[k + 1]![1] - rolls[k]![1] : 0;
-      const straddlesTurn = prevStep !== 0 && nextStep !== 0 && Math.sign(prevStep) !== Math.sign(nextStep);
-      if (k > i && !straddlesTurn && Math.max(Math.abs(r0), Math.abs(rolls[k]![1])) < 20) {
+      // Away from a turn (more than a 4 Hz sample's 10° from ±30°, and no reversal within a sample's 250 ms of the
+      // window) it is never still for 200 ms. A reversal is read from the readings themselves: the view turns where
+      // it draws the turn, which on a slow drawing can be well short of ±30° (CI 6c8fd5c4: +16.8° at the run's first
+      // reading, where no step came before it).
+      const near = k > i ? rolls.filter(([at]) => at >= t0 - 250 && at <= rolls[k]![0] + 250).map(([, r]) => r) : [];
+      const ends = near.length ? [near[0]!, near[near.length - 1]!] : [];
+      const turnsNear =
+        near.length > 2 && (Math.max(...near) > Math.max(...ends) + 0.15 || Math.min(...near) < Math.min(...ends) - 0.15);
+      if (k > i && !turnsNear && Math.max(Math.abs(r0), Math.abs(rolls[k]![1])) < 20) {
         const moved = Math.abs(rolls[k]![1] - r0);
         check(moved > 0.5, `held: ${moved.toFixed(1)}° in ${(rolls[k]![0] - t0).toFixed(0)} ms at ${(t0 - rolls[0]![0]).toFixed(0)} ms`);
       }
