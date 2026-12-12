@@ -83,6 +83,7 @@
     rotateVecByQuat,
     rpyDegToWpiQuat,
     solveDetectionSample,
+    type FieldPlace,
     type SolvedSample,
     tagSpaceGroundY,
     wpiQuatToRpyDeg,
@@ -327,6 +328,8 @@
     headingDeg: number | null;
     detections: DetectionRow[];
     rxAtMs: number;
+    /** Both solves while the board calls the pose ambiguous (`SolvedSample.ambiguous`); empty otherwise. */
+    ambiguous: FieldPlace[];
   } = {
     hasPose: false,
     x: 0,
@@ -334,6 +337,7 @@
     headingDeg: null,
     detections: [],
     rxAtMs: 0,
+    ambiguous: [],
   };
 
   /** What each of the board's cameras found last. */
@@ -1469,7 +1473,7 @@
 
   function clearLiveTracking() {
     const hadAnything = liveState.hasPose || liveState.detections.length > 0 || hasLivePose || detections.length > 0;
-    liveState = { hasPose: false, x: 0, y: 0, headingDeg: null, detections: [], rxAtMs: 0 };
+    liveState = { hasPose: false, x: 0, y: 0, headingDeg: null, detections: [], rxAtMs: 0, ambiguous: [] };
     cameraResults.clear();
     hasLivePose = false;
     poseRateHz = null;
@@ -1525,6 +1529,7 @@
       headingDeg: solved.headingDeg,
       detections: nextRows,
       rxAtMs: performance.now(),
+      ambiguous: solved.hasPose ? [] : (results.find((result) => result.ambiguous.length > 0)?.ambiguous ?? []),
     };
     if (solved.hasPose) pushTrailPoint(solved.x, solved.y, 0.06);
     if (coordSpace === "tag") {
@@ -3353,6 +3358,24 @@
           );
           markDirty(true);
         };
+        // While the board calls the pose ambiguous: both solves as faint outlines of the robot's chassis, drawn the same
+        // (neither is trusted, so neither is favoured), and no solid robot (coordinator 2026-12-11). A line from the
+        // middle through the front shows each one's heading.
+        const ghostBox = new THREE.BoxGeometry(1, 1, 1);
+        const ghostEdges = new THREE.EdgesGeometry(ghostBox);
+        const ghostNose = new THREE.BufferGeometry().setAttribute(
+          "position",
+          new THREE.BufferAttribute(new Float32Array([0, 0.5, 0, 0.8, 0.5, 0]), 3),
+        );
+        const ghostFill = new THREE.MeshBasicMaterial({ color: 0xf5c451, transparent: true, opacity: 0.16, depthWrite: false });
+        const ghostLine = new THREE.LineBasicMaterial({ color: 0xf5c451, transparent: true, opacity: 0.75 });
+        const ghosts = [0, 1].map(() => {
+          const ghost = new THREE.Group();
+          ghost.add(new THREE.Mesh(ghostBox, ghostFill), new THREE.LineSegments(ghostEdges, ghostLine), new THREE.LineSegments(ghostNose, ghostLine));
+          ghost.visible = false;
+          scene.add(ghost);
+          return ghost;
+        });
         // Mount the textured official WPILib SystemCore controller cleanly on the robot electronics deck.
         const deckControllerGroup = new THREE.Group();
         deckControllerGroup.position.set(-0.14, 0.146, 0);
@@ -4141,6 +4164,17 @@
             robot.position.set(0, 0, FIELD_W * 0.5);
             robot.rotation.set(0, 0, 0);
           }
+          const ghostsShown = workspaceMode === "live" && effectiveSpace === "field" && !liveState.hasPose ? liveState.ambiguous : [];
+          for (const [i, ghost] of ghosts.entries()) {
+            const at = ghostsShown[i];
+            ghost.visible = at !== undefined;
+            if (!at) continue;
+            ghost.scale.set(robotChassis.chassisL, robotChassis.bumperH, robotChassis.chassisW);
+            ghost.position.set(at.x, robotChassis.bumperH / 2, FIELD_W - at.y);
+            ghost.rotation.set(0, ((at.headingDeg ?? 0) * Math.PI) / 180, 0);
+          }
+          const ghostsAt = ghostsShown.map((at) => `${at.x.toFixed(2)},${at.y.toFixed(2)}`).join(" ");
+          if (hostEl && hostEl.dataset.ambiguousRobots !== ghostsAt) hostEl.dataset.ambiguousRobots = ghostsAt;
 
           // Strict Coordinate Space Visibility & Clamped Zoom Bounds (never clip under floor or into void!)
           const inFieldLive = workspaceMode === "live" && effectiveSpace === "field";

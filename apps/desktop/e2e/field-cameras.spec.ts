@@ -268,6 +268,9 @@ test("Eidos's mirror verdict: an ambiguous pose places no robot and Results says
     },
   });
   await expect(status).toHaveAttribute("data-loc-status", "standby", SETTLE);
+  // Two faint robots, at the chosen solve and at its mirror, and no solid one.
+  const host = field.locator(".three-host");
+  await expect(host).toHaveAttribute("data-ambiguous-robots", "3.10,2.40 3.40,1.90", SETTLE);
   await app.locator('[data-results-mode="detections"]').click();
   const kpi = app.locator(".det-kpi").filter({ hasText: "Robot Pose" });
   await expect(kpi.locator("b")).toHaveText("Not valid", SETTLE);
@@ -277,6 +280,11 @@ test("Eidos's mirror verdict: an ambiguous pose places no robot and Results says
   await bridge.call("sim.node", { robot_pose: { valid: true, mirror: "disambiguated", translation: [3.1, 2.4, 0], quat: [1, 0, 0, 0], inlier_tags: 1 } });
   await expect(kpi.locator("b")).toHaveText("X 3.10 · Y 2.40 m", SETTLE);
   await expect(kpi.locator("[data-results-pose-disambiguated]")).toHaveText("· disambiguated");
+  // On the field: the chosen pose solid, and nothing else.
+  await app.locator('[data-results-mode="field"]').click();
+  await expect(status).toHaveText(/^X 3\.10m · Y 2\.40m/, SETTLE);
+  await expect(host).toHaveAttribute("data-ambiguous-robots", "", SETTLE);
+  await app.locator('[data-results-mode="detections"]').click();
   // A pose the board found with no mirror verdict says nothing of it.
   await bridge.call("sim.node", { robot_pose: { valid: true, translation: [3.1, 2.4, 0], quat: [1, 0, 0, 0], inlier_tags: 1 } });
   await expect(kpi.locator("[data-results-pose-disambiguated]")).toHaveCount(0, SETTLE);

@@ -101,8 +101,26 @@ export type SolvedSample = {
   poseImuFused: boolean | null;
   poseInlierTags: number | null;
   poseRmsPx: number | null;
+  /** While Eidos calls the pose ambiguous (`status` "ambiguous" with its `alternative`): both solves, the chosen one
+   *  and its mirror, on the field. Neither is trusted, so neither places the robot; empty otherwise. */
+  ambiguous: FieldPlace[];
   detections: SolvedDetectionRow[];
 };
+
+/** A place on the field: metres, and the heading in degrees (null without one). */
+export type FieldPlace = { x: number; y: number; headingDeg: number | null };
+
+/** A pose object's place on the field (`translation`, `quat` [w, x, y, z] or a yaw field); null without a place. */
+function fieldPlace(pose: unknown): FieldPlace | null {
+  if (!pose || typeof pose !== "object") return null;
+  const p = pose as Record<string, unknown>;
+  const tr = extractVec3(p.translation ?? p);
+  if (!tr) return null;
+  const rq = extractQuat(p.quat ?? p.rotation ?? p);
+  const yawField = Number(p.yaw_deg ?? p.heading_deg ?? p.yaw);
+  const headingDeg = rq ? wpiQuatToRpyDeg(rq[0], rq[1], rq[2], rq[3]).yaw : Number.isFinite(yawField) ? yawField : null;
+  return { x: tr[0], y: tr[1], headingDeg };
+}
 
 const FIELD_L = 16.541;
 const FIELD_W = 8.069;
@@ -337,6 +355,9 @@ export function solveDetectionSample(
     typeof explicitRobot === "object" &&
     explicitRobot.valid === false &&
     (typeof explicitRobot.refused === "string" || explicitRobot.status === "ambiguous");
+  const chosen = refused && explicitRobot.status === "ambiguous" ? fieldPlace(explicitRobot) : null;
+  const mirrored = chosen ? fieldPlace(explicitRobot!.alternative) : null;
+  const ambiguous: FieldPlace[] = chosen && mirrored ? [chosen, mirrored] : [];
   if (explicitRobot && typeof explicitRobot === "object" && explicitRobot.valid !== false) {
     const tr = extractVec3(explicitRobot.translation ?? explicitRobot);
     if (tr) {
@@ -491,6 +512,7 @@ export function solveDetectionSample(
     poseImuFused: hasPoseNow && explicit ? explicit.imuFused : null,
     poseInlierTags: hasPoseNow ? (explicit ? explicit.inliers : tagPoseCount > 0 ? tagPoseCount : null) : null,
     poseRmsPx: hasPoseNow && explicit ? explicit.rms : null,
+    ambiguous,
     detections: nextRows,
   };
 }

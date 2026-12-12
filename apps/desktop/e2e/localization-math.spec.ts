@@ -364,7 +364,17 @@ test("Eidos's ambiguous verdict places no robot either; a pose the board simply 
       mirror_ratio: 1.1,
     },
   };
-  expect(solveDetectionSample(ambiguous, [RAZE_CAM], [TAG_1], { x: 1, y: 2, headingDeg: 0 }).hasPose).toBe(false);
+  const res = solveDetectionSample(ambiguous, [RAZE_CAM], [TAG_1], { x: 1, y: 2, headingDeg: 0 });
+  expect(res.hasPose).toBe(false);
+  // Both solves, the chosen one and its mirror, each with its heading, for the field's two faint robots.
+  expect(res.ambiguous.map((p) => [p.x, p.y, Math.round(p.headingDeg ?? NaN)])).toEqual([
+    [14.2, 4.1, 0],
+    [14.6, 3.2, 23],
+  ]);
+  // Without its alternative there is no pair to draw.
+  const lone = { ...ambiguous, robot_pose: { ...ambiguous.robot_pose, alternative: undefined } };
+  expect(solveDetectionSample(lone, [RAZE_CAM], [TAG_1], { x: 1, y: 2, headingDeg: 0 }).ambiguous).toEqual([]);
   const notFound = { ...base, robot_pose: { valid: false, status: "calibrated", inlier_tags: 0 } };
   expect(solveDetectionSample(notFound, [RAZE_CAM], [TAG_1], { x: 1, y: 2, headingDeg: 0 }).hasPose).toBe(true);
+  expect(solveDetectionSample(notFound, [RAZE_CAM], [TAG_1], { x: 1, y: 2, headingDeg: 0 }).ambiguous).toEqual([]);
 });
