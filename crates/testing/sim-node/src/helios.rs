@@ -2480,6 +2480,80 @@ mod tests {
         }
     }
 
+    /// `calibration.get` says where the pipeline's calibration uncertainty comes from, by helios-api's rule (HeliOS
+    /// 2026-12-11): a saved solve's own (`solved`), the stated default for an import that carries none (`default`),
+    /// another an import carries (`given`); the nominal lens, nothing calibrated, `none`.
+    #[test]
+    fn calibration_get_says_where_its_uncertainty_comes_from() {
+        let mut journal = Journal::new();
+        // Nothing saved at the nominal lens's own size: the nominal lens.
+        let nominal = journal
+            .answer(
+                "calibration.get",
+                br#"{"camera":"cam0","width":1280,"height":800}"#,
+            )
+            .unwrap();
+        assert_eq!(
+            (
+                nominal["nominal"].clone(),
+                nominal["uncertainty_from"].clone()
+            ),
+            (json!(true), json!("none"))
+        );
+
+        let period = crate::styx::frame_period_ns(crate::styx::CAM0_FPS_MILLI);
+        journal.calibration.set_target(true);
+        journal
+            .answer(
+                "calibration.start",
+                br#"{"target":{"kind":"chessboard","cols":9,"rows":6,"square_m":0.025},"capture":"auto"}"#,
+            )
+            .unwrap();
+        for n in 0..(9_000_000_000 / period) {
+            journal.calibration.update_at(n * period).unwrap();
+        }
+        journal.answer("calibration.solve", b"").unwrap();
+        journal
+            .answer("calibration.save", br#"{"force":true}"#)
+            .unwrap();
+        let (width, height) = crate::calibration::SIZE;
+        let get = |journal: &mut Journal| {
+            journal
+                .answer(
+                    "calibration.get",
+                    json!({"camera": "cam0", "width": width, "height": height})
+                        .to_string()
+                        .as_bytes(),
+                )
+                .unwrap()
+        };
+        let solved = get(&mut journal);
+        assert_eq!(solved["uncertainty_from"], "solved", "{solved}");
+        assert!(
+            solved["calibration"]["uncertainty"]["views"].as_u64() > Some(0),
+            "{solved}"
+        );
+
+        let put = |journal: &mut Journal, calibration: &Value| {
+            journal
+                .answer(
+                    "calibration.put",
+                    json!({"camera": "cam0", "width": width, "height": height, "calibration": calibration})
+                        .to_string()
+                        .as_bytes(),
+                )
+                .unwrap();
+        };
+        let mut bare = solved["calibration"].clone();
+        bare.as_object_mut().unwrap().remove("uncertainty");
+        put(&mut journal, &bare);
+        assert_eq!(get(&mut journal)["uncertainty_from"], "default");
+        let mut given = bare.clone();
+        given["uncertainty"] = json!({"kind": "stated", "sigma": {"fx": 1.0}});
+        put(&mut journal, &given);
+        assert_eq!(get(&mut journal)["uncertainty_from"], "given");
+    }
+
     /// The live topics and `calibration.view` give helios-api's shapes (HeliOS aad1ad1b): a tag result stamped with
     /// its frame's capture time and sequence; a calibration frame message per frame, its kept views listed with
     /// their frames' times; a solve's result with each view's pose; a kept view's corners as kept and reprojected,

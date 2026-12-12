@@ -348,8 +348,23 @@ impl Calibration {
         })?;
         Ok(json!({
             "camera": STREAM, "width": calibration["width"], "height": calibration["height"], "calibration": calibration,
-            "nominal": false, "nominal_from": null,
+            "uncertainty_from": uncertainty_from(calibration), "nominal": false, "nominal_from": null,
         }))
+    }
+}
+
+/// Where the uncertainty the board's pipeline takes for a kept calibration comes from (`calibration.get`'s
+/// `uncertainty_from`), by helios-api's rule (`calibration::uncertainty_from`, HeliOS 2026-12-11): `solved`, a fit's
+/// own from its views; `default`, the stated default for one that carries none (an import); `given`, any other it
+/// carries. A nominal lens answers `none`.
+fn uncertainty_from(calibration: &Value) -> &'static str {
+    let u = &calibration["uncertainty"];
+    if !u.is_object() {
+        "default"
+    } else if u["kind"] == "solved" && u["views"].as_u64().is_some_and(|v| v > 0) {
+        "solved"
+    } else {
+        "given"
     }
 }
 
@@ -386,6 +401,7 @@ fn nominal(width: u32, height: u32) -> Option<Value> {
             "lens": "fisheye", "width": w, "height": h, "fx": f, "fy": f, "cx": cx, "cy": cy, "skew": 0.0,
             "k1": 0.0, "k2": 0.0, "k3": 0.0, "k4": 0.0, "k5": 0.0, "k6": 0.0, "p1": 0.0, "p2": 0.0,
         },
+        "uncertainty_from": "none",
         "nominal": true,
         "nominal_from": format!(
             "equal-angle fisheye from the lens's stated {NOMINAL_DIAGONAL_DEG:.0}° diagonal: half diagonal {half_diagonal:.1} px over {:.0}°",

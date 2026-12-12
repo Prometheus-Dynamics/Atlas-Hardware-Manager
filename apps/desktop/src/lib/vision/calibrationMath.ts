@@ -411,3 +411,30 @@ export function targetSvg(t: TargetSpec): { svg: string; wMm: number; hMm: numbe
     `</svg>`;
   return { svg, wMm: w, hMm: h };
 }
+
+/**
+ * Where the uncertainty the board's pipeline takes for its kept calibration comes from (`calibration.get`'s
+ * `uncertainty_from`, HeliOS 2026-12-11), in words for the calibration page; null when the board does not say.
+ * `solved`: the calibration's own solve, with its views and RMS (`calibration.uncertainty.views`, `.rms_px`).
+ * `default`: it carries none (an import), so the board's stated default is used. `given`: another the file carries.
+ * `none`: the nominal lens, nothing calibrated.
+ */
+export function uncertaintyWords(from: unknown, calibration: unknown): string | null {
+  const u = (calibration as { uncertainty?: { views?: unknown; rms_px?: unknown } } | null | undefined)?.uncertainty;
+  switch (from) {
+    case "solved": {
+      const views = typeof u?.views === "number" ? `${u.views} views` : null;
+      const rms = typeof u?.rms_px === "number" && Number.isFinite(u.rms_px) ? `${u.rms_px.toFixed(2)} px` : null;
+      const said = [views, rms].filter(Boolean).join(", ");
+      return said ? `From this solve (${said})` : "From this solve";
+    }
+    case "default":
+      return "Default for an imported calibration";
+    case "given":
+      return "As given in the calibration file";
+    case "none":
+      return "Wide: nominal lens, not calibrated";
+    default:
+      return null;
+  }
+}

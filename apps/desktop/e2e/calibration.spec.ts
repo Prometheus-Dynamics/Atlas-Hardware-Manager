@@ -146,6 +146,11 @@ test("a session on the board: corners on the preview, 12 kept views, a solve, it
 
   await tab.locator("[data-calib-save]").click();
   await expect(tab.locator(".notice-body")).toContainText("Saved on the board: /data/calibrations/lemnos_cam0-sim.isp1/160x120.json.", SETTLE);
+  // Saved, the solve shown is what the board keeps, and its pipeline takes the solve's own uncertainty
+  // (`calibration.get`'s `uncertainty_from`), with its views and RMS.
+  const from = tab.locator("[data-calib-uncertainty-from]");
+  await expect(from).toHaveAttribute("data-calib-uncertainty-from", "solved", SETTLE);
+  await expect(from).toHaveText(/^\s*Uncertainty\s*From this solve \(12 views, 0\.18 px\)\s*$/);
 
   await tab.locator("[data-calib-export]").click();
   const exp = app.getByRole("dialog", { name: /Export calibration JSON/i });
@@ -199,6 +204,10 @@ test("the camera's mount is kept on the board and read back; a calibration file 
   await expect(flow.getByRole("tab", { name: /Distortion & Verify/ })).toHaveAttribute("aria-selected", "true");
   await expect(tab.locator("[data-calib-source]")).toHaveText("Kept on the board");
   await expect(tab.locator("[data-calib-intrinsics]")).toContainText("905.2 / 904.8");
+  // A file carries no uncertainty of its own: the board's pipeline takes its stated default, and the page says so.
+  const from = tab.locator("[data-calib-uncertainty-from]");
+  await expect(from).toHaveAttribute("data-calib-uncertainty-from", "default", SETTLE);
+  await expect(from).toHaveText(/^\s*Uncertainty\s*Default for an imported calibration\s*$/);
   await expectNoOverflow(app);
   await shotBoth(app, "9-verify-imported");
 });

@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { exportCalibration, importCalibration, readCalibration } from "../src/lib/vision/calibrationMath";
+import { exportCalibration, importCalibration, readCalibration, uncertaintyWords } from "../src/lib/vision/calibrationMath";
 
 // The Raze's own PhotonVision calibration of its camera at 1280 x 800: the file the Raze image installs as
 // default_calibrations/lemnos_cam0-sensor/1280x800.json (photonvision-image 67b19638, pv2027-styx raze-leds), its
@@ -77,4 +77,16 @@ test("what cannot be converted is refused with the reason", () => {
     });
   expect(error(importCalibration(cv("equidistant")))).toContain('"equidistant"');
   expect(importCalibration(cv("fisheye"))).toMatchObject({ calibration: { lens: "fisheye", k3: 0.3, k4: 0.4 } });
+});
+
+test("where the board takes a calibration's uncertainty from reads in words, and nothing when it does not say", () => {
+  const solved = { uncertainty: { kind: "solved", views: 40, rms_px: 0.3149 } };
+  expect(uncertaintyWords("solved", solved)).toBe("From this solve (40 views, 0.31 px)");
+  expect(uncertaintyWords("solved", {})).toBe("From this solve");
+  expect(uncertaintyWords("default", {})).toBe("Default for an imported calibration");
+  expect(uncertaintyWords("given", { uncertainty: { kind: "stated" } })).toBe("As given in the calibration file");
+  expect(uncertaintyWords("none", null)).toBe("Wide: nominal lens, not calibrated");
+  // A board from before the field, or a word Atlas does not know: no row.
+  expect(uncertaintyWords(undefined, solved)).toBeNull();
+  expect(uncertaintyWords("measured", solved)).toBeNull();
 });

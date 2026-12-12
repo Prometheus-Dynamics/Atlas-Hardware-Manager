@@ -37,6 +37,7 @@
     readCalibration,
     shiftPx,
     transformMount,
+    uncertaintyWords,
     type ExportFormat,
     type Transform,
   } from "./calibrationMath";
@@ -579,6 +580,11 @@
   let result = $state<Result | null>(null);
   /** The calibration the board keeps for the camera's current size (`calibration.get`), null when none. */
   let savedCalibration = $state<unknown | null>(null);
+  /** Where the board's pipeline takes the kept calibration's uncertainty from (`calibration.get`'s
+   *  `uncertainty_from`): solved, default, given or none; null when the board does not say. */
+  let uncertaintyFrom = $state<string | null>(null);
+  /** The solve last saved on the board: while it is the one shown, it is what the board keeps. */
+  let savedResult = $state<Result | null>(null);
   /** Whether the board has answered for the size (kept or none); false while asking or when the call failed. */
   let savedKnown = $state(false);
   let busy = $state(false);
@@ -830,7 +836,14 @@
   const saveOnBoard = () =>
     act(async () => {
       const answer = await ask<{ path?: string; tag_graph?: string }>("save", { session: session?.id, force: false });
-      savedCalibration = result?.calibration ?? savedCalibration;
+      // Read back as the board keeps it, with where its pipeline takes the uncertainty from.
+      const size = readCalibration(result?.calibration);
+      const back = size
+        ? await ask<{ calibration?: unknown; uncertainty_from?: unknown }>("get", { camera: styxId, width: size.width, height: size.height }).catch(() => null)
+        : null;
+      savedCalibration = back?.calibration ?? result?.calibration ?? savedCalibration;
+      uncertaintyFrom = typeof back?.uncertainty_from === "string" ? back.uncertainty_from : null;
+      savedResult = result;
       savedKnown = true;
       notice = { tone: "ok", text: `Saved on the board${answer.path ? `: ${answer.path}` : ""}.${graphWords(answer.tag_graph)}` };
     });
@@ -886,13 +899,15 @@
     savedKnown = false;
     void (async () => {
       try {
-        const answer = await ask<{ calibration?: unknown; nominal?: boolean }>("get", { camera, width: w, height: h });
+        const answer = await ask<{ calibration?: unknown; nominal?: boolean; uncertainty_from?: unknown }>("get", { camera, width: w, height: h });
         // A nominal lens is the board's word for one nothing calibrated: none is kept, and it is drawn as nominal.
         nominalLens = answer.nominal === true ? lensFromAnswer(answer) : null;
         savedCalibration = answer.nominal === true ? null : (answer.calibration ?? null);
+        uncertaintyFrom = typeof answer.uncertainty_from === "string" ? answer.uncertainty_from : null;
         savedKnown = true;
       } catch (e) {
         savedCalibration = null;
+        uncertaintyFrom = null;
         nominalLens = null;
         if (words(e).includes(NOT_SAVED)) savedKnown = true;
         else notice = { tone: "err", text: words(e) };
@@ -938,6 +953,8 @@
     const lens = shownLens;
     untrack(() => drawMountCone)?.(lens);
   });
+  /** The kept calibration's uncertainty source in words (the board's `uncertainty_from`). */
+  const keptUncertainty = $derived(uncertaintyWords(uncertaintyFrom, savedCalibration));
   const calibSource = $derived(readCalibration(result?.calibration) ? "solve" : calib ? "saved" : null);
   /** k1 as the board reported it, or "—". */
   const k1Text = $derived(calib && calib.k.k1 !== undefined ? calib.k.k1.toFixed(4) : "—");
@@ -1212,8 +1229,9 @@
         height: imported.height,
         calibration: imported.calibration,
       });
-      const back = await ask<{ calibration?: unknown }>("get", { camera: styxId, width: imported.width, height: imported.height });
+      const back = await ask<{ calibration?: unknown; uncertainty_from?: unknown }>("get", { camera: styxId, width: imported.width, height: imported.height });
       savedCalibration = back.calibration ?? null;
+      uncertaintyFrom = typeof back.uncertainty_from === "string" ? back.uncertainty_from : null;
       savedKnown = true;
       result = null;
       notice = {
@@ -3656,8 +3674,18 @@
                   <b>{report.held_out_px !== undefined ? `${report.held_out_px.toFixed(3)} px` : "—"} / {report.mean_px !== undefined ? `${report.mean_px.toFixed(3)} px` : "—"}</b>
                 </div>
               {/if}
+              {#if keptUncertainty && (calibSource === "saved" || (savedResult !== null && savedResult === result))}
+                <div style="grid-column:1 / -1" data-calib-uncertainty-from={uncertaintyFrom}>
+                  <span class="faint">Uncertainty</span><b>{keptUncertainty}</b>
+                </div>
+              {/if}
             {:else}
               <div style="grid-column:1 / -1"><span class="faint">Waiting for a calibration</span><b>—</b></div>
+              {#if nominalLens && keptUncertainty}
+                <div style="grid-column:1 / -1" data-calib-uncertainty-from={uncertaintyFrom}>
+                  <span class="faint">Uncertainty</span><b>{keptUncertainty}</b>
+                </div>
+              {/if}
             {/if}
           </div>
         </div>
