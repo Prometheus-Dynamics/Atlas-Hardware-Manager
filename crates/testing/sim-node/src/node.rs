@@ -788,6 +788,22 @@ impl SimNode {
         Ok(())
     }
 
+    /// Gives a run its latest fault, or clears it (see [`crate::helios::SimHelios::set_run_fault`]).
+    ///
+    /// # Errors
+    ///
+    /// When no simulated helios-api runs.
+    pub fn set_run_fault(
+        &self,
+        graph: &str,
+        fault: Option<serde_json::Value>,
+    ) -> Result<(), String> {
+        let helios = lock(&self.helios);
+        let helios = helios.as_ref().ok_or("no simulated helios-api runs")?;
+        helios.set_run_fault(graph, fault);
+        Ok(())
+    }
+
     /// Sets the robot pose the tag pipeline gives (see [`crate::helios::SimHelios::set_robot_pose`]).
     ///
     /// # Errors

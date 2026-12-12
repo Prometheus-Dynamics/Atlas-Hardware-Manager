@@ -83,3 +83,36 @@ test("an AI pipeline shows its NPU: Ready, Degraded with Lemnos's reason, or Not
   await expect(npu).toHaveAttribute("data-ml-npu", "absent", SETTLE);
   await expect(npu.locator(".chip")).toHaveText("NPU Not present");
 });
+
+// 12-10 itself: the chip was healthy and the failure was the client's (lemnosd refused Eidos's hello), so no device
+// state could show it. HeliOS f3849c86 gives each run its latest daedalusd fault; the pipeline shows it in the node's
+// own words beside the NPU, until the run's next result clears it.
+test("an AI pipeline whose runs fail says so in the node's words, beside an NPU that is itself Ready", async ({ app, bridge }) => {
+  await demoSettled(app);
+  const id = BOARD.id;
+  await bridge.call("sim.node", { helios_catalog: 3, styx: true });
+  await expect
+    .poll(async () => ((await bridge.call("board.helios.offers", { id })) as { calls: string[] }).calls, SETTLE)
+    .toContain("board.pipeline.activate");
+  await app.locator("aside.side").getByText(BOARD.name, { exact: true }).click();
+  await app.locator('[data-ws="pipelines"]').click();
+  const ws = app.locator('[data-workspace="pipelines"]');
+  await ws.locator("[data-new-pipeline]").click();
+  await app.getByRole("button", { name: /AI Image Classification/i }).first().click();
+  await app.getByRole("textbox", { name: "Pipeline Name" }).fill("ml-classify-2");
+  await app.getByRole("button", { name: "Create Pipeline", exact: true }).click();
+  await expect(ws.locator(".pipe-list .pipe-wrap", { hasText: "ml-classify-2" }).first().locator(".state-pill.running")).toBeVisible(SETTLE);
+  const npu = ws.locator("[data-ml-npu]");
+  await expect(npu).toHaveAttribute("data-ml-npu", "ready", SETTLE);
+  await expect(npu.locator("[data-ml-fault]")).toHaveCount(0);
+
+  const reason = "the NPU link to lemnosd failed; retrying after a backoff";
+  await bridge.call("sim.node", { run_fault: { graph: "ml-classify-2", fault: { node: "AI Image Classifier", reason, consecutive: 25 } } });
+  await expect(npu.locator("[data-ml-fault]")).toHaveText("Failing ×25", SETTLE);
+  await expect(npu.locator("[data-ml-fault-reason]")).toHaveText(`AI Image Classifier: ${reason}`);
+  await expect(npu.locator("[data-ml-fault]")).toHaveClass(/err/);
+
+  // The run's next result clears it.
+  await bridge.call("sim.node", { run_fault: { graph: "ml-classify-2", fault: null } });
+  await expect(npu.locator("[data-ml-fault]")).toHaveCount(0, SETTLE);
+});

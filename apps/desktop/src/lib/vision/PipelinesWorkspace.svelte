@@ -1070,6 +1070,10 @@
   // What the board says it runs (`board.pipeline.list`), nothing before it has said.
   let runningPipeIds = $state<string[]>([]);
   let runningCameraByPipe = $state<Record<string, string>>({});
+  /** Each run's latest daedalusd fault by its graph, from the result's `runs[].fault` (HeliOS f3849c86): the node at
+   *  fault, its own words, and how many in a row; gone on the run's next result. */
+  type RunFault = { node: string; reason: string; consecutive: number };
+  let runFaultByPipe = $state<Record<string, RunFault>>({});
   let selectedNodeUid = $state<string>("n2");
   let editingPipeId = $state<string | null>(null);
 
@@ -2143,6 +2147,19 @@
   function takeResult(raw: unknown) {
     const sample = tryParseJson(raw);
     if (!sample || typeof sample !== "object") return;
+    // HeliOS says every run on every result; a result without `runs` carries no fault.
+    const faults: Record<string, RunFault> = {};
+    for (const r of Array.isArray(sample.runs) ? (sample.runs as Record<string, unknown>[]) : []) {
+      const f = r?.fault as Record<string, unknown> | null | undefined;
+      const g = typeof r?.graph === "string" ? r.graph.trim() : "";
+      if (!g || !f || typeof f !== "object" || typeof f.reason !== "string" || !f.reason.trim()) continue;
+      faults[g] = {
+        node: typeof f.node === "string" ? f.node.trim() : "",
+        reason: f.reason.trim(),
+        consecutive: typeof f.consecutive === "number" && Number.isFinite(f.consecutive) ? f.consecutive : 1,
+      };
+    }
+    if (JSON.stringify(faults) !== JSON.stringify(runFaultByPipe)) runFaultByPipe = faults;
     if (Array.isArray(sample.runs)) {
       const nextMap: Record<string, string> = { ...runningCameraByPipe };
       let syncedAnyParam = false;
@@ -3600,6 +3617,9 @@
       .toLowerCase(),
   );
   const mlNpu = $derived(isSelectedMlPipe && mlAccelSetting !== "cpu" ? npuStatus(hardware) : null);
+  // The run's latest fault, while it runs: what failed, in the node's own words (12-10: "the NPU link to lemnosd
+  // failed; retrying after a backoff", which no device state could show).
+  const mlFault = $derived(isSelectedMlPipe && isActiveRunning ? (runFaultByPipe[activePipe.id] ?? null) : null);
   const liveMlAccelLabel = $derived.by(() => {
     const lo = (liveMlPayload?.accelerator ?? "").trim().toLowerCase();
     if (!lo) return "";
@@ -5462,11 +5482,16 @@
                     {/if}
                     </div>
                     <!-- Always one line, so the box below never moves. -->
-                    {#if mlNpu}
-                      {@const tone = mlNpu.state === "ready" ? "ok" : mlNpu.state === "absent" || mlNpu.state === "held" ? "neu" : mlNpu.state === "failed" ? "err" : "warn"}
-                      <div class="ml-npu out-foot mono" data-ml-npu={mlNpu.state}>
-                        <span class="chip {tone}"><span class="dot {tone}"></span>NPU {mlNpu.word}</span>
-                        {#if mlNpu.reason}<span class="ell" data-ml-npu-reason>{mlNpu.reason}</span>{/if}
+                    {#if mlNpu || mlFault}
+                      {@const tone = !mlNpu ? "neu" : mlNpu.state === "ready" ? "ok" : mlNpu.state === "absent" || mlNpu.state === "held" ? "neu" : mlNpu.state === "failed" ? "err" : "warn"}
+                      <div class="ml-npu mono" data-ml-npu={mlNpu?.state ?? "unused"}>
+                        {#if mlNpu}<span class="chip {tone}"><span class="dot {tone}"></span>NPU {mlNpu.word}</span>{/if}
+                        {#if mlFault}
+                          <span class="chip err" data-ml-fault={mlFault.consecutive}><span class="dot err"></span>Failing ×{mlFault.consecutive}</span>
+                          <span class="why" data-ml-fault-reason>{mlFault.node ? `${mlFault.node}: ` : ""}{mlFault.reason}</span>
+                        {:else if mlNpu?.reason}
+                          <span class="why" data-ml-npu-reason>{mlNpu.reason}</span>
+                        {/if}
                       </div>
                     {/if}
                     {#if isSelectedMlPipe && (liveMlAccelLabel || liveMlTimingStages.length > 0)}
@@ -7584,11 +7609,16 @@
     font-size: 10px;
     color: var(--fg-faint);
   }
+  /* The chips, then the reason on a line of its own: the panel is narrow and the reason is what says what failed. Its
+     height is kept whether or not there is a reason, so a fault coming or going never moves the box below. */
   .ml-npu {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
+    align-content: flex-start;
+    gap: 4px 8px;
     min-width: 0;
+    min-height: 56px;
     padding-top: 6px;
     border-top: 1px solid var(--hairline);
     font-size: 10px;
@@ -7596,6 +7626,17 @@
   }
   .ml-npu .chip {
     flex: none;
+  }
+  .ml-npu .why {
+    flex: 1 0 100%;
+    min-width: 0;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+    white-space: normal;
+    line-height: 1.3;
   }
   .ml-accel-tag {
     padding: 1px 5px;

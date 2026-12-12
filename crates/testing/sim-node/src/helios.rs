@@ -317,6 +317,9 @@ struct InView {
     /// `board.clock.peers`' answer, as a test gives it: none by default (the board hears no peer), so the sim makes
     /// up no offset.
     clock_peers: Vec<Value>,
+    /// Each run's latest daedalusd fault by its graph, as a test gives it (`{node, reason, consecutive}`): on its
+    /// `runs[]` entry until the test clears it (HeliOS f3849c86: until the run's next result). None by default.
+    run_faults: BTreeMap<String, Value>,
 }
 
 impl Default for InView {
@@ -326,6 +329,7 @@ impl Default for InView {
             cameras: BTreeMap::new(),
             robot_pose: None,
             clock_peers: Vec::new(),
+            run_faults: BTreeMap::new(),
         }
     }
 }
@@ -1259,7 +1263,8 @@ impl Journal {
         if let Some(pose) = &self.in_view.robot_pose {
             out["robot_pose"] = refuse_ambiguous(pose.clone());
         }
-        if self.active_runs.len() > 1 {
+        // HeliOS always says every run; the sim says them with more than one run, or a fault to carry.
+        if self.active_runs.len() > 1 || !self.in_view.run_faults.is_empty() {
             let runs: Vec<Value> = self
                 .active_runs
                 .iter()
@@ -1269,6 +1274,7 @@ impl Journal {
                         "run_id": run.run_id,
                         "camera": run.camera,
                         "rate_hz": rate_hz,
+                        "fault": self.in_view.run_faults.get(&run.graph).cloned().unwrap_or(Value::Null),
                     })
                 })
                 .collect();
@@ -1903,6 +1909,18 @@ impl SimHelios {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clock_peers = peers;
+    }
+
+    /// Gives the run of `graph` its latest daedalusd fault (`{node, reason, consecutive}`), or clears it (`None`).
+    pub fn set_run_fault(&self, graph: &str, fault: Option<Value>) {
+        let mut in_view = self
+            .in_view
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match fault {
+            Some(fault) => in_view.run_faults.insert(graph.to_owned(), fault),
+            None => in_view.run_faults.remove(graph),
+        };
     }
 
     /// Puts a calibration target in view of the simulated camera, or takes it away.
@@ -2689,6 +2707,36 @@ mod tests {
         assert_eq!(refuse_ambiguous(pose(0.39)), pose(0.39));
         let invalid = json!({ "valid": false, "ambiguity": 0.9 });
         assert_eq!(refuse_ambiguous(invalid.clone()), invalid);
+    }
+
+    /// A run's fault goes out on its `runs[]` entry as HeliOS f3849c86 gives it; a run without one says null.
+    #[test]
+    fn a_runs_fault_goes_out_on_its_runs_entry() {
+        let api = board_api();
+        let mut journal = Journal {
+            catalog: catalog_nodes(3),
+            ..Journal::new()
+        };
+        journal
+            .answer("board.pipeline.activate", br#"{"name":"ml-classify-live"}"#)
+            .unwrap();
+        let period = crate::styx::frame_period_ns(crate::styx::CAM0_FPS_MILLI);
+        assert!(journal.detections_at(40 * period).get("runs").is_none());
+        let fault = json!({
+            "node": "AI Image Classifier",
+            "reason": "the NPU link to lemnosd failed; retrying after a backoff",
+            "consecutive": 25,
+        });
+        journal
+            .in_view
+            .run_faults
+            .insert("ml-classify-live".to_owned(), fault.clone());
+        let result = journal.detections_at(41 * period);
+        assert_fits(&api, "pipeline_detections", &result);
+        assert_eq!(result["runs"][0]["graph"], "ml-classify-live");
+        assert_eq!(result["runs"][0]["fault"], fault);
+        journal.in_view.run_faults.clear();
+        assert!(journal.detections_at(42 * period).get("runs").is_none());
     }
 
     /// `board.clock.peers` hears no peer until a test gives one, and gives each as helios-api's `clock_peer`.

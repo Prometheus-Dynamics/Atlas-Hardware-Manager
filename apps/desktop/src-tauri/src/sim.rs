@@ -1621,6 +1621,11 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 replay_frames: Option<u64>,
             }
             #[derive(Deserialize)]
+            struct RunFault {
+                graph: String,
+                fault: Option<serde_json::Value>,
+            }
+            #[derive(Deserialize)]
             struct DeviceHealth {
                 device: String,
                 health: String,
@@ -1711,6 +1716,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 /// The boards the board's clock hears, as `board.clock.peers` answers them (`[{node, at_ns, offset_ns,
                 /// sigma_ns, drift_ppb, drift_sigma_ppb, using, methods}]`); none by default.
                 clock_peers: Option<Vec<serde_json::Value>>,
+                /// A run's latest daedalusd fault, `{graph, fault}` (`fault` `{node, reason, consecutive}`, or null to
+                /// clear it), on that run's `runs[]` entry (HeliOS f3849c86).
+                run_fault: Option<RunFault>,
                 /// How the simulated board takes a pipeline start or stop: `none`, `refuse` (refused with a reason)
                 /// or `silent` (never answered) (atlas-sim-node `helios::PipelineFault`).
                 pipeline_fault: Option<String>,
@@ -1877,6 +1885,11 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                     let helios = helios.and_then(|()| {
                         hook.clock_peers
                             .map_or(Ok(()), |peers| node.set_clock_peers(peers))
+                    });
+                    let helios = helios.and_then(|()| {
+                        hook.run_fault.map_or(Ok(()), |given| {
+                            node.set_run_fault(&given.graph, given.fault)
+                        })
                     });
                     let helios = helios.and_then(|()| {
                         hook.robot_pose
