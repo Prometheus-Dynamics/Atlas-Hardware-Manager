@@ -1,0 +1,139 @@
+[package]
+name = "atlas-app"
+description = "The Atlas desktop app: a Tauri window over the Atlas core. Every command is async; state reaches the UI by events."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "atlas_app"
+
+[[bin]]
+name = "atlas-app"
+path = "src/main.rs"
+
+# The UI bridge: the same calls and events as the window, served on 127.0.0.1 to a browser, with
+# the simulated devices only. It is how the click tests (scripts/ui-gate.sh) reach the real core.
+# It is never part of a bundle: it needs the `sim` feature, which no bundle is built with.
+[[bin]]
+name = "atlas-ui-bridge"
+path = "src/bin/ui_bridge.rs"
+required-features = ["sim"]
+
+[features]
+default = []
+# The simulated devices and the UI bridge. For development and the UI gate only.
+sim = [
+    "dep:atlas-mock",
+    "dep:atlas-sim-node",
+    "dep:atlas-driver-rockchip",
+    "dep:hyper",
+    "dep:hyper-util",
+    "dep:http-body-util",
+    "tokio/net",
+    "orion/actions",
+    "orion/files",
+    "orion/provider",
+]
+# The UI is embedded in the binary instead of read from the dev server. `cargo tauri build` sets
+# it; a plain `cargo build` needs it named to get a window that runs on its own.
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+# Reads HeliOS's api/board.toml (the pinned helios submodule) into the contract the board calls are checked
+# against (build.rs, crate::contract). Already in the lock through Tauri's build.
+toml = "1"
+
+[dependencies]
+# HeliOS's add-on reader (docs/addons.md): the package check before upload and the declared calls of a page. The
+# one reader of the format, at the pinned helios submodule.
+helios-addons = { path = "../../../helios/crates/helios-addons" }
+# A board's diagnostics capture: how long one takes on the board (CAPTURE_LIMIT), the bound of Atlas's wait for it.
+helios-diagnostics = { path = "../../../helios/crates/helios-diagnostics" }
+# The manifest of an add-on package, read before it is sent (crate::addons).
+toml = "1"
+atlas-driver = { path = "../../../crates/core/driver" }
+atlas-files = { path = "../../../crates/board/files" }
+atlas-inventory = { path = "../../../crates/core/inventory" }
+atlas-jobs = { path = "../../../crates/core/jobs" }
+atlas-release = { path = "../../../crates/core/release" }
+atlas-log = { path = "../../../crates/core/log" }
+atlas-types = { path = "../../../crates/core/types" }
+atlas-board = { path = "../../../crates/drivers/board" }
+atlas-catalog = { path = "../../../crates/core/catalog" }
+atlas-controller = { path = "../../../crates/drivers/controller" }
+atlas-controller-info = { path = "../../../crates/drivers/controller-info" }
+atlas-controller-products = { path = "../../../crates/drivers/controller-products" }
+atlas-controller-reach = { path = "../../../crates/drivers/controller-reach" }
+atlas-driver-disk = { path = "../../../crates/drivers/disk" }
+atlas-driver-espressif = { path = "../../../crates/drivers/espressif" }
+atlas-espressif = { path = "../../../crates/flash/espressif" }
+atlas-robot = { path = "../../../crates/drivers/robot" }
+atlas-session = { path = "../../../crates/board/session" }
+atlas-access = { path = "../../../crates/board/access" }
+atlas-actions = { path = "../../../crates/board/actions" }
+atlas-board-data = { path = "../../../crates/drivers/board-data" }
+atlas-board-slots = { path = "../../../crates/drivers/board-slots" }
+atlas-nt = { path = "../../../crates/board/nt" }
+atlas-slots = { path = "../../../crates/core/slots" }
+atlas-topics = { path = "../../../crates/board/topics" }
+atlas-usb-gateway = { path = "../../../crates/board/usb-gateway" }
+# The in-process local server finds the microcontrollers on this computer's USB serial ports by their hello
+# (src/mcu.rs, the coordinator's MCU ruling 2026-12-05).
+orion = { workspace = true, features = ["local-server-devices", "board-config"] }
+# The flash flow: the image reader, the Rockchip boot ROM loader on a USB bus, the disk writer.
+async-trait = "0.1"
+atlas-disk = { path = "../../../crates/flash/disk" }
+atlas-image = { path = "../../../crates/flash/image" }
+atlas-flash-flow = { path = "../../../crates/core/flash-flow" }
+atlas-first-flash = { path = "../../../crates/board/first-flash" }
+atlas-gadget-flash = { path = "../../../crates/flash/gadget-flash" }
+# The Raspberry Pi boot ROM driver, and (on Linux) the storage-gadget flash's host shared with `atlas flash`.
+atlas-gadget-linux = { path = "../../../crates/flash/gadget-linux" }
+atlas-rpi = { path = "../../../crates/drivers/rpi" }
+atlas-rpiboot = { path = "../../../crates/flash/rpiboot" }
+atlas-rockchip = { path = "../../../crates/flash/rockchip" }
+atlas-usb = { path = "../../../crates/flash/usb" }
+tauri-plugin-dialog = { version = "2", default-features = false, features = ["xdg-portal"] }
+# Opens a folder in the file manager and a robot device's own page in the browser.
+tauri-plugin-opener = "2"
+# The simulated devices (feature `sim`): the mock fleet, the simulated Orion node, the simulated
+# USB bus under the real boot ROM driver, and a made-up disk list under the real disk driver.
+atlas-mock = { path = "../../../crates/drivers/mock", optional = true }
+atlas-sim-node = { path = "../../../crates/testing/sim-node", optional = true }
+atlas-driver-rockchip = { path = "../../../crates/drivers/rockchip", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+# The UI bridge's HTTP server (feature `sim`): one task per connection on the runtime. hyper and
+# hyper-util were already in the lock (through the HTTP client); the bridge adds their server side.
+# tiny_http 0.12 is gone: its connection pool could strand a new connection (docs/flakes.md).
+hyper = { version = "1", features = ["server", "http1"], optional = true }
+hyper-util = { version = "0.1", features = ["tokio"], optional = true }
+http-body-util = { version = "0.1", optional = true }
+# Automatic USB-NCM (serial-hash-v1) and LAN mDNS (_orion._tcp.local.) board discovery.
+if-addrs = "0.16"
+mdns-sd = { version = "0.22.1", default-features = false }
+# Base64 for on-demand camera preview frames (and simulated release feed).
+base64 = "0.23"
+# A board's diagnostics capture and Gaia .simbundle archives use tar + zstd + LMNSSIG1 Ed25519 + SHA-256.
+tar = "0.4"
+ruzstd = "0.9"
+ed25519-dalek = "3"
+sha2 = "0.11"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+# `signal`: the exit line names the signal that ended the app (src/exit.rs).
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Filter out composite USB network consoles before Orion opens a microcontroller port.
+orion-serial-ports.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

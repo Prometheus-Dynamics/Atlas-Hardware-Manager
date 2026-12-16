@@ -1,27 +1,18 @@
-# Node / SvelteKit
-.DS_Store
-node_modules
-/build
-/.svelte-kit
-/dist
-/package
-/outputs
-bun.lockb
-.cache
-.env
-.env.*
-!.env.example
-tools/**/rpiboot
-tools/**/rpiboot.exe
-tools/**/mass-storage-gadget64/
-vite.config.js.timestamp-*
-vite.config.ts.timestamp-*
-
-# Cargo / Rust
-# (retain Cargo.lock to ensure reproducible builds)
-debug/
+# Ignored until G8, so parallel PRs cannot conflict on it.
 target/
-src-tauri/gen/
-src-tauri/.cargo/
-**/*.rs.bk
-*.pdb
+**/__pycache__/
+*.py[cod]
+.DS_Store
+.idea/
+.vscode/
+.claude/
+node_modules/
+dist/
+build/
+.svelte-kit/
+# The gate's scratch root (scripts/gate.sh): every temp file of a gate run.
+.scratch/
+# Staged Gaia helios-sim binary bundles for desktop packaging (never committed).
+apps/desktop/src-tauri/bundle/sim/*.simbundle
+# Staged Windows WinUSB driver installer helper fetched at bundle time (never committed).
+apps/desktop/src-tauri/bundle/windows/staged/

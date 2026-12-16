@@ -1,0 +1,75 @@
+[workspace]
+# Every directory directly inside a crates/<folder>/ is a crate. Adding a crate
+# never edits this file. The desktop app's Rust side is "apps/*/src-tauri" (F2).
+members = ["crates/*/*", "apps/*/src-tauri"]
+# vendor/: third-party crates carried with a patch (each one's README says what and why); not Atlas's crates.
+# helios/: the pinned HeliOS checkout. Its crates (helios-addons, used by path) belong to HeliOS's own workspace,
+# helios/crates/Cargo.toml, and inherit its package fields there.
+exclude = ["vendor/*", "helios"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+version = "2027.0.0-beta.1"
+license = "GPL-2.0-or-later"
+rust-version = "1.100.1"
+
+[workspace.dependencies]
+# Locked by commit.
+# Lemnos abcf8070 (Lemnos 2.0.0)
+# Orion b1a557bc (Orion 1.0.0)
+orion = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "b1a557bcfec8df6e3cb6b657954a44a1a88ace06", default-features = false }
+orion-serial-ports = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "b1a557bcfec8df6e3cb6b657954a44a1a88ace06", default-features = false }
+# Lemnos's slot-bundle format: the signing record, the signed message, the manifest's bytes and the bundle rules.
+# Moving it follows docs/pin-move-checklist.md, on the rev the coordinator sends.
+lemnos-slot-store = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "abcf8070f403a0b7e1bf459f432043cfea5c9844", default-features = false }
+# The contract crates Atlas reads a method's tag and names from (the same rev, no new rev): `lemnos-core` is their trait.
+lemnos-core = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "abcf8070f403a0b7e1bf459f432043cfea5c9844", default-features = false }
+lemnos-contract-system-slots = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "abcf8070f403a0b7e1bf459f432043cfea5c9844", default-features = false }
+lemnos-contract-system-reboot = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "abcf8070f403a0b7e1bf459f432043cfea5c9844", default-features = false }
+lemnos-contract-system-flash = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "abcf8070f403a0b7e1bf459f432043cfea5c9844", default-features = false }
+lemnos-contract-indicator = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "abcf8070f403a0b7e1bf459f432043cfea5c9844", default-features = false }
+
+[workspace.lints.rust]
+missing_debug_implementations = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+undocumented_unsafe_blocks = "deny"
+
+# Dev and test builds keep file and line tables only (backtraces still name file and line), not full debug info. Measured
+# interleaved on the gate PC, 2026-11-18: cold build 143/100 s -> 70/73 s, target dir 6.0 -> 3.0 GB, test runs unchanged.
+# For a debugger session with local variables, build with CARGO_PROFILE_DEV_DEBUG=true. Debug assertions and overflow
+# checks are unchanged. Workspace opt-level 1 was measured too and gave nothing (the slow tests' work is in dependencies).
+[profile.dev]
+debug = "line-tables-only"
+
+# The tests hash and decompress hundreds of MiB (bounded-memory and verity checks); unoptimized, sha2 and liblzma set
+# the test step's length. Only these two dependencies are optimized, in the dev profile only: Atlas's own code builds
+# as before, and debug assertions and overflow checks stay on everywhere.
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.lzma-sys]
+opt-level = 3
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# The Atlas release being worked toward. A build from a checkout reports
+# <release>-dev.<commit count>+<commit> (scripts/version-rule.sh atlas_version, the rule of dev's
+# scripts/version.sh); a tagged release sets ATLAS_VERSION. Read by the version rule only.
+[workspace.metadata.atlas]
+release = "2027.0.0"
+
+# ext4-view 1.0.0 (the latest release) refuses META_BLOCK_GROUPS, and the Raze's data partition is meta_bg (Lemnos's
+# image-builder contract, -O meta_bg,^resize_inode). vendor/ext4-view is 1.0.0 with meta_bg descriptor reading added;
+# vendor/ext4-view/README.md says what changed. Drop this when a release reads meta_bg.
+[patch.crates-io]
+ext4-view = { path = "vendor/ext4-view" }

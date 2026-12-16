@@ -1,0 +1,28 @@
+[package]
+name = "atlas-gateway"
+description = "The gateway: an Orion provider on a robot controller (or one of our boards) that publishes the boards in USB boot or maskrom behind it as resources, takes board images by file push into a bounded cache, and runs flashes as detached actions that outlive the client."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "atlas-gateway"
+path = "src/main.rs"
+
+[dependencies]
+atlas-catalog = { path = "../../core/catalog" }
+atlas-usb = { path = "../../flash/usb" }
+hex = "0.4"
+orion = { workspace = true, features = ["actions", "files", "provider"] }
+serde_json = "1"
+sha2 = "0.11"
+thiserror = "2"
+tokio = { version = "1", features = ["rt"] }
+
+[dev-dependencies]
+atlas-sim-node = { path = "../../testing/sim-node" }
+tokio = { version = "1", features = ["rt", "macros"] }
+
+[lints]
+workspace = true

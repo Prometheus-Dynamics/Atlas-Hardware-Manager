@@ -1,0 +1,35 @@
+[package]
+name = "atlas-board"
+description = "The one board driver: finds Orion nodes on a link and identifies them from their hello document and Lemnos's state."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+atlas-driver = { path = "../../core/driver" }
+atlas-session = { path = "../../board/session" }
+atlas-types = { path = "../../core/types" }
+async-trait = "0.1"
+# files: the current heard list. provider: the hosted devices are found by the host's resource records (`hosted`).
+orion = { workspace = true, features = ["actions", "provider", "files"] }
+orion-mdns = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "b1a557bcfec8df6e3cb6b657954a44a1a88ace06" }
+# A hosted device's identity is the board entry of its `snapshot` answer, which is JSON (`hosted`).
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+
+[dev-dependencies]
+atlas-sim-node = { path = "../../testing/sim-node" }
+orion = { workspace = true, features = ["topics", "actions"] }
+tokio = { version = "1", features = ["rt", "macros", "sync", "time"] }
+
+# A simulated controller serves its own heard list and passes TCP sessions to simulated boards.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+orion-file-offers = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "b1a557bcfec8df6e3cb6b657954a44a1a88ace06" }
+orion-hello = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "b1a557bcfec8df6e3cb6b657954a44a1a88ace06" }
+orion-keys = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "b1a557bcfec8df6e3cb6b657954a44a1a88ace06" }
+orion-server = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "b1a557bcfec8df6e3cb6b657954a44a1a88ace06" }
+orion-tcp = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "b1a557bcfec8df6e3cb6b657954a44a1a88ace06" }
+
+[lints]
+workspace = true

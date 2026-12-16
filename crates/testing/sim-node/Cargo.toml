@@ -1,0 +1,50 @@
+[package]
+name = "atlas-sim-node"
+description = "The simulated Orion node: what a board publishes (hello facts, actions, topics, files), its slot and reboot surface, scripted failures and link faults. For tests of drivers and the app; not a driver."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# The test image (src/image.rs) is made with the real bundle writer and read back with the real image reader.
+atlas-bundle = { path = "../../core/bundle" }
+atlas-image = { path = "../../flash/image" }
+# The one socket-path check (atlas-types::socket): a node directory is made by it, never a long one.
+atlas-types = { path = "../../core/types" }
+ed25519-dalek = "3"
+# HeliOS's add-on store (docs/addons.md), run as the simulated board's add-on manager: the one reader of the format.
+helios-addons = { path = "../../../helios/crates/helios-addons" }
+# HeliOS's diagnostics capture (docs/diagnostics.md), the code helios-api serves, run on the simulated board's folders.
+helios-diagnostics = { path = "../../../helios/crates/helios-diagnostics" }
+# A fetched piece's bytes, to change one for the hash-mismatch test (src/diagnostics.rs).
+base64 = "0.23"
+# The signing record and message of a slot bundle, read and written by Lemnos's own code at the pin.
+lemnos-slot-store = { workspace = true }
+serde_json = "1"
+sha2 = "0.11"
+tar = "0.4"
+# Reads HeliOS's api/board.toml (the pinned helios submodule): the board API version the simulated add-on manager
+# offers, and in tests the calls and shapes the simulated helios-api is checked against.
+toml = "1"
+orion = { workspace = true, features = ["topics", "records", "actions", "files", "provider"] }
+# The simulated helios-api writes its resource's record as helios-api does (bare action names on the
+# resource, which Orion's provider builder does not write): the record and its encoding, at the pin.
+orion-msg-records = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "b1a557bcfec8df6e3cb6b657954a44a1a88ace06" }
+orion-wire = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "b1a557bcfec8df6e3cb6b657954a44a1a88ace06" }
+# The simulated MCU (src/mcu.rs) speaks Orion's device side of the wire as a HeliOS MCU board does: the same
+# session, actions and topics crates that board's firmware is built on, at the pin.
+orion-device-actions = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "b1a557bcfec8df6e3cb6b657954a44a1a88ace06" }
+orion-device-core = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "b1a557bcfec8df6e3cb6b657954a44a1a88ace06" }
+orion-device-topics = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "b1a557bcfec8df6e3cb6b657954a44a1a88ace06" }
+# Its port is a pseudo-terminal, as in Orion's own serial-port tests.
+rustix = { version = "1", default-features = false, features = ["std", "pty", "time"] }
+# The comm core for tests: the real server, broker, hello and keys on a real socket, with
+# small stand-ins for node logic. Same commit as the locked `orion` crate.
+orion-stubs = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "b1a557bcfec8df6e3cb6b657954a44a1a88ace06" }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

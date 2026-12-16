@@ -1,0 +1,18 @@
+[package]
+name = "atlas-mock"
+description = "Simulated devices, one in every device state, behind a driver: for tests and UI work. The simulated node is atlas-sim-node."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+atlas-driver = { path = "../../core/driver" }
+atlas-types = { path = "../../core/types" }
+async-trait = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros"] }
+
+[lints]
+workspace = true

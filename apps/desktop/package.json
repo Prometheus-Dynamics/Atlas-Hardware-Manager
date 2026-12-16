@@ -1,0 +1,32 @@
+{
+  "name": "atlas-desktop",
+  "version": "2027.0.0-beta.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite dev --port 1422 --strictPort",
+    "build": "vite build",
+    "build:web": "VITE_ATLAS_MODE=web vite build --outDir dist-web",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "tauri": "tauri",
+    "app:sim": "ATLAS_SIM=demo tauri dev --features sim",
+    "e2e": "playwright test -c e2e/playwright.config.ts"
+  },
+  "dependencies": {
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@fontsource/ibm-plex-sans": "^5.3.1",
+    "@tauri-apps/api": "^2.13.0",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@tauri-apps/cli": "^2.13.0",
+    "@types/node": "^26.6.11",
+    "@types/three": "^0.187.0",
+    "svelte": "^5.60.2",
+    "svelte-check": "^4.7.9",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.1"
+  }
+}

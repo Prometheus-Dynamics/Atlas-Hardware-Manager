@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<?if $(sys.BUILDARCH)="x86"?>
+  <?define UsbBootWin64 = "no" ?>
+<?else?>
+  <?define UsbBootWin64 = "yes" ?>
+<?endif?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"
+     xmlns:util="http://schemas.microsoft.com/wix/UtilExtension">
+  <Fragment>
+    <ComponentGroup Id="UsbBootDriverGroup" Directory="INSTALLDIR">
+      <Component Id="UsbBootDriverMarker" Guid="6E4A7D12-5B8E-4A31-9C2D-8E1F4C3B9A01" Win64="$(var.UsbBootWin64)">
+        <RegistryKey Root="HKLM" Key="Software\Prometheus Dynamics\Atlas Hardware Manager">
+          <RegistryValue Name="UsbBootDriversConfigured" Type="integer" Value="1" KeyPath="yes" />
+        </RegistryKey>
+      </Component>
+    </ComponentGroup>
+
+    <SetProperty Id="InstallUsbBootDrivers"
+                 Value="&quot;[System64Folder]cmd.exe&quot; /c &quot;&quot;[INSTALLDIR]drivers\install-usb-boot-drivers.cmd&quot;&quot;"
+                 Before="InstallUsbBootDrivers"
+                 Sequence="execute" />
+
+    <CustomAction Id="InstallUsbBootDrivers"
+                  BinaryKey="WixCA"
+                  DllEntry="WixQuietExec64"
+                  Execute="deferred"
+                  Return="ignore"
+                  Impersonate="no" />
+
+    <InstallExecuteSequence>
+      <Custom Action="InstallUsbBootDrivers" After="InstallFiles">NOT REMOVE</Custom>
+    </InstallExecuteSequence>
+  </Fragment>
+</Wix>

@@ -1,0 +1,17 @@
+Third-Party Notices for Windows USB Boot Driver Installer
+=========================================================
+
+wdi-simple.exe
+--------------
+- Component: libwdi (`wdi-simple.exe` example driver installer utility)
+- License: GNU Lesser General Public License, version 3 (LGPL-3.0)
+- Upstream libwdi source: https://github.com/pbatard/libwdi
+- Redistributed unmodified from Raspberry Pi `usbboot`:
+  - Repository: https://github.com/raspberrypi/usbboot
+  - Commit: 49e9068f7150490825a7d9f72de348ae3c4dbe6d
+  - Path: win32/redist/wdi-simple.exe
+  - SHA-256: 9a986bdf3dbaf1580d1e0e07e46b17d0b08e6cbd1edc1da33d5f6ac5b72780e5
+
+In compliance with LGPL-3.0, `wdi-simple.exe` is shipped as a standalone
+executable alongside `install-usb-boot-drivers.cmd` in the `drivers\` directory
+so users may inspect, audit, or replace it with a modified build of `libwdi`.

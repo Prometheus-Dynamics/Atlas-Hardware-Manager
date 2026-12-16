@@ -1,0 +1,154 @@
+# The page of the simulated board's `every-part` add-on: every part of addon-page v1 (HeliOS docs/addons.md section 7),
+# so Atlas's one renderer is proven against it. It also holds, on purpose, a part this Atlas does not know (`gauge`),
+# a button naming a call the page does not declare (`not.declared`) and a call whose required argument nothing fills
+# (`slot.pin`'s `pin`).
+format = "addon-page"
+version = 1
+title = "Every part"
+
+[[call]]
+name = "cameras.list"
+args = []
+ok = "[string]"
+policy = "read"
+
+[[call]]
+name = "graphs.list"
+args = [{ name = "camera", type = "string" }]
+ok = "[string]"
+policy = "read"
+
+[[call]]
+name = "slots.get"
+args = [{ name = "camera", type = "string" }]
+ok = "json"
+policy = "read"
+summary = "The camera's 10 slots"
+
+[[call]]
+name = "exposure.get"
+args = [{ name = "camera", type = "string" }]
+ok = "json"
+policy = "read"
+
+[[call]]
+name = "status.get"
+args = [{ name = "camera", type = "string" }]
+ok = "json"
+policy = "read"
+
+[[call]]
+name = "exposure.set"
+args = [{ name = "camera", type = "string" }, { name = "value", type = "f64" }]
+ok = "json"
+policy = "write"
+
+[[call]]
+name = "mode.set"
+args = [{ name = "camera", type = "string" }, { name = "mode", type = "string" }]
+ok = "json"
+policy = "write"
+
+[[call]]
+name = "led.set"
+args = [{ name = "on", type = "bool" }]
+ok = "json"
+policy = "write"
+
+[[call]]
+name = "label.set"
+args = [{ name = "camera", type = "string" }, { name = "label", type = "string" }]
+ok = "json"
+policy = "write"
+
+[[call]]
+name = "slot.set"
+args = [{ name = "camera", type = "string" }, { name = "slot", type = "u32" }, { name = "graph", type = "?string" }]
+ok = "json"
+policy = "write"
+
+[[call]]
+name = "slot.mark"
+args = [{ name = "camera", type = "string" }, { name = "slot", type = "u32" }, { name = "mark", type = "string" }]
+ok = "json"
+policy = "write"
+
+[[call]]
+name = "slot.json"
+args = [{ name = "camera", type = "string" }, { name = "slot", type = "u32" }, { name = "on", type = "bool" }]
+ok = "json"
+policy = "write"
+
+[[call]]
+name = "slot.gain"
+args = [{ name = "camera", type = "string" }, { name = "slot", type = "u32" }, { name = "gain", type = "f64" }]
+ok = "json"
+policy = "write"
+
+[[call]]
+name = "slot.name"
+args = [{ name = "camera", type = "string" }, { name = "slot", type = "u32" }, { name = "name", type = "string" }]
+ok = "json"
+policy = "write"
+
+[[call]]
+name = "slot.clear"
+args = [{ name = "camera", type = "string" }, { name = "slot", type = "u32" }]
+ok = "json"
+policy = "destructive"
+
+[[call]]
+name = "slot.pin"
+args = [{ name = "camera", type = "string" }, { name = "pin", type = "u32" }]
+ok = "json"
+policy = "write"
+
+[[call]]
+name = "reset.all"
+args = [{ name = "camera", type = "string" }]
+ok = "json"
+policy = "destructive"
+
+[[section]]
+title = "Camera"
+parts = [
+  { kind = "select", label = "Camera", value = "camera", options = "cameras.list" },
+  { kind = "help", text = "Every part of addon-page v1, drawn by Atlas from this description." },
+]
+
+[[section]]
+title = "Exposure"
+read = "exposure.get"
+parts = [
+  { kind = "number", label = "Exposure", field = "exposure_ms", min = 1, max = 100, step = 0.5, unit = "ms", decimals = 1, call = "exposure.set", arg = "value" },
+  { kind = "choice", label = "Mode", field = "mode", options = [{ value = "auto", label = "Auto" }, { value = "manual", label = "Manual" }], call = "mode.set", arg = "mode" },
+  { kind = "toggle", label = "LED", field = "led", call = "led.set", arg = "on" },
+  { kind = "text", label = "Label", field = "label", call = "label.set", arg = "label" },
+  { kind = "kv", items = [{ label = "Exposure", field = "exposure_ms", unit = "ms" }, { label = "Mode", field = "mode" }, { label = "Label", field = "label" }] },
+]
+
+[[section]]
+title = "Status"
+parts = [
+  { kind = "status", read = "status.get", every_ms = 1000 },
+  { kind = "kv", read = "status.get", items = [{ label = "Running slot", field = "slot" }, { label = "Robot network", field = "nt" }, { label = "Last command", field = "last" }] },
+  { kind = "button", label = "Reset camera", call = "reset.all", confirm = "Reset every slot of this camera?" },
+  { kind = "button", label = "Pin", call = "slot.pin" },
+  { kind = "button", label = "Undeclared", call = "not.declared" },
+  { kind = "gauge", label = "Load", field = "load" },
+]
+
+[[section]]
+title = "Slots"
+span = 2
+parts = [
+  { kind = "table", rows = "slots.get", key = "slot", columns = [
+      { kind = "text", label = "Slot", field = "slot" },
+      { kind = "text", label = "Name", field = "name", call = "slot.name", arg = "name" },
+      { kind = "select", label = "Pipeline", field = "graph", options = "graphs.list", empty = "Empty", call = "slot.set", arg = "graph" },
+      { kind = "choice", label = "Mark", field = "mark", options = ["auto", "manual", "kept_empty"], call = "slot.mark", arg = "mark" },
+      { kind = "toggle", label = "JSON", field = "json", call = "slot.json", arg = "on" },
+      { kind = "number", label = "Gain", field = "gain", min = 0, max = 16, step = 0.5, decimals = 1, call = "slot.gain", arg = "gain" },
+      { kind = "status", label = "State", field = "state" },
+      { kind = "button", label = "Clear", call = "slot.clear", confirm = "Free this slot? Other slots keep their numbers." } ] },
+]

@@ -1,0 +1,88 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Atlas Hardware Manager",
+  "version": "2027.0.0-beta.1",
+  "mainBinaryName": "atlas-app",
+  "identifier": "ca.prometheusdynamics.atlas-hardware-manager",
+  "build": {
+    "beforeDevCommand": "bun run dev",
+    "devUrl": "http://localhost:1422",
+    "beforeBuildCommand": "bun run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "enableGTKAppId": true,
+    "windows": [
+      {
+        "label": "main",
+        "create": false,
+        "title": "Atlas Hardware Manager",
+        "width": 1320,
+        "height": 860,
+        "minWidth": 1024,
+        "minHeight": 680,
+        "center": true,
+        "resizable": true,
+        "decorations": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob: http: https:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; frame-src 'self' http:"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "publisher": "Prometheus Dynamics",
+    "category": "Utility",
+    "shortDescription": "Find, flash, update and watch your boards",
+    "longDescription": "Atlas Hardware Manager finds every board on your computer and your robot, flashes it, updates it and manages its slots, and gets you in when it is broken.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "linux": {
+      "deb": {
+        "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0", "pkexec | policykit-1"],
+        "files": {
+          "/usr/lib/atlas-hardware-manager/install-kind": "bundle/linux/install-kind-deb",
+          "/usr/lib/udev/rules.d/61-atlas-flash.rules": "bundle/linux/61-atlas-flash.rules",
+          "/usr/lib/atlas-hardware-manager/flashers": "../../../flashers"
+        }
+      },
+      "rpm": {
+        "depends": ["webkit2gtk4.1", "gtk3", "polkit"],
+        "files": {
+          "/usr/lib/atlas-hardware-manager/install-kind": "bundle/linux/install-kind-rpm",
+          "/usr/lib/udev/rules.d/61-atlas-flash.rules": "bundle/linux/61-atlas-flash.rules",
+          "/usr/lib/atlas-hardware-manager/flashers": "../../../flashers"
+        }
+      },
+      "appimage": {
+        "bundleMediaFramework": false,
+        "files": {
+          "/usr/lib/atlas-hardware-manager/flashers": "../../../flashers"
+        }
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "11.0",
+      "dmg": {
+        "windowSize": {
+          "width": 600,
+          "height": 400
+        }
+      }
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "perMachine"
+      },
+      "wix": {}
+    }
+  }
+}

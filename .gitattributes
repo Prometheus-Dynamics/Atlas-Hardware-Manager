@@ -1,2 +1,4 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+# Keep pinned Lemnos flasher files byte-exact across platforms (never convert LF -> CRLF on Windows).
+flashers/** -text
+# Keep Windows batch scripts with CRLF line endings.
+apps/desktop/src-tauri/bundle/windows/*.cmd text eol=crlf

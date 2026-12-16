@@ -1,0 +1,15 @@
+# Runs one command on a board through Orion's shell service (the pinned Orion, feature "shell") and prints what it
+# says, ending with "[exit N]"; or fetches one offered file and prints it (--fetch, feature "files").
+# A bench tool for scripts/board-check/board-check.py; not part of the workspace.
+[package]
+name = "orion-run"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+orion = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "60608f42907dd9885c3388615f861314bee36f2b", features = ["shell", "files", "provider"] }
+# The board's diagnostics capture's bound (CAPTURE_LIMIT), at the pinned helios submodule: a capture's deadline and wait.
+helios-diagnostics = { path = "../../../helios/crates/helios-diagnostics" }
+
+[workspace]

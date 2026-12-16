@@ -1,0 +1,19 @@
+# The flashers Atlas carries: for each product family, the files a board in USB boot is started with to have its disk
+# written. The sums are the pins: they are built into atlas and the app (crates/board/first-flash/src/folder.rs), which
+# use no file that differs. The folder's name is the family, the board id an image states.
+#
+# raze: boot.img and config.txt are HeliOS 0b445002's product flasher-bcm2712 (scripts/build-product.sh), with Lemnos
+#   bfd6340a. It writes an image only for `raze`, and only once the board's own chips have answered (its power monitor or its IMU).
+#   It wrote Raze #1 on 2026-12-10. 2712/ is out of Raspberry Pi's usbboot 49e9068f, firmware/bootfiles.bin
+#   (344c6a2c6a9109e0d041f58bd1a65f839c4f30d8bbe6a73eabd8e894772805ad).
+5f03b688c5c92d9d3d898a7a003038d2bd77df73ff19fc3d1068caa220a9a360  raze/2712/bootcode5.bin
+12bfeae3fef82b34839ec55dbfa6704593f582e5897cac97954ec5364529fc29  raze/2712/bootmain
+36005b3c21bbec2fee374594cf0bae016254c17611181d6f5345577d118a64de  raze/2712/font.bin
+c588911933cd90eec7f9aa843285b84daaa3bbbeb2488453035d2a186e68395a  raze/2712/logo.bin
+b9e8e49b7318cf43a209d7e69f33548f664bad93b691fbd87ce0ffba08b86045  raze/2712/mcb.bin
+6ed473128233970c239192e1ec0818a929ee343534ea8f165af2c7cf41f6cabb  raze/2712/memsys00.bin
+0a33130bf3dc6166465a4a3a5196541e90c4eb1ffdb8b266059960e5311f214d  raze/2712/memsys01.bin
+3a777450d7126f0d34ca8d3f4cf3daf67f2931203dc6272c8bd82d66257d7eb4  raze/2712/memsys02.bin
+ce23a54f5b6d01d460ab4f507ff3bc57ce2d6f7b7284a2248625bf0759e071c2  raze/2712/memsys03.bin
+c5c2d7ee46da0d5d70662f121ea0abfce683181c8dfb5818652e51dd3c3a5b33  raze/boot.img
+c4318a93991476d98c3f14b096578c3e0da836e2a755a86043b535073e8b4f45  raze/config.txt

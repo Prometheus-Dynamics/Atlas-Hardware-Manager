@@ -1,0 +1,22 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": ["msi", "nsis"],
+    "resources": {
+      "../../../flashers": "flashers",
+      "bundle/windows/install-usb-boot-drivers.cmd": "drivers/install-usb-boot-drivers.cmd",
+      "bundle/windows/THIRD_PARTY_LICENSES.txt": "drivers/THIRD_PARTY_LICENSES.txt",
+      "bundle/windows/staged/wdi-simple.exe": "drivers/wdi-simple.exe"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "perMachine",
+        "installerHooks": "bundle/windows/nsis-hooks.nsh"
+      },
+      "wix": {
+        "fragmentPaths": ["bundle/windows/usb-boot-driver.wxs"],
+        "componentGroupRefs": ["UsbBootDriverGroup"]
+      }
+    }
+  }
+}

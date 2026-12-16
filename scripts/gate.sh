@@ -1,0 +1,465 @@
+#!/usr/bin/env bash
+# The local check before a push to next. CI runs exactly this.
+#
+# Shape (the one-minute rule, 2026-11-24): the cheap static checks first, all at once, failing fast; then the lanes,
+# all at once, each in its own target directory so none waits on another's cargo lock. A lane whose inputs did not
+# change since it passed is not run again (scripts/gate-lib.sh, the result cache), and a gate whose code tree did not
+# change at all since it passed is done at once. The first failing lane stops the others.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+# shellcheck source=scripts/gate-lib.sh
+. scripts/gate-lib.sh
+gate_build_env
+gate_started=$SECONDS
+
+# Every temp file of the gate and of the scripts it runs lands under one scratch root, never /tmp (PR G12). mktemp
+# and ${TMPDIR:-/tmp} both follow TMPDIR, which is set here for every step; the directory is removed on exit.
+# The default scratch root is beside the work tree, not in it: a test that needs a directory outside any repository
+# (atlas-next bench_key) takes TMPDIR as that directory.
+scratch_root=${ATLAS_SCRATCH_ROOT:-$(git rev-parse --show-toplevel).scratch}
+mkdir -p "$scratch_root"
+gate_tmp=$(mktemp -d "$scratch_root/gate-XXXXXX")
+export TMPDIR=$gate_tmp
+
+# A Unix socket path must fit sun_path: 108 bytes with the NUL on Linux, so 107 bytes of path. A test node's socket
+# lives under $XDG_RUNTIME_DIR, not under TMPDIR (atlas-types::socket::node_dir): the runtime dir is short by design,
+# while TMPDIR is whatever the caller gave (on CI, a long build path). The base is XDG_RUNTIME_DIR when it is set and
+# leaves room, else TMPDIR (the fallback, with its own room check). The fixed worst-case suffix past the base is
+# NODE_SOCKET_SUFFIX_MAX = 52 bytes ("/atlas-t-" + 16-digit hash + "-" + 10-digit pid + "-" + 4-digit counter + "/orion.sock").
+# A unit test (the_suffix_constant_is_the_gate_figure) keeps the Rust constant and this figure equal.
+SUN_PATH_BYTES=108
+SOCKET_SUFFIX_BYTES=52
+socket_room_ok() {  # <dir>: 0 when a socket path under it fits sun_path, else prints why and returns 1
+  local n
+  n=$(printf '%s' "$1" | wc -c)
+  if (( n + SOCKET_SUFFIX_BYTES >= SUN_PATH_BYTES )); then
+    echo "gate: base $1 is $n bytes; a test socket path under it needs $((n + SOCKET_SUFFIX_BYTES)) bytes, the limit is $((SUN_PATH_BYTES - 1)). Set XDG_RUNTIME_DIR or ATLAS_SCRATCH_ROOT to a shorter directory." >&2
+    return 1
+  fi
+}
+# The runtime dir is the base when it is set and leaves room; the temp dir is checked only when it is not.
+if [ -n "${XDG_RUNTIME_DIR:-}" ] && socket_room_ok "$XDG_RUNTIME_DIR" >/dev/null 2>&1; then
+  :
+else
+  socket_room_ok "$gate_tmp" || exit 1
+fi
+
+# One target directory, one worktree. A target another worktree built in is refused: cargo decides "fresh" by file
+# times, so a crate built there from NEWER files is taken as up to date for this tree's OLDER (different) sources, and
+# the gate then passes or fails on code that is not in this tree (2026-11-23: pr/move13 failed to compile
+# atlas-board-slots against pr/p1's atlas-bundle, with CARGO_TARGET_DIR shared between the two worktrees).
+target=${CARGO_TARGET_DIR:-target}
+case $target in /*) ;; *) target=$PWD/$target ;; esac
+export CARGO_TARGET_DIR=$target
+if [ -f "$target/.atlas-worktree" ] && [ "$(cat "$target/.atlas-worktree")" != "$(pwd)" ]; then
+  echo "gate: $target was built in by $(cat "$target/.atlas-worktree"), not by $(pwd): give this worktree its own target directory" >&2
+  exit 1
+fi
+# A fresh worktree's empty target starts from a seed (scripts/cargo-seed.sh; only with ATLAS_CARGO_SEED_DIR set).
+scripts/cargo-seed.sh restore
+# The target records its worktree, so scripts/prune-targets.sh can tell whose cache it is.
+mkdir -p "$target" && pwd > "$target/.atlas-worktree"
+
+# The whole gate's key: nothing tested changed since a passing gate, so the gate is done (no ceremony runs).
+gate_key=$(gate_tree_key gate "${GATE_CODE[@]}")
+if gate_known gate "$gate_key"; then
+  echo "gate: nothing tested changed since the gate passed ($(gate_known_since gate "$gate_key")): code tree $gate_key"
+  echo "gate passed"
+  exit 0
+fi
+
+# The gate's own CARGO_HOME (scripts/cargo-home.sh; area.sh sets ATLAS_CARGO_HOME): filled online from every committed
+# lock file before any lane, then every cargo the gate runs is offline in it and never waits on another program's lock
+# on ~/.cargo's package cache. Unset (CI, a developer's shell), cargo uses the caller's CARGO_HOME.
+# Each cargo lane runs in its own copy of that home (GATE_LANE_HOMES/<lane>, lane_cmd): lanes sharing one home wait on
+# each other's resolves for cargo's package-cache lock, even offline. The static checks before the lanes use the home.
+# The shipped-paths static check builds a probe beside the portable classification's cargo metadata: its own home too.
+GATE_CARGO_LANES=(clippy alone tests ui shipped-paths)
+if [ -n "${ATLAS_CARGO_HOME:-}" ]; then
+  scripts/cargo-home.sh fetch "${GATE_CARGO_LANES[@]}" || exit 1
+  export CARGO_HOME=$ATLAS_CARGO_HOME GATE_LANE_HOMES=$ATLAS_CARGO_HOME.lanes
+fi
+
+# Every lane runs in the background in its own process group, with its log kept apart, and is waited for below. A lane
+# that fails stops the gate: the other lanes' process groups are stopped by the PIDs recorded here (never by name)
+# and the failing lane's log is printed.
+declare -A lane_name=() lane_log=() lane_t0=()
+lane_pids=()
+stop_lanes() {
+  local p
+  for p in "${lane_pids[@]+"${lane_pids[@]}"}"; do kill -TERM -- "-$p" 2>/dev/null || true; done
+  for p in "${lane_pids[@]+"${lane_pids[@]}"}"; do wait "$p" 2>/dev/null || true; done
+}
+trap 'stop_lanes; rm -rf "$gate_tmp"' EXIT
+lane() {  # <name> <lane_cmd argument>: starts a lane
+  local log="$gate_tmp/lane-$1.log" pid
+  # The lane's last line is its CPU seconds (its own and its children's, user + system), so a cut is judged by the
+  # CPU it removes (bash `times`, written to a file from the lane's own shell: in a pipe it would be a subshell's, with no children).
+  setsid bash -c '. scripts/gate-lib.sh; lane_cmd "$1"; rc=$?
+    times >"$TMPDIR/lane-$1.times"
+    awk '"'"'NR == 2 { split($1, u, /[ms]/); split($2, s, /[ms]/); printf "    %s CPU: %.0f s\n", lane, u[1] * 60 + u[2] + s[1] * 60 + s[2] }'"'"' lane="$1" "$TMPDIR/lane-$1.times"
+    exit "$rc"' lane "$1" >"$log" 2>&1 &
+  pid=$!
+  lane_pids+=("$pid"); lane_name[$pid]=$1; lane_log[$pid]=$log; lane_t0[$pid]=$SECONDS
+}
+join_lanes() {  # waits for every lane, reporting each as it ends; the first failure ends the gate
+  local done_pid rc p rest
+  while (( ${#lane_pids[@]} > 0 )); do
+    rc=0
+    wait -n -p done_pid "${lane_pids[@]}" || rc=$?
+    rest=()
+    for p in "${lane_pids[@]}"; do [ "$p" = "$done_pid" ] || rest+=("$p"); done
+    lane_pids=("${rest[@]+"${rest[@]}"}")
+    if [ "$rc" -ne 0 ]; then
+      echo "==> ${lane_name[$done_pid]}: FAILED (exit $rc) after $((SECONDS - lane_t0[$done_pid])) s"
+      cat "${lane_log[$done_pid]}"
+      echo "gate: ${lane_name[$done_pid]} failed; the other lanes were stopped" >&2
+      exit "$rc"
+    fi
+    echo "==> ${lane_name[$done_pid]}: passed in $((SECONDS - lane_t0[$done_pid])) s"
+    cat "${lane_log[$done_pid]}"
+  done
+}
+
+# A lane runs in `bash -c` without errexit, so step and cached hand on a failure themselves: a step that fails
+# ends its lane with the step's code and records no pass (2026-11-24: a red click test passed g8 when they did not).
+step() {
+  local label="$1" start rc=0
+  shift
+  echo "==> $label"
+  start=$SECONDS
+  "$@" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "    $label: FAILED (exit $rc) after $((SECONDS - start)) s"
+    return "$rc"
+  fi
+  echo "    $label: $((SECONDS - start)) s"
+}
+
+# A lane that keeps its pass: run only when its inputs changed. <lane> <pathspec-array-name> <command...>
+cached() {
+  local name=$1 spec=$2 key
+  shift 2
+  local -n _cached_paths=$spec
+  key=$(gate_tree_key "$name $*" "${_cached_paths[@]}")
+  if gate_known "$name" "$key"; then
+    echo "    $name: nothing it reads changed since it passed ($(gate_known_since "$name" "$key"))"
+    return 0
+  fi
+  "$@" || return
+  # A pass is for the files the lane read. Changed while it ran (an edit, a commit, a checkout), it tested some mix of
+  # the two: no pass for either, and the lane is red.
+  local after
+  after=$(gate_tree_key "$name $*" "${_cached_paths[@]}")
+  if [ "$after" != "$key" ]; then
+    echo "    $name: the files it reads changed while it ran (key $key, now $after): no pass recorded" >&2
+    return 1
+  fi
+  gate_mark "$name" "$key"
+}
+
+# --- The static checks: each reads a few files and takes about a second; all of them run at once, first. ---------
+
+# Nothing that runs on a board lives here. The device recipes are HeliOS's (the helios submodule, at its pinned
+# commit); their checks are HeliOS's too.
+#
+# no_match passes only when grep finds nothing (status 1). A match (0) fails, and so does a grep error (2): with
+# `! grep` an error counted as a pass, and grep reports 2 even when it also matched, so a glob that named a missing
+# directory (apps/*/src-tauri/src before the app lands) turned both checks into no-ops (G10). Only directories that
+# exist are searched.
+no_match() {  # <grep args...> -- <dir globs...>
+  local args=() dirs=() glob d status
+  while [ "$1" != "--" ]; do args+=("$1"); shift; done
+  shift
+  for glob in "$@"; do
+    for d in $glob; do [ -d "$d" ] && dirs+=("$d"); done
+  done
+  [ ${#dirs[@]} -gt 0 ] || return 0
+  status=0
+  grep "${args[@]}" "${dirs[@]}" || status=$?
+  case $status in
+    1) return 0 ;;
+    0) echo "    found above: not allowed here" >&2; return 1 ;;
+    *) echo "    grep failed (status $status): the check did not run" >&2; return 1 ;;
+  esac
+}
+socket_room_self_test() {
+  local long short
+  long=$(printf '%0.s/x' $(seq 1 40))   # 80 bytes: must be refused
+  short=/mnt/ssd-samsung/atlas-next-scratch-G12/gate-abcdef   # 52 bytes: must be accepted
+  socket_room_ok "$long" >/dev/null 2>&1 && { echo "gate self-test: a TMPDIR that leaves no room for a socket was accepted" >&2; return 1; }
+  socket_room_ok "$short" || { echo "gate self-test: a short TMPDIR was refused" >&2; return 1; }
+}
+no_match_self_test() {
+  local d
+  d=$(mktemp -d "${TMPDIR:-/mnt/ssd-samsung/atlas-next-scratch-root}/gate-no-match.XXXXXX" 2>/dev/null) || d=$(mktemp -d)
+  mkdir -p "$d/a" && echo "raze" > "$d/a/f"
+  no_match -rn -i raze -- "$d/a" "$d/missing/*" >/dev/null 2>&1 && { rm -r "$d"; echo "no_match passed a match" >&2; return 1; }
+  no_match -rn -i helios -- "$d/a" "$d/missing/*" || { rm -r "$d"; echo "no_match failed a clean tree" >&2; return 1; }
+  rm -r "$d"
+}
+# A failing step fails its lane, as a lane runs it (bash -c, no errexit), and leaves no pass behind; a passing one
+# passes and records its pass.
+lane_failure_self_test() {
+  local d out rc
+  d=$(mktemp -d "${TMPDIR:-/tmp}/gate-lane-fail.XXXXXX")
+  out=$(GATE_TARGET=$d bash -c '. scripts/gate-lib.sh; paths=(scripts/gate.sh); cached selftest paths step "red" false' 2>&1) && rc=0 || rc=$?
+  if [ "$rc" -eq 0 ] || compgen -G "$d/.gate-pass/selftest-*" >/dev/null; then
+    rm -r "${d:?}"; echo "gate self-test: a failing step passed its lane (exit $rc) or recorded a pass: $out" >&2; return 1
+  fi
+  GATE_TARGET=$d bash -c '. scripts/gate-lib.sh; paths=(scripts/gate.sh); cached selftest paths step "green" true' >/dev/null 2>&1 \
+    && compgen -G "$d/.gate-pass/selftest-*" >/dev/null \
+    || { rm -r "${d:?}"; echo "gate self-test: a passing step did not pass or recorded no pass" >&2; return 1; }
+  rm -r "${d:?}"
+}
+# A pass is for what was tested (2026-12-10 plants): a lane whose files change while it runs records no pass and is red;
+# a file's mode is in its key; a pass names the commit the run began at, not one made while it ran. In a scratch repo,
+# so the tree the gate is testing is not touched.
+lane_midrun_self_test() {
+  local repo=$PWD d out rc
+  d=$(mktemp -d "${TMPDIR:-/tmp}/gate-midrun.XXXXXX")
+  out=$(cd "$d" && git init -q && echo a >f && git add f && git -c user.name=t -c user.email=t@invalid commit -qm a \
+    && GATE_TARGET=$d/t GATE_HEAD= bash -c '. "$1/scripts/gate-lib.sh"; paths=(f); started=$GATE_HEAD
+      cached selftest paths bash -c "echo b >f && git -c user.name=t -c user.email=t@invalid commit -qam b"; rc=$?
+      [ "$rc" -ne 0 ] || { echo "a lane whose files changed while it ran passed"; exit 1; }
+      ! compgen -G "$GATE_TARGET/.gate-pass/selftest-*" >/dev/null || { echo "it recorded a pass"; exit 1; }
+      k1=$(gate_tree_key m f); chmod +x f; k2=$(gate_tree_key m f)
+      [ "$k1" != "$k2" ] || { echo "a mode change kept the key"; exit 1; }
+      cached selftest2 paths bash -c "git -c user.name=t -c user.email=t@invalid commit -qm c --allow-empty" || { echo "a run with an empty commit failed"; exit 1; }
+      read -r stamp _ < <(cat "$GATE_TARGET"/.gate-pass/selftest2-*)
+      [ "$stamp" = "$started" ] || { echo "the pass names $stamp, not the commit the run began at ($started)"; exit 1; }' _ "$repo" 2>&1) && rc=0 || rc=$?
+  rm -rf "${d:?}"
+  [ "$rc" -eq 0 ] || { echo "gate self-test: $out" >&2; return 1; }
+}
+# The files a lane's key reads: the gate's own scripts and the lock file, the pinned recipes by their commit, and not a
+# person's tools.
+lane_keys_self_test() {
+  local code=() listed
+  . scripts/gate-lib.sh
+  gate_paths code code
+  listed=$(git ls-files -co --exclude-standard -- "${code[@]}")
+  grep -qx scripts/gate.sh <<<"$listed" && grep -qx scripts/ui-gate.sh <<<"$listed" && grep -qx Cargo.lock <<<"$listed" || return 1
+  ! grep -qx -e scripts/area.sh -e scripts/deb-fast.sh -e scripts/check-scoped.sh <<<"$listed" || return 1
+  # The recipes are in the key as the commit the submodule is at.
+  local key
+  key=$(gate_tree_key self-test "${code[@]}") || return 1
+  grep -qx "recipes $(gate_recipes_rev)" "$(gate_pass_dir)/inputs/$key" && [ -n "$(gate_recipes_rev)" ]
+}
+export -f no_match socket_room_ok socket_room_self_test no_match_self_test lane_failure_self_test lane_keys_self_test lane_midrun_self_test step cached
+export SUN_PATH_BYTES SOCKET_SUFFIX_BYTES
+
+static_checks() {
+  local s=()
+  have_crates() { compgen -G "crates/*/*/Cargo.toml" > /dev/null || compgen -G "apps/*/src-tauri/Cargo.toml" > /dev/null; }
+  have_crates && s+=("format|cargo fmt --all --check")
+  # Every Lemnos and Orion marker, citation and board-facing constant names the pinned rev (docs/pin-move-checklist.md).
+  if [ -f scripts/check-board-names.sh ]; then
+    s+=("board names at the pin|scripts/check-board-names.sh")
+    s+=("board names self-test|scripts/check-board-names.sh --self-test")
+  fi
+  # What must build on Windows and macOS (PR G9): the Orion-bound list against the graph.
+  [ -x scripts/check-portable.sh ] && s+=("portable crates classification|scripts/check-portable.sh --classify")
+  # SHIPPED-PATHS: the release and installer builds remap CARGO_HOME out of the programs; a probe built from two homes
+  # is one program (a few seconds the first time, then cached in the target).
+  [ -x scripts/shipped-paths.sh ] && s+=("shipped programs hold no CARGO_HOME path (two homes, one program)|if [ -n \"\${GATE_LANE_HOMES:-}\" ]; then export CARGO_HOME=\$GATE_LANE_HOMES/shipped-paths; fi; scripts/shipped-paths.sh check")
+  [ -x scripts/session-check.sh ] && s+=("headless work is refused in a session that harms the desktop's, and leaves its mounts|scripts/session-check.sh --test")
+  [ -f scripts/bin-key.py ] && s+=("a test program's key: what it loads, and its whole bytes when it is no well-formed ELF|python3 -I scripts/bin-key.py --self-test")
+  if compgen -G "crates/*/*/src" > /dev/null; then
+    s+=("the socket path room check refuses a TMPDIR too long for sun_path|socket_room_self_test")
+    s+=("the grep guard refuses a match even with a missing directory|no_match_self_test")
+    s+=("a failing step fails its lane and records no pass|lane_failure_self_test")
+    s+=("a lane whose files change while it runs records no pass; a pass names the commit the run began at|lane_midrun_self_test")
+    s+=("a lane's key holds the scripts it runs and not a person's tools|lane_keys_self_test")
+    s+=("no build, test or app reads a script outside the code lanes' key|. scripts/gate-lib.sh && python3 -I scripts/check-script-reads.py --self-test >/dev/null && python3 -I scripts/check-script-reads.py \"\${GATE_CODE_LANE_SCRIPTS[@]}\"")
+    # Names in code are allowed where they make the thing work (the app, the tools, the controller driver). The layers
+    # every board goes through stay general: the core, the loaders and image formats, and the board path over Orion.
+    # The path of the pinned recipes (helios/devices) is where data is read from, not a name in code.
+    s+=("no board or product names in the general layers (core, flash, board)|no_match -rn -i -P '\\b(raze|helios(?!/devices/)|photonvision|zero-?3e|rock-?5c|cubie|luckfox|k230d)\\b' -- 'crates/core/*/src' 'crates/flash/*/src' 'crates/board/*/src'")
+    # The tests lane and the ui lane key a built test program on what it loads plus every file but the Rust sources
+    # (gate_data_key): a test that read a .rs file when it ran would not run again when that file changed alone. A
+    # build script reads them at build time (its outputs are keyed), and #[path] and include_str! compile them in.
+    s+=("no test reads a Rust source when it runs|no_match -rnP '(?<!#\\[path = )\"[^\" ]*\\.rs\"|\"rs\"' -- 'crates/*/*/src' 'crates/*/*/tests' 'apps/*/src-tauri/src' 'apps/*/src-tauri/tests'")
+    s+=("no shell-outs to ssh for board jobs|no_match -rn -E 'Command::new\\(\"(ssh|scp|sftp)\"\\)' -- 'crates/*/*/src' 'apps/*/src-tauri/src'")
+  fi
+  local pids=() names=() logs=() i item rc failed=0
+  for i in "${!s[@]}"; do
+    item=${s[$i]}
+    names+=("${item%%|*}"); logs+=("$gate_tmp/static-$i.log")
+    # Each check records its own seconds, so a slow one is named, not guessed.
+    (t0=$EPOCHREALTIME; rc=0; bash -c "${item#*|}" || rc=$?; t1=$EPOCHREALTIME
+     printf '%s\n' "$(( (${t1/./} - ${t0/./}) / 1000000 ))" >"$gate_tmp/static-$i.secs"; exit "$rc") \
+      >"$gate_tmp/static-$i.log" 2>&1 &
+    pids+=("$!")
+  done
+  for i in "${!pids[@]}"; do
+    rc=0; wait "${pids[$i]}" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      echo "==> ${names[$i]}: FAILED (exit $rc)"; cat "${logs[$i]}"; failed=1
+    else
+      echo "    ${names[$i]}: ok ($(cat "$gate_tmp/static-$i.secs" 2>/dev/null || echo '?') s)"
+      # A check's log is shown only when it fails, so its waits on a cargo lock are named here (the gate's own
+      # CARGO_HOME is meant to leave none: scripts/cargo-home.sh).
+      grep -h 'Blocking waiting for file lock' "${logs[$i]}" | while IFS= read -r line; do echo "    ${names[$i]}: ${line#"${line%%[! ]*}"}"; done
+    fi
+  done
+  return "$failed"
+}
+
+echo "==> static checks (all at once, before any build)"
+static_start=$SECONDS
+static_checks || { echo "gate: a static check failed (after $((SECONDS - static_start)) s); nothing was built" >&2; exit 1; }
+echo "    static checks: $((SECONDS - static_start)) s"
+
+# --- The lanes: all at once, each cached on what it reads. --------------------------------------------------------
+
+# Doctests: only the crates whose library has a doc example (scripts/doc-crates.py, scanned each run); rustdoc over
+# the other ~40 had nothing to run and cost ~40 s.
+doctests() {
+  local crates args=() c
+  crates=$(cargo metadata --format-version 1 --locked --offline --no-deps | python3 -I scripts/doc-crates.py) || return 1
+  for c in $crates; do args+=(-p "$c"); done
+  if [ ${#args[@]} -eq 0 ]; then
+    echo "    doctests: no crate has a doc example; nothing to run"
+    return 0
+  fi
+  step doctests cargo test --locked "${args[@]}" --doc
+}
+export -f doctests
+
+# The tests lane runs only the test programs whose key has no pass (scripts/bin-key.py): a program's key is what it
+# loads, what its package's programs load (a test can run them), every build script's output, and the data key (every
+# file but the Rust sources). A change that leaves a program's loaded code and data as they were runs none of its
+# tests again (an unused function: none of the 83 programs moved; 2026-11-27 probe); a change to a fixture, a script or
+# Cargo.lock runs them all. The programs are built and listed first; a pass is recorded per program, and only when the
+# whole run passed. A key that cannot be made (a program missing or unreadable) runs every program.
+tests_by_program() {
+  local listing keys data selected=() filter=() key id
+  listing=$TMPDIR/nextest-list.json
+  step "test programs (build and list)" bash -c 'cargo nextest list --locked --workspace --list-type binaries-only --message-format json >"$1"' list "$listing" || return
+  data=$(gate_data_key) || return
+  keys=$(python3 -I scripts/bin-key.py nextest "$listing" "$data") || keys=""
+  local total=0
+  while read -r key id; do
+    [ -n "$id" ] || continue
+    total=$((total + 1))
+    gate_known tests-program "$key" || selected+=("$key $id")
+  done <<<"$keys"
+  if [ "$total" -eq 0 ]; then
+    echo "    no test program could be keyed: every one runs"
+    step tests cargo nextest run --locked --workspace --no-fail-fast
+    return
+  fi
+  if [ ${#selected[@]} -eq 0 ]; then
+    echo "    tests: all $total test programs load what they loaded when they passed (data $data): none runs"
+    return 0
+  fi
+  for key in "${selected[@]}"; do
+    id=${key#* }
+    [ ${#filter[@]} -eq 0 ] || filter+=("|")
+    filter+=("binary_id(=$id)")
+  done
+  if [ ${#selected[@]} -le 12 ]; then
+    echo "    tests: ${#selected[@]} of $total test programs run (their loaded code or data moved): ${selected[*]#* }"
+  else
+    echo "    tests: ${#selected[@]} of $total test programs run (their loaded code or data moved)"
+  fi
+  step tests cargo nextest run --locked --workspace --no-fail-fast --no-tests=pass -E "${filter[*]}" || return
+  for key in "${selected[@]}"; do gate_mark tests-program "${key%% *}"; done
+}
+export -f tests_by_program
+export -f cached gate_tree_key gate_recipes_rev gate_known gate_mark gate_known_since gate_pass_dir
+
+# Each cargo lane builds in its own target directory under this worktree's target, so the lanes run at once instead
+# of one after another behind a single cargo lock. sccache shares their compiled dependencies.
+export GATE_TARGET=$target
+lane_target() { printf '%s/lane-%s' "$GATE_TARGET" "$1"; }
+
+run_cached() {  # <lane> <kind: code> <command...> (in a lane's subshell)
+  local name=$1 kind=$2
+  shift 2
+  local paths
+  gate_paths "$kind" paths
+  cached "$name" paths "$@"
+}
+export -f run_cached lane_target
+
+# The workspace for the host, then the gateway for the target it ships on (a robot controller: aarch64 musl, static).
+# It is the board binary Atlas builds, so it is checked for its own target: on 2026-11-30 af6b2ca3 passed the gate and
+# CI but did not compile for aarch64-unknown-linux-musl (musl's pthread_t is a pointer, so a shared struct was not
+# Sync), because nothing had built that code for its target. The check is the shipped binary and its library, not
+# the tests: they never run on a board, and their test node brings in a C library (aws-lc) that needs a cross
+# compiler. So it needs no linker and no C compiler, only the target in rust-toolchain.toml.
+clippy_lane() {
+  step clippy cargo clippy --locked --workspace --all-targets -- -D warnings &&
+    step "clippy: atlas-gateway for its board target (aarch64 musl)" \
+      cargo clippy --locked -p atlas-gateway --target aarch64-unknown-linux-musl -- -D warnings
+}
+export -f clippy_lane
+
+lane_cmd() {  # the body of a lane, by name
+  if [ -n "${GATE_LANE_HOMES:-}" ] && [ -d "$GATE_LANE_HOMES/$1" ]; then
+    export CARGO_HOME=$GATE_LANE_HOMES/$1
+  fi
+  case $1 in
+    clippy)
+      # Cargo.lock is committed. --locked fails the gate when it is stale: run `cargo update -w` and commit it.
+      CARGO_TARGET_DIR=$(lane_target clippy) run_cached clippy code clippy_lane ;;
+    alone)
+      # The two programs, built alone. A workspace build turns on every feature some member asks for, a test-only one
+      # included (atlas-board-slots' bundle-source, which its own tests enable): alone, the programs get none of them,
+      # as a release build does. So a program that reaches for a test-only source fails here.
+      CARGO_TARGET_DIR=$(lane_target alone) run_cached alone code step "programs alone (no test-only feature)" cargo check --locked -p atlas-next -p atlas-app ;;
+    tests)
+      # cargo-nextest runs every test as its own process, all binaries at once; doctests run after it. Tests that share
+      # something across processes take a lock for it (atlas-sim-node::ports reserves ports by file lock).
+      if cargo nextest --version >/dev/null 2>&1; then
+        CARGO_TARGET_DIR=$(lane_target tests) run_cached tests code bash -c '. scripts/gate-lib.sh && tests_by_program && doctests'
+      else
+        CARGO_TARGET_DIR=$(lane_target tests) run_cached tests code step tests cargo test --locked --workspace
+      fi ;;
+    ui)
+      # The app's own checks: its UI build, its Rust side with the simulated devices, and the click tests. The browser
+      # stays in the worktree's target (fetched once). A ui-gate.sh that cannot run is red, never a lane skipped
+      # (2026-12-10: with it not executable the lane "passed in 0 s" and the gate recorded a pass).
+      [ -x scripts/ui-gate.sh ] || { echo "ui: scripts/ui-gate.sh is missing or not executable: the app's checks cannot run" >&2; return 1; }
+      PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-$GATE_TARGET/ms-playwright} ATLAS_E2E_FRAMES_LATER=1 \
+        CARGO_TARGET_DIR=$(lane_target ui) run_cached ui code step "ui gate" scripts/ui-gate.sh ;;
+  esac
+}
+export -f lane_cmd
+
+have_crates() { compgen -G "crates/*/*/Cargo.toml" > /dev/null || compgen -G "apps/*/src-tauri/Cargo.toml" > /dev/null; }
+gate_cpus=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+if have_crates; then
+  lane clippy lane_cmd clippy
+  lane alone lane_cmd alone
+  lane tests lane_cmd tests
+else
+  # The Rust lanes would not run: red, not a gate of the static checks alone.
+  echo "gate: no crates found (crates/*/*/Cargo.toml, apps/*/src-tauri/Cargo.toml): the Rust lanes cannot run" >&2
+  exit 1
+fi
+# On small runners (e.g. 4-vCPU GitHub Actions), finish the Rust lanes before starting Chromium
+# click tests so 15 fps camera & 4 Hz rAF timing checks are not starved by concurrent compiles.
+if [ "${CI:-}" = "true" ] || [ "$gate_cpus" -le 6 ]; then
+  join_lanes
+fi
+lane ui lane_cmd ui
+join_lanes
+# The click tests judged by drawn-frame timing run last, alone: one worker, in the timed slice, with no lane of this gate
+# beside them (coordinator, 2026-12-09: frame smoothness is not judged beside other browsers or builds). They use the
+# bridge and UI the ui lane built, and keep their own pass (ui-gate.sh --frames).
+PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-$GATE_TARGET/ms-playwright} CARGO_TARGET_DIR=$(lane_target ui) \
+  step "the click tests judged by drawn frames, alone" scripts/ui-gate.sh --frames || exit
+
+# The pass is for the tree the gate planned its lanes on. Changed since (an edit, a commit made while it ran), no pass is
+# recorded for either tree: the gate is red, and runs again on what is there now.
+gate_now=$(gate_tree_key gate "${GATE_CODE[@]}")
+if [ "$gate_now" != "$gate_key" ]; then
+  echo "gate: the tree changed while the gate ran (code tree $gate_key, now $gate_now): no pass recorded" >&2
+  exit 1
+fi
+gate_mark gate "$gate_key"
+# A green gate's target becomes the seed for its key when there is none yet (only with ATLAS_CARGO_SEED_DIR set).
+scripts/cargo-seed.sh save
+echo "gate passed in $((SECONDS - gate_started)) s"

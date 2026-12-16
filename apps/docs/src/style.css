@@ -1,0 +1,1992 @@
+/* Prometheus Dynamics Documentation — Exact Atlas Precision Theme (`atlas.css`),
+   strictly scoped under `.pd-docs-app` so it renders identically standalone AND mounted directly in Atlas. */
+
+.pd-docs-app,
+.pd-docs-app[data-docs-theme="dark"] {
+  --bg: #0f1217;
+  --rail: #141820;
+  --surface-1: #181c24;
+  --surface-2: #202632;
+  --inset: #11151c;
+  --hairline: rgba(226, 232, 240, 0.09);
+  --border: rgba(226, 232, 240, 0.13);
+  --border-strong: rgba(226, 232, 240, 0.22);
+  --fg: #f1f5f9;
+  --fg-muted: #94a3b8;
+  --fg-faint: #64748b;
+  --accent: #e5484d;
+  --accent-text: #ff7b80;
+  --accent-soft: rgba(229, 72, 77, 0.14);
+  --ok: #10b981;
+  --ok-soft: rgba(16, 185, 129, 0.12);
+  --warn: #f59e0b;
+  --warn-soft: rgba(245, 158, 11, 0.12);
+  --info: #3b82f6;
+  --info-soft: rgba(59, 130, 246, 0.13);
+  --code-bg: #0b0e13;
+  --code-fg: #e2e8f0;
+  --shadow: 0 12px 30px rgba(0, 0, 0, 0.52);
+  --r: 2px;
+  --r-md: 3px;
+}
+
+.pd-docs-app[data-docs-theme="light"] {
+  --bg: #f3f5f8;
+  --rail: #e9edf2;
+  --surface-1: #ffffff;
+  --surface-2: #f4f6f9;
+  --inset: #f7f9fb;
+  --hairline: rgba(17, 24, 39, 0.1);
+  --border: rgba(17, 24, 39, 0.14);
+  --border-strong: rgba(17, 24, 39, 0.24);
+  --fg: #111827;
+  --fg-muted: #4b5563;
+  --fg-faint: #6b7280;
+  --accent: #dc2626;
+  --accent-text: #b91c1c;
+  --accent-soft: rgba(220, 38, 38, 0.1);
+  --ok: #059669;
+  --ok-soft: rgba(5, 150, 105, 0.1);
+  --warn: #d97706;
+  --warn-soft: rgba(217, 119, 6, 0.1);
+  --info: #2563eb;
+  --info-soft: rgba(37, 99, 235, 0.1);
+  --code-bg: #11151c;
+  --code-fg: #e2e8f0;
+  --shadow: 0 8px 24px rgba(17, 24, 39, 0.1);
+  --r: 2px;
+  --r-md: 3px;
+}
+
+.pd-docs-app,
+.pd-docs-app * {
+  box-sizing: border-box;
+}
+
+.pd-docs-app {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  container-type: inline-size;
+  container-name: pd-docs;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 13.5px;
+  line-height: 1.62;
+  -webkit-font-smoothing: antialiased;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* Standalone top header (hidden completely in Atlas embed mode) */
+.pd-docs-app .pd-header {
+  flex: none;
+  height: 46px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 16px;
+  background: var(--rail);
+  border-bottom: 1px solid var(--hairline);
+  z-index: 30;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.pd-docs-app[data-embed="1"] .pd-header {
+  display: none;
+}
+
+.pd-docs-app .pd-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  text-decoration: none;
+  color: var(--fg);
+  font-weight: 600;
+  font-size: 13.5px;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.pd-docs-app .pd-flame {
+  height: 18px;
+  width: auto;
+  display: block;
+  object-fit: contain;
+  flex: none;
+}
+
+.pd-docs-app .pd-badge {
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 1px 6px;
+  border-radius: var(--r);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border: 1px solid var(--border);
+}
+
+.pd-docs-app .pd-search-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 140px;
+  max-width: 420px;
+  margin-left: auto;
+}
+
+.pd-docs-app .pd-rail-search {
+  display: none;
+  position: relative;
+  padding: 8px 8px 6px;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--rail);
+}
+
+.pd-docs-app[data-embed="1"] .pd-rail-search {
+  display: block;
+}
+
+.pd-docs-app .pd-search-input {
+  width: 100%;
+  height: 28px;
+  padding: 0 28px 0 28px;
+  border-radius: var(--r);
+  border: 1px solid var(--border);
+  background: var(--inset);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+  transition: border-color 110ms ease;
+}
+
+.pd-docs-app .pd-search-input:focus {
+  border-color: var(--accent);
+}
+
+.pd-docs-app .pd-search-ico {
+  position: absolute;
+  left: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--fg-faint);
+  pointer-events: none;
+}
+
+.pd-docs-app .pd-rail-search .pd-search-ico {
+  left: 16px;
+}
+
+.pd-docs-app .pd-search-kbd {
+  position: absolute;
+  right: 7px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 9.5px;
+  padding: 0 4px;
+  border-radius: var(--r);
+  border: 1px solid var(--hairline);
+  color: var(--fg-faint);
+  background: var(--surface-1);
+  pointer-events: none;
+}
+
+.pd-docs-app .pd-rail-search .pd-search-kbd {
+  right: 14px;
+}
+
+.pd-docs-app .pd-search-results {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  min-width: 320px;
+  max-height: 380px;
+  overflow-y: auto;
+  background: var(--surface-1);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow);
+  padding: 4px;
+  z-index: 60;
+}
+
+.pd-docs-app .pd-rail-search .pd-search-results {
+  left: 8px;
+  right: auto;
+  width: min(440px, calc(100cqi - 16px));
+  max-width: calc(100vw - 32px);
+}
+
+.pd-docs-app .pd-search-hit {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: var(--r);
+  background: transparent;
+  color: var(--fg);
+  cursor: pointer;
+  font: inherit;
+}
+
+.pd-docs-app .pd-search-hit:hover,
+.pd-docs-app .pd-search-hit.active {
+  background: var(--accent-soft);
+  border-color: rgba(229, 72, 77, 0.35);
+}
+
+.pd-docs-app .pd-search-hit-title {
+  font-size: 12px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pd-docs-app .pd-search-hit-cat {
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 10px;
+  color: var(--accent-text);
+  white-space: nowrap;
+}
+
+.pd-docs-app .pd-search-hit-snip {
+  font-size: 11px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pd-docs-app .pd-search-empty {
+  padding: 14px;
+  text-align: center;
+  color: var(--fg-faint);
+  font-size: 12px;
+}
+
+.pd-docs-app .pd-theme-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--r);
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pd-docs-app .pd-theme-btn:hover {
+  color: var(--fg);
+  border-color: var(--accent);
+}
+
+/* Single Hierarchical Collapsible Sidebar Tree (no redundant top tabs!) */
+.pd-docs-app .pd-sec-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  margin-top: 8px;
+  padding: 6px 9px 5px;
+  border: 0;
+  border-radius: var(--r);
+  background: transparent;
+  color: var(--fg);
+  font-family: "IBM Plex Sans", sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  text-align: left;
+  transition: background 100ms ease, color 100ms ease;
+}
+
+.pd-docs-app .pd-sec-hdr:first-child {
+  margin-top: 2px;
+}
+
+.pd-docs-app .pd-sec-hdr:hover {
+  background: var(--surface-2);
+}
+
+.pd-docs-app .pd-sec-hdr.has-active {
+  color: var(--accent-text);
+}
+
+.pd-docs-app .pd-sec-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.pd-docs-app .pd-sec-cnt {
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 9.5px;
+  color: var(--fg-faint);
+}
+
+.pd-docs-app .pd-sub-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  margin-top: 4px;
+  padding: 5px 8px 4px;
+  border: 0;
+  border-radius: var(--r);
+  background: transparent;
+  color: var(--fg-muted);
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  text-align: left;
+}
+
+.pd-docs-app .pd-sub-hdr:hover {
+  color: var(--fg);
+  background: var(--surface-2);
+}
+
+.pd-docs-app .pd-sub-chev {
+  font-size: 10px;
+  color: var(--fg-faint);
+  transition: transform 120ms ease;
+}
+
+.pd-docs-app .pd-sec-hdr[aria-expanded="true"] .pd-sub-chev,
+.pd-docs-app .pd-sub-hdr[aria-expanded="true"] .pd-sub-chev {
+  transform: rotate(90deg);
+}
+
+.pd-docs-app .pd-sec-list {
+  padding-left: 4px;
+  margin-bottom: 2px;
+}
+
+.pd-docs-app .pd-sub-list {
+  padding-left: 6px;
+  border-left: 1px solid var(--hairline);
+  margin-left: 9px;
+}
+
+/* Annotated Callout SVG Overlay on Port / Hardware Renders */
+.pd-docs-app .pd-callout-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.pd-docs-app .pd-co-line {
+  stroke: var(--accent);
+  stroke-width: 1.8;
+  stroke-dasharray: 4 2;
+}
+
+.pd-docs-app .pd-co-dot {
+  fill: var(--accent);
+  stroke: #ffffff;
+  stroke-width: 1.5;
+}
+
+.pd-docs-app .pd-co-pill {
+  fill: rgba(15, 18, 23, 0.9);
+  stroke: var(--accent);
+  stroke-width: 1.2;
+}
+
+.pd-docs-app .pd-co-txt {
+  fill: #f8fafc;
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.pd-docs-app .pd-co-ok .pd-co-line {
+  stroke: #10b981;
+}
+.pd-docs-app .pd-co-ok .pd-co-dot {
+  fill: #10b981;
+}
+.pd-docs-app .pd-co-ok .pd-co-pill {
+  fill: rgba(6, 40, 29, 0.94);
+  stroke: #10b981;
+}
+.pd-docs-app .pd-co-ok .pd-co-txt {
+  fill: #a7f3d0;
+}
+
+.pd-docs-app .pd-co-warn .pd-co-line {
+  stroke: #f59e0b;
+}
+.pd-docs-app .pd-co-warn .pd-co-dot {
+  fill: #ef4444;
+}
+.pd-docs-app .pd-co-warn .pd-co-pill {
+  fill: rgba(48, 18, 16, 0.94);
+  stroke: #ef4444;
+}
+.pd-docs-app .pd-co-warn .pd-co-txt {
+  fill: #fecaca;
+}
+
+/* Syntax Highlighting Token Palette (Crisp dark-surface contrast) */
+.pd-docs-app .tok-kw { color: #ff7b80; font-weight: 600; }
+.pd-docs-app .tok-type { color: #7dd3fc; }
+.pd-docs-app .tok-str { color: #86efac; }
+.pd-docs-app .tok-num { color: #fbbf24; }
+.pd-docs-app .tok-com { color: #64748b; font-style: italic; }
+.pd-docs-app .tok-fn { color: #c4b5fd; }
+.pd-docs-app .tok-ann { color: #f472b6; }
+.pd-docs-app .tok-key { color: #93c5fd; }
+
+/* Real UI Screenshot & 3D Studio Render Figure Cards + Lightbox */
+.pd-docs-app .pd-media-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
+  gap: 10px;
+  margin: 14px 0 20px;
+  min-width: 0;
+}
+
+.pd-docs-app .pd-media-grid.single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.pd-docs-app .pd-media-card {
+  margin: 0;
+  border-radius: var(--r);
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.pd-docs-app .pd-media-btn {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: #0b0e13;
+  cursor: zoom-in;
+  overflow: hidden;
+}
+
+.pd-docs-app .pd-media-img {
+  width: 100%;
+  height: auto;
+  display: block;
+  object-fit: cover;
+  transition: transform 180ms ease;
+}
+
+.pd-docs-app .pd-media-btn:hover .pd-media-img {
+  transform: scale(1.012);
+}
+
+.pd-docs-app .pd-media-zoom {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 3;
+  padding: 2px 7px;
+  border-radius: var(--r);
+  background: rgba(15, 18, 23, 0.86);
+  backdrop-filter: blur(4px);
+  border: 1px solid rgba(226, 232, 240, 0.22);
+  color: #e2e8f0;
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 10px;
+  line-height: 1.3;
+  pointer-events: none;
+}
+
+.pd-docs-app .pd-media-badge {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  z-index: 3;
+  max-width: calc(100% - 16px);
+  padding: 2px 7px;
+  border-radius: var(--r);
+  background: rgba(15, 18, 23, 0.9);
+  backdrop-filter: blur(4px);
+  border: 1px solid var(--accent);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+  color: #ff7b80;
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+.pd-docs-app .pd-media-cap {
+  padding: 7px 11px;
+  border-top: 1px solid var(--hairline);
+  font-size: 11.5px;
+  color: var(--fg-muted);
+  background: var(--surface-1);
+  overflow-wrap: break-word;
+}
+
+.pd-docs-app .pd-media-cap.has-guide {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pd-docs-app .pd-media-cap-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.pd-docs-app .pd-gif-cap-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(225, 29, 72, 0.14);
+  border: 1px solid rgba(225, 29, 72, 0.42);
+  color: #fecdd3;
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 9.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+
+.pd-docs-app .pd-media-guide-link {
+  flex-shrink: 0;
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #fb7185;
+  text-decoration: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(225, 29, 72, 0.32);
+  background: rgba(225, 29, 72, 0.1);
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.pd-docs-app .pd-media-guide-link:hover {
+  background: rgba(225, 29, 72, 0.22);
+  border-color: rgba(251, 113, 133, 0.65);
+  color: #fff;
+}
+
+.pd-docs-app .pd-media-grid.walkthrough-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr));
+  gap: 14px;
+}
+
+/* Studio Animated Walkthrough Cards (30 FPS H.264 MP4 & GIF) */
+.pd-docs-app .pd-media-card.is-video,
+.pd-docs-app .pd-media-card.is-gif {
+  border-color: rgba(225, 29, 72, 0.28);
+  background: #0b0e14;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  transition: border-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+}
+
+.pd-docs-app .pd-media-card.is-video:hover,
+.pd-docs-app .pd-media-card.is-gif:hover {
+  border-color: rgba(251, 113, 133, 0.56);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(225, 29, 72, 0.28);
+}
+
+.pd-docs-app .pd-media-card.is-video .pd-media-btn,
+.pd-docs-app .pd-media-card.is-gif .pd-media-btn {
+  background: #090c12;
+}
+
+.pd-docs-app .pd-media-video {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 5 / 3;
+  object-fit: contain;
+  background: #090c12;
+  transition: transform 160ms ease;
+}
+
+.pd-docs-app .pd-media-card.is-gif .pd-media-img {
+  /* Still and GIF are both 5:3, so the card keeps one size whichever is showing. */
+  aspect-ratio: 5 / 3;
+  object-fit: contain;
+  background: #090c12;
+}
+
+/* A walkthrough shown as its still (no GIF reachable): a note over the image's corner, out of the flow, so the card
+   keeps its size whether the GIF plays or not. */
+.pd-docs-app .pd-walkthrough-note {
+  display: none;
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  padding: 3px 9px;
+  border-radius: 4px;
+  background: rgba(9, 12, 18, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  color: #e2e8f0;
+  font-size: 11px;
+  pointer-events: none;
+}
+
+.pd-docs-app .pd-media-card[data-walkthrough-state="offline"] .pd-walkthrough-note {
+  display: inline-block;
+}
+
+.pd-docs-app .pd-media-card.is-video .pd-media-btn:hover .pd-media-video,
+.pd-docs-app .pd-media-card.is-gif .pd-media-btn:hover .pd-media-img {
+  transform: scale(1.008);
+}
+
+.pd-docs-app .pd-media-badge.is-gif {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(9, 12, 18, 0.84);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(225, 29, 72, 0.55);
+  color: #fecdd3;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+}
+
+.pd-docs-app .pd-gif-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #e11d48;
+  box-shadow: 0 0 8px rgba(225, 29, 72, 0.95);
+  animation: pdGifPulse 2s ease-in-out infinite;
+}
+
+@keyframes pdGifPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.82); }
+}
+
+.pd-docs-app .pd-lightbox.is-video .pd-lightbox-box,
+.pd-docs-app .pd-lightbox.is-gif .pd-lightbox-box {
+  border-color: rgba(225, 29, 72, 0.45);
+  background: #090c12;
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.78), 0 0 36px rgba(225, 29, 72, 0.16);
+}
+
+.pd-docs-app .pd-lightbox-video {
+  display: block;
+  width: min(1120px, 92vw);
+  max-width: 100%;
+  max-height: calc(92vh - 52px);
+  height: auto;
+  object-fit: contain;
+  background: #090c12;
+}
+
+.pd-docs-app .pd-lightbox-video[hidden],
+.pd-docs-app .pd-lightbox-img[hidden] {
+  display: none;
+}
+
+.pd-docs-app .pd-lightbox.is-gif .pd-lightbox-img {
+  background: #090c12;
+}
+
+/* Hero Showcase Grid (Overview & Hardware Lineup) */
+.pd-docs-app .pd-showcase-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  gap: 10px;
+  margin: 14px 0 22px;
+  min-width: 0;
+}
+
+.pd-docs-app .pd-showcase-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
+  border-radius: var(--r);
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  overflow: hidden;
+  text-decoration: none;
+  color: var(--fg);
+  transition: border-color 110ms ease, background 110ms ease;
+}
+
+.pd-docs-app .pd-showcase-card:hover {
+  border-color: var(--accent);
+  background: var(--surface-2);
+}
+
+.pd-docs-app .pd-showcase-card img,
+.pd-docs-app .pd-showcase-card video {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  object-fit: cover;
+  display: block;
+  background: #0b0e13;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.pd-docs-app .pd-showcase-body {
+  padding: 10px 12px;
+}
+
+.pd-docs-app .pd-showcase-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+  margin-bottom: 3px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pd-docs-app .pd-showcase-sub {
+  font-size: 11.8px;
+  color: var(--fg-muted);
+  line-height: 1.4;
+}
+
+/* Click-to-Zoom Lightbox */
+.pd-docs-app .pd-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 9800;
+  background: rgba(8, 10, 14, 0.88);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.pd-docs-app .pd-lightbox[hidden] {
+  display: none;
+}
+
+.pd-docs-app .pd-lightbox-box {
+  position: relative;
+  max-width: min(1240px, 94%);
+  max-height: 92%;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--r);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-1);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+
+.pd-docs-app .pd-lightbox-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  background: var(--rail);
+  border-bottom: 1px solid var(--hairline);
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
+.pd-docs-app .pd-lightbox-close {
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  color: var(--fg);
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: var(--r);
+  cursor: pointer;
+}
+
+.pd-docs-app .pd-lightbox-close:hover {
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.pd-docs-app .pd-lightbox-img {
+  max-width: 100%;
+  max-height: calc(92vh - 44px);
+  object-fit: contain;
+  display: block;
+  background: #090c11;
+}
+
+/* 3-Column Documentation Shell */
+.pd-docs-app .pd-shell {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr) 196px;
+}
+
+.pd-docs-app .pd-rail-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-right: 1px solid var(--hairline);
+  background: var(--rail);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.pd-docs-app .pd-sidebar {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 8px 6px 24px;
+  scrollbar-width: thin;
+}
+
+.pd-docs-app .pd-nav-group {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--fg-faint);
+  padding: 12px 10px 4px;
+}
+
+.pd-docs-app .pd-nav-group:first-child {
+  padding-top: 4px;
+}
+
+.pd-docs-app .pd-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 10px 5px 11px;
+  margin-bottom: 1px;
+  border-radius: var(--r);
+  border-left: 2px solid transparent;
+  background: transparent;
+  color: var(--fg-muted);
+  text-decoration: none;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  line-height: 1.35;
+  transition: background 100ms ease, color 100ms ease, border-color 100ms ease;
+}
+
+.pd-docs-app .pd-nav-item:hover {
+  color: var(--fg);
+  background: var(--surface-2);
+}
+
+.pd-docs-app .pd-nav-item.active {
+  color: var(--fg);
+  background: var(--accent-soft);
+  border-left-color: var(--accent);
+  font-weight: 600;
+}
+
+/* Main Article Pane */
+.pd-docs-app .pd-main {
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 24px 32px 56px;
+  min-width: 0;
+  container-type: inline-size;
+  container-name: pd-main;
+  background: var(--bg);
+  scrollbar-width: thin;
+}
+
+.pd-docs-app .pd-article {
+  max-width: 860px;
+  width: 100%;
+  min-width: 0;
+  margin: 0 auto;
+  overflow-wrap: break-word;
+}
+
+.pd-docs-app .pd-article section {
+  min-width: 0;
+}
+
+.pd-docs-app .pd-eyebrow {
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent-text);
+  margin-bottom: 4px;
+}
+
+.pd-docs-app .pd-article h1 {
+  margin: 0 0 8px;
+  font-size: 25px;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.pd-docs-app .pd-lead {
+  font-size: 14px;
+  color: var(--fg-muted);
+  margin: 0 0 22px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.pd-docs-app .pd-article h2 {
+  margin: 28px 0 10px;
+  font-size: 16.5px;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  font-weight: 600;
+  color: var(--fg);
+  padding-top: 10px;
+  border-top: 1px solid var(--hairline);
+}
+
+.pd-docs-app .pd-article section:first-of-type h2 {
+  border-top: 0;
+  padding-top: 0;
+  margin-top: 8px;
+}
+
+.pd-docs-app .pd-article h3 {
+  margin: 18px 0 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.pd-docs-app .pd-article p {
+  margin: 0 0 11px;
+  color: var(--fg);
+}
+
+.pd-docs-app .pd-article ul,
+.pd-docs-app .pd-article ol {
+  margin: 0 0 14px;
+  padding-left: 20px;
+}
+
+.pd-docs-app .pd-article li {
+  margin-bottom: 5px;
+}
+
+.pd-docs-app .pd-article code {
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.6px;
+  padding: 1px 5px;
+  border-radius: var(--r);
+  background: var(--inset);
+  border: 1px solid var(--hairline);
+  color: var(--accent-text);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.pd-docs-app .pd-article a[data-nav-page] {
+  color: var(--accent-text);
+  text-decoration: none;
+  border-bottom: 1px dotted var(--accent);
+}
+
+.pd-docs-app .pd-article a[data-nav-page]:hover {
+  border-bottom-style: solid;
+}
+
+/* Flat Precision Callouts */
+.pd-docs-app .pd-callout {
+  margin: 14px 0 18px;
+  padding: 11px 14px;
+  border-radius: var(--r);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  background: var(--surface-1);
+  font-size: 12.8px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: break-word;
+}
+
+.pd-docs-app .pd-callout.info {
+  border-left-color: var(--info);
+}
+
+.pd-docs-app .pd-callout.ok {
+  border-left-color: var(--ok);
+}
+
+.pd-docs-app .pd-callout.warn {
+  border-left-color: var(--warn);
+}
+
+.pd-docs-app .pd-callout-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  margin-bottom: 5px;
+  line-height: 1.35;
+  color: var(--accent-text);
+}
+
+.pd-docs-app .pd-callout-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--r);
+  background: var(--accent-soft);
+  border: 1px solid var(--border);
+  color: var(--accent-text);
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  flex: none;
+}
+
+.pd-docs-app .pd-callout.info .pd-callout-title {
+  color: var(--info);
+}
+
+.pd-docs-app .pd-callout.ok .pd-callout-title {
+  color: var(--ok);
+}
+
+.pd-docs-app .pd-callout.warn .pd-callout-title {
+  color: var(--warn);
+}
+
+/* Precision Data Tables */
+.pd-docs-app .pd-table-wrap {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  max-width: 100%;
+  min-width: 0;
+  margin: 12px 0 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--surface-1);
+  scrollbar-width: thin;
+}
+
+.pd-docs-app .pd-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.2px;
+}
+
+.pd-docs-app .pd-table th,
+.pd-docs-app .pd-table td {
+  text-align: left;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--hairline);
+  vertical-align: top;
+  overflow-wrap: break-word;
+}
+
+.pd-docs-app .pd-table th {
+  background: var(--surface-2);
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--fg-muted);
+}
+
+.pd-docs-app .pd-table tr:last-child td {
+  border-bottom: 0;
+}
+
+/* Cards Grid */
+.pd-docs-app .pd-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(215px, 100%), 1fr));
+  gap: 8px;
+  margin: 12px 0 18px;
+  min-width: 0;
+}
+
+.pd-docs-app .pd-card {
+  padding: 11px 13px;
+  border-radius: var(--r);
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: break-word;
+}
+
+.pd-docs-app .pd-card h4 {
+  margin: 0 0 4px;
+  font-size: 13px;
+  color: var(--fg);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pd-docs-app .pd-card .pd-tag {
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: var(--r);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  flex: none;
+}
+
+.pd-docs-app .pd-card p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
+/* Technical Figures & Inline SVGs */
+.pd-docs-app .pd-figure {
+  margin: 16px 0 20px;
+  padding: 12px;
+  border-radius: var(--r);
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.pd-docs-app .pd-figure figcaption {
+  margin-top: 8px;
+  font-size: 11.2px;
+  color: var(--fg-faint);
+  text-align: center;
+}
+
+.pd-docs-app .pd-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.pd-docs-app .svg-zone {
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  fill: var(--fg-faint);
+}
+
+.pd-docs-app .svg-title {
+  font-family: "IBM Plex Sans", sans-serif;
+  font-size: 13px;
+  font-weight: 700;
+  fill: var(--fg);
+}
+
+.pd-docs-app .svg-sub {
+  font-family: "IBM Plex Sans", sans-serif;
+  font-size: 10.5px;
+  fill: var(--fg-muted);
+}
+
+.pd-docs-app .svg-mono {
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 10px;
+  fill: var(--fg);
+}
+
+.pd-docs-app .svg-tiny {
+  font-family: "IBM Plex Sans", sans-serif;
+  font-size: 10px;
+  fill: var(--fg-muted);
+}
+
+.pd-docs-app .svg-axis {
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+/* Code Blocks + Language Tabs */
+.pd-docs-app .pd-code-block {
+  margin: 12px 0 18px;
+  border-radius: var(--r);
+  border: 1px solid var(--border-strong);
+  background: var(--code-bg);
+  overflow: hidden;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.pd-docs-app .pd-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.pd-docs-app .pd-code-tabs {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-wrap: wrap;
+}
+
+.pd-docs-app .pd-code-tab {
+  border: 1px solid transparent;
+  background: transparent;
+  color: #94a3b8;
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 10.8px;
+  padding: 2px 8px;
+  border-radius: var(--r);
+  cursor: pointer;
+}
+
+.pd-docs-app .pd-code-tab:hover {
+  color: #f1f5f9;
+}
+
+.pd-docs-app .pd-code-tab.active {
+  color: #ff7b80;
+  background: rgba(229, 72, 77, 0.16);
+  border-color: rgba(229, 72, 77, 0.4);
+}
+
+.pd-docs-app .pd-code-lang {
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 10.8px;
+  color: #94a3b8;
+}
+
+.pd-docs-app .pd-copy-btn {
+  border: 1px solid rgba(226, 232, 240, 0.16);
+  background: rgba(255, 255, 255, 0.05);
+  color: #e2e8f0;
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 10px;
+  padding: 2px 8px;
+  border-radius: var(--r);
+  cursor: pointer;
+}
+
+.pd-docs-app .pd-copy-btn:hover {
+  border-color: #e5484d;
+  color: #ff7b80;
+}
+
+.pd-docs-app .pd-code-block pre {
+  margin: 0;
+  padding: 12px 14px;
+  max-width: 100%;
+  overflow-x: auto;
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.8px;
+  line-height: 1.54;
+  color: var(--code-fg);
+  scrollbar-width: thin;
+}
+
+.pd-docs-app .pd-code-block pre code {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+/* Numbered Step List */
+.pd-docs-app .pd-steps {
+  counter-reset: pd-step;
+  list-style: none;
+  padding-left: 0 !important;
+}
+
+.pd-docs-app .pd-steps li {
+  counter-increment: pd-step;
+  position: relative;
+  padding-left: 32px;
+  margin-bottom: 11px;
+}
+
+.pd-docs-app .pd-steps li::before {
+  content: counter(pd-step);
+  position: absolute;
+  left: 0;
+  top: 1px;
+  width: 21px;
+  height: 21px;
+  border-radius: var(--r);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  color: var(--accent-text);
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Live Animated 16-LED Ring Showcase */
+.pd-docs-app .led-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(154px, 1fr));
+  gap: 8px;
+  margin: 14px 0 20px;
+}
+
+.pd-docs-app .led-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 8px 9px;
+  border-radius: var(--r);
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  text-align: center;
+}
+
+.pd-docs-app .led-ring-svg {
+  width: 84px;
+  height: 84px;
+  display: block;
+}
+
+.pd-docs-app .led-name {
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.pd-docs-app .led-desc {
+  font-size: 11px;
+  color: var(--fg-muted);
+  line-height: 1.3;
+}
+
+.pd-docs-app .led-priority-stack {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+  margin: 12px 0 18px;
+}
+
+.pd-docs-app .led-prio-item {
+  padding: 8px 9px;
+  border-radius: var(--r);
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  border-top: 2px solid var(--border-strong);
+}
+
+.pd-docs-app .led-prio-item.top {
+  border-top-color: var(--accent);
+}
+
+.pd-docs-app .led-prio-rank {
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 10px;
+  color: var(--fg-faint);
+}
+
+.pd-docs-app .led-prio-name {
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.pd-docs-app .led-prio-note {
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+
+/* Interactive CV Canvas Visualizer Workbench */
+.pd-docs-app .cv-lab {
+  margin: 14px 0 20px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r);
+  background: var(--surface-1);
+  overflow: hidden;
+}
+
+.pd-docs-app .cv-lab-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 10px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.pd-docs-app .cv-op-btn {
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  color: var(--fg-muted);
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 11px;
+  padding: 4px 8px;
+  border-radius: var(--r);
+  cursor: pointer;
+  transition: border-color 100ms ease, color 100ms ease, background 100ms ease;
+}
+
+.pd-docs-app .cv-op-btn:hover {
+  color: var(--fg);
+  border-color: var(--border-strong);
+}
+
+.pd-docs-app .cv-op-btn.active {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.pd-docs-app .cv-lab-body {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  padding: 12px;
+  background: var(--inset);
+}
+
+.pd-docs-app .cv-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.pd-docs-app .cv-pane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 10.5px;
+  color: var(--fg-muted);
+}
+
+.pd-docs-app .cv-canvas {
+  width: 100%;
+  aspect-ratio: 14 / 9;
+  border-radius: var(--r);
+  border: 1px solid var(--border);
+  background: #0a0d12;
+  image-rendering: pixelated;
+  display: block;
+}
+
+.pd-docs-app .cv-lab-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  padding: 9px 12px;
+  border-top: 1px solid var(--hairline);
+  background: var(--surface-1);
+  font-size: 11.5px;
+}
+
+.pd-docs-app .cv-slider-grp {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--fg-muted);
+}
+
+.pd-docs-app .cv-slider-grp input[type="range"] {
+  accent-color: var(--accent);
+  width: 110px;
+}
+
+.pd-docs-app .cv-stat {
+  margin-left: auto;
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 11px;
+  color: var(--ok);
+}
+
+.pd-docs-app .cv-explain {
+  width: 100%;
+  font-size: 12px;
+  color: var(--fg-muted);
+  padding-top: 4px;
+  border-top: 1px solid var(--hairline);
+}
+
+/* Prev / Next Footer */
+.pd-docs-app .pd-pager {
+  margin-top: 34px;
+  padding-top: 16px;
+  border-top: 1px solid var(--hairline);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+  min-width: 0;
+}
+
+.pd-docs-app .pd-pager-btn {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 9px 12px;
+  border-radius: var(--r);
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  color: var(--fg);
+  text-decoration: none;
+  cursor: pointer;
+  text-align: left;
+  overflow-wrap: break-word;
+}
+
+.pd-docs-app .pd-pager-btn:hover {
+  border-color: var(--accent);
+  background: var(--surface-2);
+}
+
+.pd-docs-app .pd-pager-btn.next {
+  text-align: right;
+  align-items: flex-end;
+}
+
+.pd-docs-app .pd-pager-dir {
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--fg-faint);
+}
+
+.pd-docs-app .pd-pager-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--accent-text);
+}
+
+/* Right TOC */
+.pd-docs-app .pd-toc {
+  min-width: 0;
+  border-left: 1px solid var(--hairline);
+  padding: 16px 12px;
+  overflow-y: auto;
+  font-size: 11.5px;
+  background: var(--bg);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.pd-docs-app .pd-toc-title {
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--fg-faint);
+  margin-bottom: 8px;
+}
+
+.pd-docs-app .pd-toc-link {
+  display: block;
+  padding: 3px 0 3px 8px;
+  border-left: 2px solid transparent;
+  color: var(--fg-muted);
+  text-decoration: none;
+  line-height: 1.35;
+  margin-bottom: 3px;
+}
+
+.pd-docs-app .pd-toc-link:hover,
+.pd-docs-app .pd-toc-link.active {
+  color: var(--accent-text);
+  border-left-color: var(--accent);
+}
+
+/* Verified Vision Benchmarks comparison bars */
+.pd-docs-app .pd-bench-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 14px 0 18px;
+  min-width: 0;
+}
+.pd-docs-app .pd-bench-row {
+  padding: 10px 12px;
+  border-radius: var(--r);
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.pd-docs-app .pd-bench-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  flex-wrap: wrap;
+}
+.pd-docs-app .pd-bench-speedup {
+  color: var(--accent-text);
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 11.5px;
+}
+.pd-docs-app .pd-bench-track {
+  display: grid;
+  grid-template-columns: 142px minmax(0, 1fr) 172px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 11.2px;
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+}
+.pd-docs-app .pd-bench-bar-bg {
+  height: 8px;
+  min-width: 0;
+  border-radius: 99px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.pd-docs-app .pd-bench-bar {
+  height: 100%;
+  border-radius: 99px;
+  background: var(--accent);
+}
+.pd-docs-app .pd-bench-bar.alt {
+  background: var(--fg-muted);
+  opacity: 0.65;
+}
+.pd-docs-app .pd-bench-bar.napa {
+  background: #38bdf8;
+}
+.pd-docs-app .pd-bench-val {
+  text-align: right;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+
+/* Interactive Hardware Target Switcher for Benchmarks */
+.pd-docs-app .pd-bench-switcher {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin: 12px 0 20px;
+  min-width: 0;
+}
+.pd-docs-app .pd-bench-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.pd-docs-app .pd-bench-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border-radius: var(--r);
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+.pd-docs-app .pd-bench-tab:hover {
+  color: var(--fg);
+  border-color: var(--accent);
+}
+.pd-docs-app .pd-bench-tab.active {
+  color: var(--fg);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.pd-docs-app .pd-bench-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--r);
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+.pd-docs-app .pd-bench-meta strong {
+  color: var(--fg);
+}
+
+/* ============================================================================
+   Windowed-Mode & Embedded Container-Query Responsive Layout
+   Responds cleanly to BOTH window width AND the Docs host container width
+   (critical when mounted inside Atlas beside the 210px app sidebar at 960x700).
+   ============================================================================ */
+
+/* Hide right TOC below 1240px viewport OR 1120px Docs container so article keeps >=560px */
+@media (max-width: 1240px) {
+  .pd-docs-app .pd-shell {
+    grid-template-columns: 204px minmax(0, 1fr);
+  }
+  .pd-docs-app .pd-toc {
+    display: none;
+  }
+  .pd-docs-app .pd-main {
+    padding: 20px 24px 48px;
+  }
+}
+
+@container pd-docs (max-width: 1120px) {
+  .pd-docs-app .pd-shell {
+    grid-template-columns: 204px minmax(0, 1fr);
+  }
+  .pd-docs-app .pd-toc {
+    display: none;
+  }
+  .pd-docs-app .pd-main {
+    padding: 20px 24px 48px;
+  }
+}
+
+/* Compact windowed mode (e.g. 960x700 with Atlas's 210px sidebar -> ~750px Docs container) */
+@media (max-width: 860px) {
+  .pd-docs-app .pd-shell {
+    grid-template-columns: 174px minmax(0, 1fr);
+  }
+  .pd-docs-app .pd-toc {
+    display: none;
+  }
+  .pd-docs-app .pd-main {
+    padding: 16px 18px 40px;
+  }
+  .pd-docs-app .pd-sidebar {
+    padding: 6px 5px 20px;
+  }
+  .pd-docs-app .pd-nav-item {
+    padding: 4px 8px 4px 9px;
+    font-size: 11.5px;
+  }
+  .pd-docs-app .pd-sec-hdr {
+    padding: 5px 7px 4px;
+    font-size: 10.5px;
+  }
+  .pd-docs-app .pd-article h1 {
+    font-size: 21px;
+  }
+  .pd-docs-app .pd-article h2 {
+    font-size: 15.5px;
+  }
+  .pd-docs-app .pd-media-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pd-docs-app .cv-lab-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pd-docs-app .led-priority-stack {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pd-docs-app .pd-table th,
+  .pd-docs-app .pd-table td {
+    padding: 6px 8px;
+    font-size: 11.6px;
+  }
+  .pd-docs-app .pd-bench-track {
+    grid-template-columns: 108px minmax(0, 1fr) 96px;
+    gap: 6px;
+    font-size: 10.6px;
+  }
+}
+
+@container pd-docs (max-width: 820px) {
+  .pd-docs-app .pd-shell {
+    grid-template-columns: 174px minmax(0, 1fr);
+  }
+  .pd-docs-app .pd-toc {
+    display: none;
+  }
+  .pd-docs-app .pd-main {
+    padding: 16px 18px 40px;
+  }
+  .pd-docs-app .pd-sidebar {
+    padding: 6px 5px 20px;
+  }
+  .pd-docs-app .pd-nav-item {
+    padding: 4px 8px 4px 9px;
+    font-size: 11.5px;
+  }
+  .pd-docs-app .pd-sec-hdr {
+    padding: 5px 7px 4px;
+    font-size: 10.5px;
+  }
+  .pd-docs-app .pd-article h1 {
+    font-size: 21px;
+  }
+  .pd-docs-app .pd-article h2 {
+    font-size: 15.5px;
+  }
+  .pd-docs-app .pd-media-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pd-docs-app .pd-grid {
+    grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  }
+  .pd-docs-app .pd-showcase-grid {
+    grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  }
+  .pd-docs-app .cv-lab-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pd-docs-app .led-priority-stack {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pd-docs-app .pd-table th,
+  .pd-docs-app .pd-table td {
+    padding: 6px 8px;
+    font-size: 11.6px;
+  }
+  .pd-docs-app .pd-bench-track {
+    grid-template-columns: 108px minmax(0, 1fr) 96px;
+    gap: 6px;
+    font-size: 10.6px;
+  }
+  .pd-docs-app .pd-rail-search .pd-search-results {
+    width: min(380px, calc(100cqi - 16px));
+    min-width: 220px;
+  }
+}
+
+/* Very narrow split-pane fallback: stack nav cleanly above article with zero horizontal overflow */
+@container pd-docs (max-width: 640px) {
+  .pd-docs-app .pd-shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .pd-docs-app .pd-rail-col {
+    max-height: 200px;
+    border-right: 0;
+    border-bottom: 1px solid var(--hairline);
+  }
+  .pd-docs-app .pd-main {
+    padding: 14px 14px 36px;
+  }
+  .pd-docs-app .pd-pager {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pd-docs-app .pd-bench-track {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3px;
+  }
+  .pd-docs-app .pd-bench-val {
+    text-align: left;
+  }
+}
+
+/* Article-level container safeguards so cards, benches, and labs never crush */
+@container pd-main (max-width: 580px) {
+  .pd-docs-app .pd-main .pd-media-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pd-docs-app .pd-main .cv-lab-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pd-docs-app .pd-main .pd-bench-track {
+    grid-template-columns: 100px minmax(0, 1fr) 90px;
+    gap: 6px;
+    font-size: 10.4px;
+  }
+  .pd-docs-app .pd-main .pd-table th,
+  .pd-docs-app .pd-main .pd-table td {
+    padding: 5px 7px;
+    font-size: 11.4px;
+  }
+}
+
+/* The two-board detector table: figures stay on one line. */
+.pd-docs-app [data-bench-compare] td code {
+  white-space: nowrap;
+}

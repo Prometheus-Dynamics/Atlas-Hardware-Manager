@@ -1,0 +1,52 @@
+[package]
+name = "atlas-cli"
+description = "The `atlas` command: flash a board in its USB boot ROM end to end as the logged-in user (boot the storage gadget, write, read back, restart), for people and for agents."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "atlas"
+path = "src/main.rs"
+
+[dependencies]
+async-trait = "0.1"
+atlas-controller = { path = "../../drivers/controller" }
+atlas-controller-info = { path = "../../drivers/controller-info" }
+atlas-controller-products = { path = "../../drivers/controller-products" }
+atlas-controller-reach = { path = "../../drivers/controller-reach" }
+# `atlas esp flash`: the app's own flash_bin, manifest check and port allowlist, headless.
+atlas-espressif = { path = "../../flash/espressif" }
+atlas-files = { path = "../../board/files" }
+atlas-first-flash = { path = "../../board/first-flash" }
+atlas-image = { path = "../../flash/image" }
+atlas-jobs = { path = "../../core/jobs" }
+atlas-release = { path = "../../core/release" }
+atlas-flash-flow = { path = "../../core/flash-flow" }
+atlas-gadget-flash = { path = "../../flash/gadget-flash" }
+atlas-gadget-linux = { path = "../../flash/gadget-linux" }
+atlas-next = { path = "../next" }
+atlas-rpiboot = { path = "../../flash/rpiboot" }
+atlas-session = { path = "../../board/session" }
+atlas-usb = { path = "../../flash/usb" }
+atlas-usb-gateway = { path = "../../board/usb-gateway" }
+orion = { workspace = true, features = ["actions", "files", "local-server-devices"] }
+serde_json = "1"
+sha2 = "0.11"
+tar = { version = "0.4", default-features = false }
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "signal", "time", "fs"] }
+# The boot files' fetch (src/usbboot.rs): rustls with ring and built-in roots; no gzip, no platform verifier.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+# The boot tests run on paused time (2 s waits between rounds are skipped, not slept).
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "net", "test-util"] }
+atlas-sim-node = { path = "../../testing/sim-node" }
+tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.32", default-features = false, features = ["fs", "term"] }
+
+[lints]
+workspace = true
